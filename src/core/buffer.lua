@@ -37,7 +37,9 @@ local MAX_GLYPH_BYTES = cell.MAX_GLYPH_BYTES
 
 local function to_int(value, default)
   local number = tonumber(value)
-  if not number then return default or 0 end
+  if not number or number ~= number or number == math.huge or number == -math.huge then
+    return default or 0
+  end
   return math.floor(number)
 end
 
@@ -79,23 +81,33 @@ function Buffer:index(x, y)
   return index_of(self, x, y)
 end
 
+local function zero_ch(c)
+  local u32 = ffi.cast("uint32_t *", c.ch)
+  u32[0] = 0
+  u32[1] = 0
+end
+
 function Buffer:clear(style, bg, attrs)
   local fg_value, bg_value, attrs_value = style_components(style, bg, attrs)
   local cells = self.cells
   local count = self.count
+  if count <= 0 then return true end
 
-  if count > 0 then
-    ffi.fill(cells, count * CELL_SIZE, 0)
-  end
+  local c0 = cells[0]
+  zero_ch(c0)
+  c0.ch[0] = 32
+  c0.ch_len = 1
+  c0.width = 1
+  c0.fg = fg_value
+  c0.bg = bg_value
+  c0.attrs = attrs_value
 
-  for i = 0, count - 1 do
-    local c = cells[i]
-    c.ch[0] = 32
-    c.ch_len = 1
-    c.width = 1
-    c.fg = fg_value
-    c.bg = bg_value
-    c.attrs = attrs_value
+  local filled = 1
+  while filled < count do
+    local chunk = count - filled
+    if chunk > filled then chunk = filled end
+    ffi.copy(cells + filled, cells, chunk * CELL_SIZE)
+    filled = filled + chunk
   end
   return true
 end
@@ -113,12 +125,6 @@ function Buffer:resize(new_w, new_h)
   return true
 end
 
-local function zero_ch(c)
-  for i = 0, MAX_GLYPH_BYTES - 1 do
-    c.ch[i] = 0
-  end
-end
-
 function Buffer:_blank_at(x, y, fg, bg, attrs)
   local c = self.cells[index_of(self, x, y)]
   zero_ch(c)
@@ -130,11 +136,51 @@ function Buffer:_blank_at(x, y, fg, bg, attrs)
   c.attrs = band(attrs or 0, 0xFFFF)
 end
 
+local function clamp_utf8_len(source, start_i, byte_len)
+  if byte_len <= MAX_GLYPH_BYTES then return byte_len end
+  local limit = start_i + MAX_GLYPH_BYTES - 1
+  local pos = start_i
+  local last_end = start_i - 1
+  while pos <= limit do
+    local cp, next_i = cell.decode_utf8(source, pos)
+    if not cp or next_i <= pos then break end
+    if next_i - 1 > limit then break end
+    last_end = next_i - 1
+    pos = next_i
+  end
+  local clamped = last_end - start_i + 1
+  if clamped < 0 then return 0 end
+  return clamped
+end
+
+local function has_control_or_c1(str)
+  local len = #str
+  if len == 1 then
+    local b = str:byte(1)
+    if b >= 0x20 and b < 0x7F then return false end
+    return true
+  end
+  local i = 1
+  while i <= len do
+    local b = str:byte(i)
+    if b < 0x20 or b == 0x7F then return true end
+    if b < 0x80 then
+      i = i + 1
+    else
+      local cp, next_i = cell.decode_utf8(str, i)
+      if not cp then break end
+      if cp < 0x20 or (cp >= 0x7F and cp < 0xA0) then return true end
+      if cp == 0xFFFD and b >= 0x80 and b <= 0x9F then return true end
+      i = (next_i and next_i > i) and next_i or (i + 1)
+    end
+  end
+  return false
+end
+
 function Buffer:_write_glyph(idx, source, start_i, byte_len, fg, bg, attrs, width)
   local c = self.cells[idx]
   zero_ch(c)
-  local n = byte_len
-  if n > MAX_GLYPH_BYTES then n = MAX_GLYPH_BYTES end
+  local n = clamp_utf8_len(source, start_i, byte_len)
   for k = 0, n - 1 do
     c.ch[k] = source:byte(start_i + k)
   end
@@ -200,6 +246,9 @@ function Buffer:set_cell(x, y, ch_str, fg, bg, attrs, char_width)
     ch_str = tostring(ch_str)
   end
   if #ch_str == 0 then ch_str = " " end
+  if has_control_or_c1(ch_str) then
+    return false
+  end
 
   local width
   if char_width ~= nil then
@@ -243,38 +292,47 @@ function Buffer:set_string(x, y, str, fg, bg, attrs, max_width)
   local written_cols = 0
 
   while i <= length do
-    local cp, next_i = cell.decode_utf8(str, i)
-    if not cp then break end
-    local span = next_i - i
-    local width = cell.char_width(cp)
-
-    if width == 0 then
-      if cell.is_combining(cp) and last_idx >= 0 then
-        local c = self.cells[last_idx]
-        local old_len = c.ch_len
-        if old_len + span <= MAX_GLYPH_BYTES then
-          for k = 0, span - 1 do
-            c.ch[old_len + k] = str:byte(i + k)
-          end
-          c.ch_len = old_len + span
-        end
-      end
-    else
+    local b1 = str:byte(i)
+    if b1 >= 0x20 and b1 < 0x7F then
       if xi >= 1 then
-        if xi + width - 1 > limit_x or xi + width - 1 > self.width then
+        if xi > limit_x or xi > self.width then
           break
         end
-        last_idx = self:_set_cell_source(xi, yi, str, i, span, fg, bg, attrs, width)
-        written_cols = written_cols + width
+        last_idx = self:_set_cell_source(xi, yi, str, i, 1, fg, bg, attrs, 1)
+        written_cols = written_cols + 1
       end
-      xi = xi + width
-      if xi > limit_x or xi > self.width then
-        i = next_i
-        break
-      end
-    end
+      xi = xi + 1
+      i = i + 1
+    else
+      local cp, next_i = cell.decode_utf8(str, i)
+      if not cp then break end
+      local span = next_i - i
+      local width = (cp == 0xFFFD and b1 >= 0x80 and b1 <= 0x9F) and 0 or cell.char_width(cp)
 
-    i = next_i
+      if width == 0 then
+        if cell.is_combining(cp) and last_idx >= 0 then
+          local c = self.cells[last_idx]
+          local old_len = c.ch_len
+          if old_len + span <= MAX_GLYPH_BYTES then
+            for k = 0, span - 1 do
+              c.ch[old_len + k] = str:byte(i + k)
+            end
+            c.ch_len = old_len + span
+          end
+        end
+      else
+        if xi >= 1 then
+          if xi + width - 1 > limit_x or xi + width - 1 > self.width then
+            break
+          end
+          last_idx = self:_set_cell_source(xi, yi, str, i, span, fg, bg, attrs, width)
+          written_cols = written_cols + width
+        end
+        xi = xi + width
+      end
+
+      i = next_i
+    end
   end
 
   return written_cols

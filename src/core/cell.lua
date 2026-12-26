@@ -651,10 +651,54 @@ local WIDE_RANGES = {
   { 0x20000, 0x3FFFD },
 }
 
-local function in_ranges(cp, ranges)
+local function build_range_arrays(ranges)
+  local sorted = {}
   for i = 1, #ranges do
     local r = ranges[i]
-    if cp >= r[1] and cp <= r[2] then return true end
+    sorted[i] = { r[1], r[2] }
+  end
+  table.sort(sorted, function(a, b)
+    if a[1] == b[1] then return a[2] < b[2] end
+    return a[1] < b[1]
+  end)
+  local merged = {}
+  for i = 1, #sorted do
+    local cur = sorted[i]
+    local n = #merged
+    if n > 0 and cur[1] <= merged[n][2] + 1 then
+      if cur[2] > merged[n][2] then
+        merged[n][2] = cur[2]
+      end
+    else
+      merged[n + 1] = { cur[1], cur[2] }
+    end
+  end
+  local count = #merged
+  local lo_arr = ffi.new("uint32_t[?]", count > 0 and count or 1)
+  local hi_arr = ffi.new("uint32_t[?]", count > 0 and count or 1)
+  for i = 1, count do
+    lo_arr[i - 1] = merged[i][1]
+    hi_arr[i - 1] = merged[i][2]
+  end
+  return lo_arr, hi_arr, count
+end
+
+local ZERO_LO, ZERO_HI, ZERO_COUNT = build_range_arrays(ZERO_WIDTH_RANGES)
+local WIDE_LO, WIDE_HI, WIDE_COUNT = build_range_arrays(WIDE_RANGES)
+
+local function in_ranges_bin(cp, lo_arr, hi_arr, count)
+  local low = 0
+  local high = count - 1
+  while low <= high do
+    local mid = rshift(low + high, 1)
+    local lo = lo_arr[mid]
+    if cp < lo then
+      high = mid - 1
+    elseif cp > hi_arr[mid] then
+      low = mid + 1
+    else
+      return true
+    end
   end
   return false
 end
@@ -718,14 +762,15 @@ end
 local function is_combining(cp)
   if not cp then return false end
   if cp < 0x0300 then return false end
-  return in_ranges(cp, ZERO_WIDTH_RANGES)
+  return in_ranges_bin(cp, ZERO_LO, ZERO_HI, ZERO_COUNT)
 end
 
 local function char_width(cp)
   if not cp or cp == 0 then return 0 end
   if cp < 0x20 or (cp >= 0x7F and cp < 0xA0) then return 0 end
-  if in_ranges(cp, ZERO_WIDTH_RANGES) then return 0 end
-  if in_ranges(cp, WIDE_RANGES) then return 2 end
+  if cp < 0x0300 then return 1 end
+  if in_ranges_bin(cp, ZERO_LO, ZERO_HI, ZERO_COUNT) then return 0 end
+  if in_ranges_bin(cp, WIDE_LO, WIDE_HI, WIDE_COUNT) then return 2 end
   return 1
 end
 

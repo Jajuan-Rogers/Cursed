@@ -272,16 +272,15 @@ local function TUI_run(opts, app)
       end
 
       local renderer = opts.renderer
-      if not renderer then
-        renderer = Renderer.new({
-          width = cols,
-          height = rows,
-          terminal = term,
-          write_fn = opts.write_fn,
-          image_manager = image_manager,
-          caps = caps,
-        })
-      elseif type(renderer.set_image_manager) == "function" then
+      local renderer_caps = caps
+      if opts.kitty_keyboard == false and caps and caps.kitty_keyboard then
+        renderer_caps = {}
+        for key, value in pairs(caps) do
+          renderer_caps[key] = value
+        end
+        renderer_caps.kitty_keyboard = false
+      end
+      if renderer and type(renderer.set_image_manager) == "function" then
         renderer:set_image_manager(image_manager)
       end
       if image_manager and type(image_manager) == "table" then
@@ -294,15 +293,15 @@ local function TUI_run(opts, app)
       local ctx = setmetatable({
         terminal = term,
         renderer = renderer,
-        buffer = renderer.curr,
-        frame = renderer.frame,
+        buffer = renderer and renderer.curr or nil,
+        frame = renderer and renderer.frame or nil,
         image_manager = image_manager,
         parser = parser,
         caps = caps,
         capabilities = caps,
-        blitter = renderer.blitter,
-        width = renderer.width or cols,
-        height = renderer.height or rows,
+        blitter = renderer and renderer.blitter or nil,
+        width = (renderer and renderer.width) or cols,
+        height = (renderer and renderer.height) or rows,
         rows = rows,
         cols = cols,
         dirty = true,
@@ -317,15 +316,22 @@ local function TUI_run(opts, app)
       }, RunContext)
 
       local run_ok, run_err = xpcall(function()
-        local renderer_caps = caps
-        if opts.kitty_keyboard == false and caps.kitty_keyboard then
-          renderer_caps = {}
-          for key, value in pairs(caps) do
-            renderer_caps[key] = value
-          end
-          renderer_caps.kitty_keyboard = false
-        end
-        if type(renderer.set_caps) == "function" then
+        if not renderer then
+          renderer = Renderer.new({
+            width = cols,
+            height = rows,
+            terminal = term,
+            write_fn = opts.write_fn,
+            image_manager = image_manager,
+            caps = renderer_caps,
+          })
+          ctx.renderer = renderer
+          ctx.buffer = renderer.curr
+          ctx.frame = renderer.frame
+          ctx.blitter = renderer.blitter
+          ctx.width = renderer.width or cols
+          ctx.height = renderer.height or rows
+        elseif type(renderer.set_caps) == "function" then
           renderer:set_caps(renderer_caps)
         end
         if opts.blitter and opts.blitter ~= "auto"
@@ -376,19 +382,31 @@ local function TUI_run(opts, app)
           end
         end
 
+        local active_draw_fn = nil
+        local function draw_wrapper(frame)
+          ctx.frame = frame
+          ctx.buffer = frame.buffer
+          if frame.area then
+            ctx.width = frame.area.width
+            ctx.height = frame.area.height
+          end
+          ctx.blitter = renderer.blitter or ctx.blitter
+          active_draw_fn(frame, ctx)
+        end
+
         while ctx.running do
           now = posix.monotonic_sec() or now
           ctx.now = now
           ctx.blitter = renderer.blitter or ctx.blitter
 
           local player = get_video_player(ctx, opts, app)
-          local esc_to = esc_timeout_ms
+          local esc_to = parser:has_pending_esc() and esc_timeout_ms or nil
           local video_to = nil
           if player and type(player.next_timeout_ms) == "function" then
             video_to = timeout_number(player:next_timeout_ms(now))
           end
           local anim_to = nil
-          local animations = opts.animations or app.animations
+          local animations = ctx.animations or opts.animations or app.animations
           if animations and type(animations.next_timeout_ms) == "function" then
             anim_to = timeout_number(animations:next_timeout_ms(target_fps))
           end
@@ -397,7 +415,8 @@ local function TUI_run(opts, app)
             anim_to = min_defined(anim_to, app_to)
           end
           local tick_to = nil
-          if tick_interval then
+          local on_tick = app.on_tick or app.tick
+          if tick_interval and type(on_tick) == "function" then
             if next_tick == nil then
               tick_to = tick_interval * 1000
             else
@@ -460,17 +479,16 @@ local function TUI_run(opts, app)
             if vt ~= nil and vt <= 0 then video_due = true end
           end
 
-          if tick_interval and (next_tick == nil or now >= next_tick) then
+          on_tick = app.on_tick or app.tick
+          if tick_interval and type(on_tick) == "function"
+            and (next_tick == nil or now >= next_tick) then
             if next_tick == nil then
               next_tick = now + tick_interval
             else
               next_tick = next_tick + tick_interval
               if next_tick <= now then next_tick = now + tick_interval end
             end
-            local on_tick = app.on_tick or app.tick
-            if type(on_tick) == "function" then
-              if on_tick(now, ctx) == true then ctx.dirty = true end
-            end
+            if on_tick(now, ctx) == true then ctx.dirty = true end
           end
           if not ctx.running then break end
 
@@ -479,16 +497,8 @@ local function TUI_run(opts, app)
             local draw_fn = app.draw or app.render
             if type(draw_fn) == "function" then
               ctx.dirty = false
-              renderer:draw(draw_target, function(frame)
-                ctx.frame = frame
-                ctx.buffer = frame.buffer
-                if frame.area then
-                  ctx.width = frame.area.width
-                  ctx.height = frame.area.height
-                end
-                ctx.blitter = renderer.blitter or ctx.blitter
-                draw_fn(frame, ctx)
-              end)
+              active_draw_fn = draw_fn
+              renderer:draw(draw_target, draw_wrapper)
               if renderer.frame then
                 ctx.frame = renderer.frame
                 if renderer.frame.area then
@@ -520,7 +530,7 @@ local function TUI_run(opts, app)
         pcall(player.close, player)
       end
 
-      if type(renderer.teardown) == "function" then
+      if renderer and type(renderer.teardown) == "function" then
         local ok, t_ok, t_err = pcall(function()
           return renderer:teardown()
         end)
@@ -547,7 +557,7 @@ local function TUI_run(opts, app)
     end))
   end)
 
-  if type(term.close) == "function" then
+  if (owns_terminal or opts.close_terminal ~= false) and type(term.close) == "function" then
     pcall(term.close, term)
   end
   if not session_ok then

@@ -10,9 +10,16 @@ local function finite(value)
   return true
 end
 
+local MAX_OUTBUF_CAP = 536870912
+
 function OutBuf.new(cap)
-  cap = math.floor(tonumber(cap) or 256)
+  local n = tonumber(cap)
+  if not finite(n) then n = 256 end
+  cap = math.floor(n)
   if cap < 16 then cap = 16 end
+  if cap > MAX_OUTBUF_CAP then
+    error("OutBuf capacity overflow", 2)
+  end
   return setmetatable({
     buf = ffi.new("uint8_t[?]", cap),
     cap = cap,
@@ -28,10 +35,24 @@ function OutBuf:reset()
 end
 
 function OutBuf:ensure(extra)
+  if extra == nil then return end
+  if not finite(extra) then
+    error("OutBuf:ensure requires finite size", 2)
+  end
+  if extra <= 0 then return end
   local needed = self.pos + extra
+  if not finite(needed) or needed > MAX_OUTBUF_CAP then
+    error("OutBuf capacity overflow", 2)
+  end
   if needed <= self.cap then return end
   local cap = self.cap
-  while cap < needed do cap = cap * 2 end
+  while cap < needed do
+    cap = cap * 2
+    if cap > MAX_OUTBUF_CAP then
+      cap = MAX_OUTBUF_CAP
+      break
+    end
+  end
   local new_buf = ffi.new("uint8_t[?]", cap)
   if self.pos > 0 then
     ffi.copy(new_buf, self.buf, self.pos)
@@ -60,19 +81,16 @@ end
 
 function OutBuf:append_string_slice(text, start_i, end_i)
   if type(text) ~= "string" then return self.pos end
+  local tlen = #text
   if start_i == nil then start_i = 1 end
-  if end_i == nil then end_i = #text end
+  if end_i == nil then end_i = tlen end
   if start_i < 1 then start_i = 1 end
-  if end_i > #text then end_i = #text end
+  if end_i > tlen then end_i = tlen end
   local len = end_i - start_i + 1
   if len <= 0 then return self.pos end
   self:ensure(len)
-  local buf = self.buf
-  local pos = self.pos
-  for i = 0, len - 1 do
-    buf[pos + i] = string.byte(text, start_i + i)
-  end
-  self.pos = pos + len
+  ffi.copy(self.buf + self.pos, ffi.cast("const uint8_t *", text) + (start_i - 1), len)
+  self.pos = self.pos + len
   self.len = self.pos
   return self.pos
 end
@@ -99,7 +117,10 @@ function OutBuf:append_uint(value)
   if number == 0 then
     return self:append_byte(48)
   end
-  self:ensure(16)
+  if number >= 9007199254740992 then
+    return self:append_literal(string.format("%.0f", number))
+  end
+  self:ensure(20)
   local out = self.buf
   local start = self.pos
   local pos = start
@@ -149,6 +170,7 @@ function OutBuf:append_fixed(value, decimals)
     for _ = 1, places do
       rem = rem * 10
       local digit = math.floor(rem)
+      if digit < 0 then digit = 0 elseif digit > 9 then digit = 9 end
       self:append_byte(48 + digit)
       rem = rem - digit
     end
