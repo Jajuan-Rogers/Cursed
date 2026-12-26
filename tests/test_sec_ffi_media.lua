@@ -118,15 +118,17 @@ local function check_f11_kqueue_signals()
     end,
     kevent = function(kq, changes, nchanges, events, nevents, timeout)
       if changes ~= nil then
-        check(nchanges == 4, "expected 4 kevent changes")
+        check(nchanges == 6, "expected 6 kevent changes")
         check(nevents == 0, "register kevent expects nevents == 0")
         check(tonumber(changes[0].filter) == osx.EVFILT_READ, "change[0] filter")
         check(tonumber(changes[1].ident) == osx.SIGWINCH, "change[1] SIGWINCH")
         check(tonumber(changes[2].ident) == osx.SIGINT, "change[2] SIGINT")
         check(tonumber(changes[3].ident) == osx.SIGTERM, "change[3] SIGTERM")
+        check(tonumber(changes[4].ident) == osx.SIGHUP, "change[4] SIGHUP")
+        check(tonumber(changes[5].ident) == osx.SIGQUIT, "change[5] SIGQUIT")
         return 0
       end
-      check(nevents == 4, "poll kevent expects nevents == 4")
+      check(nevents == 6, "poll kevent expects nevents == 6")
       if not next_event then return 0 end
       events[0].ident = next_event.ident
       events[0].filter = next_event.filter
@@ -140,9 +142,10 @@ local function check_f11_kqueue_signals()
 
   local backend, err = osx.KqueueBackend.new(0, ops)
   check(backend ~= nil, "KqueueBackend.new failed: " .. tostring(err))
-  check(#ignored == 3, "expected 3 ignored signals")
+  check(#ignored == 5, "expected 5 ignored signals")
   check(ignored[1] == osx.SIGWINCH and ignored[2] == osx.SIGINT
-    and ignored[3] == osx.SIGTERM, "wrong ignored signal order")
+    and ignored[3] == osx.SIGTERM and ignored[4] == osx.SIGHUP
+    and ignored[5] == osx.SIGQUIT, "wrong ignored signal order")
 
   next_event = { ident = osx.SIGINT, filter = osx.EVFILT_SIGNAL }
   local n, readable, winch, term_sig = backend:poll(5)
@@ -167,12 +170,16 @@ local function check_f11_kqueue_signals()
   check(backend:close() == true, "kqueue close failed")
   check(backend:close() == true, "kqueue second close failed")
   check(closed == 1, "expected kqueue fd closed once")
-  check(#restored == 3, "expected 3 restored signal handlers")
-  check(restored[1].sig == osx.SIGTERM and restored[1].handler == "handler_" .. osx.SIGTERM,
+  check(#restored == 5, "expected 5 restored signal handlers")
+  check(restored[1].sig == osx.SIGQUIT and restored[1].handler == "handler_" .. osx.SIGQUIT,
+    "SIGQUIT handler restore mismatch")
+  check(restored[2].sig == osx.SIGHUP and restored[2].handler == "handler_" .. osx.SIGHUP,
+    "SIGHUP handler restore mismatch")
+  check(restored[3].sig == osx.SIGTERM and restored[3].handler == "handler_" .. osx.SIGTERM,
     "SIGTERM handler restore mismatch")
-  check(restored[2].sig == osx.SIGINT and restored[2].handler == "handler_" .. osx.SIGINT,
+  check(restored[4].sig == osx.SIGINT and restored[4].handler == "handler_" .. osx.SIGINT,
     "SIGINT handler restore mismatch")
-  check(restored[3].sig == osx.SIGWINCH and restored[3].handler == sig_dfl,
+  check(restored[5].sig == osx.SIGWINCH and restored[5].handler == sig_dfl,
     "SIG_DFL handler must be preserved and restored")
 
   -- Partial failure during ignore_signal restores prior handlers and closes kq.

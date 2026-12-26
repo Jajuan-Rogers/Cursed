@@ -44,6 +44,15 @@ if posix.backend == "signalfd" then
   SIGINFO_SIZE = ffi.sizeof("struct signalfd_siginfo")
 end
 local READ_BUFFER_SIZE = 4096
+local C = posix.C
+local SIGHUP = posix.SIGHUP or 1
+local SIGQUIT = posix.SIGQUIT or 3
+
+-- Longest a stalled terminal may hold up cleanup output after a signal.
+local SIGNAL_DRAIN_SEC = 0.25
+-- A kqueue also reports pending stdin, so polling its fd next to the output
+-- would spin while the user types; signals are checked in short slices instead.
+local KQUEUE_SLICE_MS = 25
 
 local RAW_IFLAG_CLEAR = bor(
   posix.IGNBRK, posix.BRKINT, posix.PARMRK, posix.ISTRIP,
@@ -100,7 +109,14 @@ function Terminal.new(fd_in, fd_out, opts)
     _old_sigmask = nil,
     _kqueue = nil,
     _inbuf = ffi.new("uint8_t[?]", READ_BUFFER_SIZE),
-    _wait_pfd = ffi.new("struct pollfd[1]"),
+    _wait_pfd = ffi.new("struct pollfd[2]"),
+    _out_flags = nil,
+    _out_flags_block = nil,
+    _out_flags_nonblock = nil,
+    _latched_term_signal = nil,
+    _latched_winch = false,
+    _term_signal_seen = false,
+    _drain_deadline = nil,
     _winsize = ffi.new("struct winsize[1]"),
     _pending_term_signal = nil,
     _renderer_cleanup = nil,
@@ -144,6 +160,10 @@ function Terminal:_setup_signalfd()
   ok, err = posix.sigaddset(mask, posix.SIGINT)
   if not ok then return nil, err end
   ok, err = posix.sigaddset(mask, posix.SIGTERM)
+  if not ok then return nil, err end
+  ok, err = posix.sigaddset(mask, SIGHUP)
+  if not ok then return nil, err end
+  ok, err = posix.sigaddset(mask, SIGQUIT)
   if not ok then return nil, err end
 
   local oldmask = nil
@@ -285,23 +305,49 @@ function Terminal:_read_signals()
     if signo == nil then return nil, nil, nil, err end
     if signo == 0 then break end
     count = count + 1
-    if signo == posix.SIGINT or signo == posix.SIGTERM then
-      if term_signal == nil then term_signal = signo end
-    elseif signo == posix.SIGWINCH then
+    if signo == posix.SIGWINCH then
       saw_winch = true
+    elseif term_signal == nil then
+      term_signal = signo
     end
   end
   return count, term_signal, saw_winch, nil
 end
 
-function Terminal:_drain_signalfd()
-  local count, term_signal, saw_winch, err = self:_read_signals()
-  if count == nil then return nil, err end
+function Terminal:_signal_event(term_signal)
+  self._term_signal_seen = true
   self._pending_term_signal = term_signal
-  self._pending_winch = saw_winch
-  return count
+  return "signal", term_signal
 end
 
+function Terminal:_resize_event()
+  local rows, cols, xpixel, ypixel = self:get_size()
+  if not rows then
+    return nil, "get_size: " .. tostring(cols)
+  end
+  return "resize", rows, cols, xpixel, ypixel
+end
+
+function Terminal:_read_input()
+  local n, err, e = posix.read(self.fd_in, self._inbuf, READ_BUFFER_SIZE)
+  if n then
+    if n > 0 then
+      return "input", ffi.string(self._inbuf, n)
+    end
+    return nil, "eof"
+  end
+  if e == posix.EINTR or e == posix.EAGAIN or e == posix.EWOULDBLOCK then
+    return nil
+  end
+  return nil, "read: " .. tostring(err)
+end
+
+-- Returns one of:
+--   "input", bytes
+--   "resize", rows, cols, xpixel, ypixel
+--   "signal", signo
+--   nil (timeout) or nil, err
+-- A negative timeout blocks until something happens.
 function Terminal:poll_events(timeout_ms)
   timeout_ms = timeout_ms or 0
 
@@ -315,6 +361,17 @@ function Terminal:poll_events(timeout_ms)
     self:exit_raw_mode()
     self:close()
     os.exit(128 + sig)
+  end
+
+  -- Signals consumed while a write was stalled.
+  if self._latched_term_signal then
+    local sig = self._latched_term_signal
+    self._latched_term_signal = nil
+    return self:_signal_event(sig)
+  end
+  if self._latched_winch then
+    self._latched_winch = false
+    return self:_resize_event()
   end
 
   if self._kqueue then
@@ -349,33 +406,12 @@ function Terminal:poll_events(timeout_ms)
     if count == nil then
       return nil, "signalfd read: " .. tostring(sig_err)
     end
-    if term_signal then
-      self._pending_term_signal = term_signal
-      return "signal", term_signal
-    end
-    if saw_winch then
-      local rows, cols, xpixel, ypixel = self:get_size()
-      if not rows then
-        return nil, "get_size: " .. tostring(cols)
-      end
-      return "resize", rows, cols, xpixel, ypixel
-    end
+    if term_signal then return self:_signal_event(term_signal) end
+    if saw_winch then return self:_resize_event() end
   end
 
   local in_revents = tonumber(fds[0].revents)
-  if band(in_revents, posix.POLLIN) ~= 0 then
-    local n, err, e = posix.read(self.fd_in, self._inbuf, READ_BUFFER_SIZE)
-    if n then
-      if n > 0 then
-        return ffi.string(self._inbuf, n)
-      end
-      return nil, "eof"
-    end
-    if e == posix.EINTR or e == posix.EAGAIN or e == posix.EWOULDBLOCK then
-      return nil
-    end
-    return nil, "read: " .. tostring(err)
-  end
+  if band(in_revents, posix.POLLIN) ~= 0 then return self:_read_input() end
 
   if band(in_revents, posix.POLLHUP) ~= 0 then
     return nil, "eof"
@@ -395,53 +431,95 @@ function Terminal:_poll_events_kqueue(timeout_ms)
   if count == nil then
     return nil, "kevent: " .. tostring(readable)
   end
-  if term_signal then
-    self._pending_term_signal = term_signal
-    return "signal", term_signal
-  end
-  if winch then
-    local rows, cols, xpixel, ypixel = self:get_size()
-    if not rows then
-      return nil, "get_size: " .. tostring(cols)
-    end
-    return "resize", rows, cols, xpixel, ypixel
-  end
-  if readable then
-    local n, err, e = posix.read(self.fd_in, self._inbuf, READ_BUFFER_SIZE)
-    if n then
-      if n > 0 then
-        return ffi.string(self._inbuf, n)
-      end
-      return nil, "eof"
-    end
-    if e == posix.EINTR or e == posix.EAGAIN or e == posix.EWOULDBLOCK then
-      return nil
-    end
-    return nil, "read: " .. tostring(err)
-  end
+  if term_signal then return self:_signal_event(term_signal) end
+  if winch then return self:_resize_event() end
+  if readable then return self:_read_input() end
   return nil
+end
+
+-- Reads signals that arrived during a stalled write and keeps them for the next
+-- poll_events call. Returns true when a terminating signal was seen.
+function Terminal:_latch_signals()
+  local count, term_signal, winch
+  if self._kqueue then
+    local readable
+    count, readable, winch, term_signal = self._kqueue:poll(0)
+  elseif self.signalfd then
+    count, term_signal, winch = self:_read_signals()
+  end
+  if count == nil then return false end
+  if winch then self._latched_winch = true end
+  if term_signal then
+    self._latched_term_signal = term_signal
+    self._term_signal_seen = true
+    return true
+  end
+  return false
 end
 
 function Terminal:_wait_writable()
   local pfd = self._wait_pfd
   pfd[0].fd = self.fd_out
   pfd[0].events = posix.POLLOUT
-  pfd[0].revents = 0
+  pfd[1].events = posix.POLLIN
 
   while true do
-    local ready, err, e = posix.poll(pfd, 1, -1)
+    local timeout = -1
+    pfd[1].fd = -1
+    if self._term_signal_seen then
+      local now = posix.monotonic_sec() or 0
+      if self._drain_deadline == nil then
+        self._drain_deadline = now + SIGNAL_DRAIN_SEC
+      end
+      timeout = math.ceil((self._drain_deadline - now) * 1000)
+      if timeout <= 0 then return nil, "output stalled" end
+    elseif self._kqueue then
+      timeout = KQUEUE_SLICE_MS
+    else
+      pfd[1].fd = self.signalfd or -1
+    end
+
+    pfd[0].revents = 0
+    pfd[1].revents = 0
+    local ready, err, e = posix.poll(pfd, 2, timeout)
     if ready then
       local revents = tonumber(pfd[0].revents)
       if band(revents, posix.POLLOUT) ~= 0 then return true end
       if band(revents, posix.POLLERR) ~= 0 or band(revents, posix.POLLHUP) ~= 0 then
         return nil, "output closed"
       end
-      return nil, "poll error waiting for writable fd"
-    end
-    if e ~= posix.EINTR then
+      if revents ~= 0 then
+        return nil, "poll error waiting for writable fd"
+      end
+      if not self._term_signal_seen
+        and (self._kqueue or band(tonumber(pfd[1].revents), posix.POLLIN) ~= 0)
+        and self:_latch_signals() then
+        return nil, "interrupted by signal"
+      end
+    elseif e ~= posix.EINTR then
       return nil, "poll: " .. tostring(err)
     end
   end
+end
+
+-- A blocking write to a stalled tty can't be interrupted because the handled
+-- signals are masked. O_NONBLOCK belongs to the open file description, which is
+-- shared with stdin and the parent shell, so it is only set around the call.
+function Terminal:_write_nonblocking(ptr, len)
+  local fd = self.fd_out
+  local flags = C.fcntl(fd, posix.F_GETFL)
+  if flags == -1 or band(flags, posix.O_NONBLOCK) ~= 0 then
+    return posix.write(fd, ptr, len)
+  end
+  if flags ~= self._out_flags then
+    self._out_flags = flags
+    self._out_flags_block = ffi.new("int", flags)
+    self._out_flags_nonblock = ffi.new("int", bor(flags, posix.O_NONBLOCK))
+  end
+  C.fcntl(fd, posix.F_SETFL, self._out_flags_nonblock)
+  local n, err, e = posix.write(fd, ptr, len)
+  C.fcntl(fd, posix.F_SETFL, self._out_flags_block)
+  return n, err, e
 end
 
 function Terminal:_write_ptr(ptr, len)
@@ -449,7 +527,7 @@ function Terminal:_write_ptr(ptr, len)
 
   local written = 0
   while written < len do
-    local n, err, e = posix.write(self.fd_out, ptr + written, len - written)
+    local n, err, e = self:_write_nonblocking(ptr + written, len - written)
     if n then
       if n == 0 then return nil, "write returned 0" end
       written = written + n
@@ -462,6 +540,7 @@ function Terminal:_write_ptr(ptr, len)
       return nil, "write: " .. tostring(err)
     end
   end
+  self._drain_deadline = nil
   return written
 end
 
@@ -497,6 +576,8 @@ end
 
 function Terminal:close()
   self._pending_term_signal = nil
+  self._latched_term_signal = nil
+  self._latched_winch = false
   self._renderer_cleanup = nil
   local exit_ok, exit_err = true, nil
   if self.saved_termios then

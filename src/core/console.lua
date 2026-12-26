@@ -231,8 +231,9 @@ local function create_linux_watcher()
   local old = ffi.new("sigset_t[1]")
   local ok = posix.sigemptyset(mask)
   if not ok then return nil end
+  -- SIGINT keeps its default action: a blocked Ctrl+C would only be noticed at
+  -- the next update, however long the caller's work takes.
   posix.sigaddset(mask, posix.SIGWINCH)
-  posix.sigaddset(mask, posix.SIGINT)
   posix.sigaddset(mask, posix.SIGTERM)
   local blocked, block_err = posix.sigprocmask(posix.SIG_BLOCK, mask, old)
   if not blocked then return nil, block_err end
@@ -423,7 +424,7 @@ local function create_osx_watcher()
   local raw = C.kqueue()
   local kq = tonumber(raw)
   if not kq or kq == -1 then return nil end
-  local signals = { posix.SIGINT, posix.SIGTERM, posix.SIGWINCH }
+  local signals = { posix.SIGTERM, posix.SIGWINCH }
   local previous = {}
   local changes = ffi.new("struct kevent[1]")
   for i = 1, #signals do
@@ -903,6 +904,7 @@ function InlineRegion.new(console, opts)
     active = false,
     stopped = false,
     cursor_hidden = false,
+    hide_during_update = false,
     drawn_count = 0,
     lines = {},
     line_count = 0,
@@ -941,6 +943,12 @@ function InlineRegion:start()
   self.active = true
   self:_ensure_watcher()
   if self.plain then return true end
+  if self.watcher then
+    -- Ctrl+C can end the process between updates without any cleanup running,
+    -- so the cursor is only hidden while an update is being drawn.
+    self.hide_during_update = true
+    return true
+  end
   local out = self.out
   out:reset()
   if self.sync_output then out:append_literal("\x1b[?2026h") end
@@ -1010,6 +1018,7 @@ function InlineRegion:update(lines, count_arg)
   local out = self.out
   out:reset()
   if self.sync_output then out:append_literal("\x1b[?2026h") end
+  if self.hide_during_update then out:append_literal("\x1b[?25l") end
   if rows ~= nil and rows >= 1 and self.drawn_count > rows then
     self.drawn_count = rows
   end
@@ -1029,6 +1038,7 @@ function InlineRegion:update(lines, count_arg)
     out:append_literal("\x1b[K")
     out:append_byte(10)
   end
+  if self.hide_during_update then out:append_literal("\x1b[?25h") end
   if self.sync_output then out:append_literal("\x1b[?2026l") end
   local ok, err = self.console:_flush_out(out)
   if not ok then return nil, err end

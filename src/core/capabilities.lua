@@ -163,7 +163,7 @@ function Capabilities.detect(terminal, opts)
       local ev, err = terminal:poll_events(timeout_ms)
       if ev == "resize" then return nil, nil end
       if ev == "signal" then return nil, "signal " .. tostring(err) end
-      if type(ev) == "string" then return ev, nil end
+      if ev == "input" then return err, nil end
       if ev == nil then return nil, err end
       return nil, nil
     end

@@ -292,13 +292,15 @@ local function check_kqueue_dispatch()
   local backend, err = osx.KqueueBackend.new(0, { kevent = mock_kevent })
   check(backend ~= nil, "mock kqueue backend failed: " .. tostring(err))
   check(calls.kqueue == 1 and calls.last_kq == 77, "kqueue() not called")
-  check(#calls.ignored_signals == 3
+  check(#calls.ignored_signals == 5
     and calls.ignored_signals[1] == osx.SIGWINCH
     and calls.ignored_signals[2] == osx.SIGINT
-    and calls.ignored_signals[3] == osx.SIGTERM,
-    "SIGWINCH, SIGINT, and SIGTERM were not ignored")
-  check(calls.reg_nchanges == 4 and calls.reg_nevents == 0,
-    "four kevent changes should be registered")
+    and calls.ignored_signals[3] == osx.SIGTERM
+    and calls.ignored_signals[4] == osx.SIGHUP
+    and calls.ignored_signals[5] == osx.SIGQUIT,
+    "SIGWINCH, SIGINT, SIGTERM, SIGHUP, and SIGQUIT were not ignored")
+  check(calls.reg_nchanges == 6 and calls.reg_nevents == 0,
+    "six kevent changes should be registered")
   check(calls.reg.ident0 == 0 and calls.reg.filter0 == osx.EVFILT_READ,
     "fd_in EVFILT_READ registration wrong")
   check(calls.reg.flags0 == bit.bor(osx.EV_ADD, osx.EV_ENABLE),
@@ -316,6 +318,8 @@ local function check_kqueue_dispatch()
     and calls.reg.filter3 == osx.EVFILT_SIGNAL
     and band(calls.reg.flags3, sig_flags) == sig_flags,
     "SIGTERM EVFILT_SIGNAL registration wrong")
+  check(calls.reg.ident4 == osx.SIGHUP and calls.reg.ident5 == osx.SIGQUIT,
+    "SIGHUP and SIGQUIT EVFILT_SIGNAL registration wrong")
 
   local saved_events = backend._events_buf
   local saved_timeout = backend._timeout_ts
@@ -327,7 +331,7 @@ local function check_kqueue_dispatch()
   check(#calls.polls == 2, "EINTR should trigger a kevent retry")
   check(calls.polls[1].events_ptr == calls.polls[2].events_ptr,
     "events buffer should be reused")
-  check(calls.polls[2].nevents == 4, "kevent should poll four events")
+  check(calls.polls[2].nevents == 6, "kevent should poll six events")
   check(calls.polls[2].timeout_sec == 1
     and calls.polls[2].timeout_nsec == 234000000,
     "timeout timespec conversion wrong")
@@ -359,7 +363,7 @@ local function check_kqueue_dispatch()
   check(backend:close() == true, "backend second close")
   check(calls.close == 1 and calls.closed_fd == 77,
     "kqueue fd should be closed exactly once")
-  check(#calls.restored_signals == 3,
+  check(#calls.restored_signals == 5,
     "signal handlers should be restored exactly once on close")
 
   -- Global injection path used by the parity test harness.
@@ -394,7 +398,7 @@ local function check_kqueue_dispatch()
   })
   check(failed_reg == nil and reg_err ~= nil, "kevent register failure should fail")
   check(reg_close == 1, "failed registration should close kqueue fd")
-  check(#reg_restored == 3, "failed registration should restore signal handlers")
+  check(#reg_restored == 5, "failed registration should restore signal handlers")
 
   -- Exercise Terminal's macOS poll_events path using the injected backend.
   local fake_backend = {

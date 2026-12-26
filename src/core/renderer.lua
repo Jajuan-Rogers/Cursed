@@ -62,6 +62,8 @@ local ALT_SCREEN_ENTER = "\x1b[?1049h"
 local ALT_SCREEN_EXIT = "\x1b[?1049l"
 local CURSOR_HIDE = "\x1b[?25l"
 local CURSOR_SHOW = "\x1b[?25h"
+local SGR_RESET = "\x1b[0m"
+local STRING_TERMINATOR = "\x1b\\"
 local MOUSE_ENABLE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 local MOUSE_DISABLE = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
 local KITTY_KEYBOARD_ENABLE_PREFIX = "\x1b[>"
@@ -256,6 +258,7 @@ end
 
 function Renderer.new(a, b, c, d)
   local width, height, write_fn, terminal, image_manager, caps, blitter
+  local defer_kitty_keyboard = false
 
   if type(a) == "table" and a.write_all then
     terminal = a
@@ -283,6 +286,7 @@ function Renderer.new(a, b, c, d)
     image_manager = a.image_manager
     caps = a.caps
     blitter = a.blitter
+    defer_kitty_keyboard = a.defer_kitty_keyboard == true
     if not write_fn and terminal then
       write_fn = function(ptr, len) return terminal:write_all(ptr, len) end
     end
@@ -330,6 +334,10 @@ function Renderer.new(a, b, c, d)
     blitter = "kgp",
     kitty_keyboard_enabled = false,
     kitty_keyboard_flags = nil,
+    -- true: entered here; false: known to be on the main screen; nil: unknown,
+    -- because nothing has told this renderer which screen it is on.
+    alt_screen_active = nil,
+    _output_desync = false,
   }, Renderer)
 
   self._kgp_sink = {
@@ -387,6 +395,7 @@ function Renderer.new(a, b, c, d)
   end
 
   if self.caps and self.caps.kitty_keyboard == true
+    and not defer_kitty_keyboard
     and (self.write_fn or self.terminal) then
     self:enable_kitty_keyboard(3)
   end
@@ -449,7 +458,7 @@ function Renderer:set_image_manager(manager)
   return true
 end
 
-function Renderer:set_caps(caps)
+function Renderer:set_caps(caps, defer_kitty_keyboard)
   if type(caps) ~= "table" then
     return nil, "caps must be a table"
   end
@@ -459,7 +468,8 @@ function Renderer:set_caps(caps)
   end
   local ok, err = self:set_blitter(caps.blitter or "auto")
   if not ok then return nil, err end
-  if caps.kitty_keyboard == true and not self.kitty_keyboard_enabled
+  if caps.kitty_keyboard == true and not defer_kitty_keyboard
+    and not self.kitty_keyboard_enabled
     and (self.write_fn or self.terminal) then
     local pos, kerr = self:enable_kitty_keyboard(3)
     if not pos then return nil, kerr end
@@ -531,17 +541,31 @@ local function emit_now(self, text)
   self.out_len = pos
   local result, err = write_fn(self.out_buf, pos)
   if result == nil and err ~= nil then
+    self._output_desync = true
     return nil, err
   end
   return pos
 end
 
+-- The main and alternate screens keep separate Kitty keyboard stacks, so a mode
+-- pushed on the main screen is popped there and pushed again after the switch.
 function Renderer:enter_alt_screen()
+  local kitty_flags = nil
+  if self.kitty_keyboard_enabled and self.alt_screen_active ~= true then
+    kitty_flags = self.kitty_keyboard_flags
+    local ok, err = self:disable_kitty_keyboard()
+    if not ok then return nil, err end
+  end
   local pos, err = emit_now(self, ALT_SCREEN_ENTER)
   if not pos then return nil, err end
+  self.alt_screen_active = true
   self.cur_x = -1
   self.cur_y = -1
   self.force_full = true
+  if kitty_flags then
+    local ok, kitty_err = self:enable_kitty_keyboard(kitty_flags)
+    if not ok then return nil, kitty_err end
+  end
   return pos
 end
 
@@ -556,6 +580,7 @@ function Renderer:exit_alt_screen()
   end
   local pos, err = emit_now(self, ALT_SCREEN_EXIT)
   if not pos then return nil, err end
+  if self.alt_screen_active then self.alt_screen_active = false end
   self.cur_x = -1
   self.cur_y = -1
   return pos
@@ -709,8 +734,23 @@ function Renderer:draw(terminal_or_size, draw_fn)
   return self:flush()
 end
 
+function Renderer:reset_style()
+  local pos, err = emit_now(self, SGR_RESET)
+  if not pos then return nil, err end
+  self.cur_fg = 0
+  self.cur_bg = 0
+  self.cur_attrs = 0
+  return pos
+end
+
 function Renderer:teardown()
   local last_err = nil
+  if self._output_desync then
+    -- A failed write may have stopped inside an escape sequence or a
+    -- synchronized update. End both so the cleanup below is interpreted.
+    pcall(emit_now, self, STRING_TERMINATOR .. SYNC_END)
+    self._output_desync = false
+  end
   if self.image_manager then
     if type(self.image_manager.cleanup) == "function" then
       local ok, sequence, cleanup_err = pcall(self.image_manager.cleanup, self.image_manager)
@@ -753,17 +793,25 @@ function Renderer:teardown()
       last_err = err
     end
   end
+  local ok0, pos0, err0 = pcall(self.reset_style, self)
+  if not ok0 then
+    last_err = pos0
+  elseif not pos0 then
+    last_err = err0
+  end
   local ok1, pos1, err1 = pcall(self.show_cursor, self)
   if not ok1 then
     last_err = pos1
   elseif not pos1 then
     last_err = err1
   end
-  local ok2, pos2, err2 = pcall(self.exit_alt_screen, self)
-  if not ok2 then
-    last_err = pos2
-  elseif not pos2 then
-    last_err = err2
+  if self.alt_screen_active ~= false then
+    local ok2, pos2, err2 = pcall(self.exit_alt_screen, self)
+    if not ok2 then
+      last_err = pos2
+    elseif not pos2 then
+      last_err = err2
+    end
   end
   if last_err then return nil, last_err end
   return true
@@ -979,6 +1027,7 @@ function Renderer:flush()
 
   local result, write_err = write_fn(self.out_buf, pos)
   if result == false or (result == nil and write_err ~= nil) then
+    self._output_desync = true
     self.cur_x = -1
     self.cur_y = -1
     self.cur_fg = -1

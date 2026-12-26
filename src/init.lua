@@ -84,6 +84,13 @@ local function pack(...)
   return { n = select("#", ...), ... }
 end
 
+local function animations_active(animations)
+  return type(animations) == "table"
+    and type(animations.step) == "function"
+    and type(animations.is_settled) == "function"
+    and not animations:is_settled()
+end
+
 local function min_defined(a, b)
   if a == nil then return b end
   if b == nil then return a end
@@ -324,6 +331,7 @@ local function TUI_run(opts, app)
             write_fn = opts.write_fn,
             image_manager = image_manager,
             caps = renderer_caps,
+            defer_kitty_keyboard = true,
           })
           ctx.renderer = renderer
           ctx.buffer = renderer.curr
@@ -332,16 +340,14 @@ local function TUI_run(opts, app)
           ctx.width = renderer.width or cols
           ctx.height = renderer.height or rows
         elseif type(renderer.set_caps) == "function" then
-          renderer:set_caps(renderer_caps)
+          renderer:set_caps(renderer_caps, true)
+        end
+        if renderer.alt_screen_active == nil then
+          renderer.alt_screen_active = false
         end
         if opts.blitter and opts.blitter ~= "auto"
           and type(renderer.set_blitter) == "function" then
           renderer:set_blitter(opts.blitter)
-        end
-        if opts.kitty_keyboard ~= false and caps.kitty_keyboard
-          and renderer.kitty_keyboard_enabled ~= true
-          and type(renderer.enable_kitty_keyboard) == "function" then
-          renderer:enable_kitty_keyboard(3)
         end
         ctx.blitter = renderer.blitter or ctx.blitter
 
@@ -354,6 +360,11 @@ local function TUI_run(opts, app)
         if opts.alt_screen ~= false and type(renderer.enter_alt_screen) == "function" then
           renderer:enter_alt_screen()
         end
+        if opts.kitty_keyboard ~= false and caps.kitty_keyboard
+          and renderer.kitty_keyboard_enabled ~= true
+          and type(renderer.enable_kitty_keyboard) == "function" then
+          renderer:enable_kitty_keyboard(3)
+        end
         if opts.mouse ~= false and type(renderer.enable_mouse) == "function" then
           renderer:enable_mouse()
         end
@@ -365,13 +376,15 @@ local function TUI_run(opts, app)
         local esc_timeout_ms = tonumber(
           opts.esc_timeout_ms or opts.esc_timeout or 25
         )
-        local poll_default_ms = tonumber(opts.poll_timeout_ms or 50)
+        local poll_default_ms = tonumber(opts.poll_timeout_ms) or -1
         local target_fps = tonumber(opts.target_fps or 60)
         local tick_interval = nil
         if target_fps and target_fps > 0 then
           tick_interval = 1.0 / target_fps
         end
         local next_tick = nil
+        local esc_since = nil
+        local anim_last = nil
         local now = posix.monotonic_sec() or 0
         ctx.now = now
         ctx.dirty = true
@@ -394,13 +407,51 @@ local function TUI_run(opts, app)
           active_draw_fn(frame, ctx)
         end
 
+        local function run_tick()
+          local on_tick = app.on_tick or app.tick
+          if not tick_interval or type(on_tick) ~= "function" then return end
+          if next_tick == nil then
+            next_tick = now + tick_interval
+          elseif now >= next_tick then
+            next_tick = next_tick + tick_interval
+            if next_tick <= now then next_tick = now + tick_interval end
+          else
+            return
+          end
+          if on_tick(now, ctx) == true then ctx.dirty = true end
+        end
+
+        local function draw_frame()
+          ctx.dirty = false
+          local draw_fn = app.draw or app.render
+          if type(draw_fn) ~= "function" then return end
+          active_draw_fn = draw_fn
+          renderer:draw(draw_target, draw_wrapper)
+          if renderer.frame then
+            ctx.frame = renderer.frame
+            if renderer.frame.area then
+              ctx.width = renderer.frame.area.width
+              ctx.height = renderer.frame.area.height
+            end
+          end
+          ctx.frame_count = ctx.frame_count + 1
+          ctx.blitter = renderer.blitter or ctx.blitter
+        end
+
+        run_tick()
+        if ctx.running then draw_frame() end
+
         while ctx.running do
           now = posix.monotonic_sec() or now
           ctx.now = now
           ctx.blitter = renderer.blitter or ctx.blitter
 
           local player = get_video_player(ctx, opts, app)
-          local esc_to = parser:has_pending_esc() and esc_timeout_ms or nil
+          local esc_to = nil
+          if esc_since then
+            esc_to = math.ceil(esc_timeout_ms - (now - esc_since) * 1000)
+            if esc_to < 0 then esc_to = 0 end
+          end
           local video_to = nil
           if player and type(player.next_timeout_ms) == "function" then
             video_to = timeout_number(player:next_timeout_ms(now))
@@ -410,6 +461,7 @@ local function TUI_run(opts, app)
           if animations and type(animations.next_timeout_ms) == "function" then
             anim_to = timeout_number(animations:next_timeout_ms(target_fps))
           end
+          local anim_was_active = animations_active(animations)
           if type(app.next_timeout_ms) == "function" then
             local app_to = timeout_number(app.next_timeout_ms(target_fps, ctx))
             anim_to = min_defined(anim_to, app_to)
@@ -427,9 +479,17 @@ local function TUI_run(opts, app)
           local timeout = min_defined(esc_to, video_to)
           timeout = min_defined(timeout, tick_to)
           timeout = min_defined(timeout, anim_to)
-          if timeout == nil then timeout = poll_default_ms end
-          if timeout < 0 then timeout = 0 end
-          local timeout_ms = math.floor(timeout + 0.5)
+          if ctx.dirty then
+            -- draw() asked for another frame.
+            timeout = min_defined(timeout, tick_interval and tick_interval * 1000 or 0)
+          end
+          local timeout_ms
+          if timeout == nil then
+            timeout_ms = poll_default_ms
+          else
+            if timeout < 0 then timeout = 0 end
+            timeout_ms = math.floor(timeout + 0.5)
+          end
 
           local event, event_a = term:poll_events(timeout_ms)
           clear_events(parser_events)
@@ -442,12 +502,17 @@ local function TUI_run(opts, app)
             ctx.signal = tonumber(event_a) or 15
             ctx.running = false
             break
-          elseif type(event) == "string" then
-            parser:feed(event, nil, parser_events)
-          elseif event == nil and event_a ~= nil then
+          elseif event == "input" then
+            parser:feed(event_a, nil, parser_events)
+            esc_since = parser:has_pending_esc() and now or nil
+          elseif event ~= nil then
+            error("poll_events: unknown event " .. tostring(event), 0)
+          elseif event_a ~= nil then
             error("poll_events: " .. tostring(event_a), 0)
-          elseif event == nil and parser:has_pending_esc() then
+          end
+          if esc_since and (now - esc_since) * 1000 >= esc_timeout_ms then
             parser:flush_pending_esc(parser_events)
+            esc_since = nil
           end
 
           if #parser_events > 0 then
@@ -479,39 +544,22 @@ local function TUI_run(opts, app)
             if vt ~= nil and vt <= 0 then video_due = true end
           end
 
-          on_tick = app.on_tick or app.tick
-          if tick_interval and type(on_tick) == "function"
-            and (next_tick == nil or now >= next_tick) then
-            if next_tick == nil then
-              next_tick = now + tick_interval
-            else
-              next_tick = next_tick + tick_interval
-              if next_tick <= now then next_tick = now + tick_interval end
-            end
-            if on_tick(now, ctx) == true then ctx.dirty = true end
-          end
+          run_tick()
           if not ctx.running then break end
 
-          local should_draw = ctx.dirty or video_due
-          if should_draw then
-            local draw_fn = app.draw or app.render
-            if type(draw_fn) == "function" then
-              ctx.dirty = false
-              active_draw_fn = draw_fn
-              renderer:draw(draw_target, draw_wrapper)
-              if renderer.frame then
-                ctx.frame = renderer.frame
-                if renderer.frame.area then
-                  ctx.width = renderer.frame.area.width
-                  ctx.height = renderer.frame.area.height
-                end
-              end
-              ctx.frame_count = ctx.frame_count + 1
-              ctx.blitter = renderer.blitter or ctx.blitter
-            else
-              ctx.dirty = false
+          animations = ctx.animations or opts.animations or app.animations
+          if animations_active(animations) then
+            -- Time spent settled must not count towards a newly started animation.
+            if anim_was_active and anim_last then
+              animations:step(now - anim_last)
             end
+            anim_last = now
+            ctx.dirty = true
+          else
+            anim_last = nil
           end
+
+          if ctx.dirty or video_due then draw_frame() end
         end
       end, debug.traceback)
 

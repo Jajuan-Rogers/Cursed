@@ -140,7 +140,9 @@ local constants = {
   ENAMETOOLONG = 63,
 
   SIGWINCH = 28,
+  SIGHUP = 1,
   SIGINT = 2,
+  SIGQUIT = 3,
   SIGTERM = 15,
 
   EVFILT_READ = -1,
@@ -276,6 +278,8 @@ local TRACKED_SIGNALS = {
   constants.SIGWINCH,
   constants.SIGINT,
   constants.SIGTERM,
+  constants.SIGHUP,
+  constants.SIGQUIT,
 }
 
 local function default_ignore_signal(sig)
@@ -285,7 +289,6 @@ end
 
 local function default_restore_signal(sig, handler)
   if not IS_OSX then return nil end
-  if handler == nil then return nil end
   return ffi.C.signal(sig, handler)
 end
 
@@ -376,7 +379,8 @@ function KqueueBackend.new(fd_in, opts)
         return nil, "signal ignore failed for signal " .. tostring(sig)
           .. " (errno " .. tostring(e) .. ")", e
       end
-      if prev ~= nil then
+      -- SIG_DFL is a NULL pointer, and NULL cdata compares equal to nil.
+      if type(prev) == "cdata" or prev ~= nil then
         local saved = sig_state.saved
         saved[#saved + 1] = { sig = sig, handler = prev }
       end
@@ -493,10 +497,10 @@ function KqueueBackend:poll(timeout_ms)
       readable = true
     elseif filter == constants.EVFILT_SIGNAL then
       local ident = tonumber(ev.ident)
-      if ident == constants.SIGINT or ident == constants.SIGTERM then
-        if term_signal == nil then term_signal = ident end
-      elseif ident == constants.SIGWINCH then
+      if ident == constants.SIGWINCH then
         winch = true
+      elseif term_signal == nil then
+        term_signal = ident
       end
     end
   end

@@ -59,10 +59,10 @@ while running do
   local ev, a, b, c, d = term:poll_events(500)
   if ev == "resize" and type(a) == "number" then
     out(string.format("RESIZE %d %d %d %d\n", a, b, c or 0, d or 0))
-  elseif type(ev) == "string" then
-    if ev:find("q", 1, true) then
+  elseif ev == "input" then
+    if a:find("q", 1, true) then
       running = false
-    elseif ev:find("s", 1, true) then
+    elseif a:find("s", 1, true) then
       size_line("SIZE")
     end
   elseif ev == nil and a ~= nil then
