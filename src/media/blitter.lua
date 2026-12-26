@@ -33,7 +33,6 @@ local ALPHA_THRESHOLD = 128
 
 local SEXTANT_GLYPHS = ffi.new("uint8_t[64][4]")
 local SEXTANT_LENGTHS = ffi.new("uint8_t[64]")
-local SEXTANT_SCRATCH = ffi.new("uint8_t[24]")
 
 local function init_sextant_table()
   for mask = 0, 63 do
@@ -79,8 +78,42 @@ Blitter.SEXTANT_LENGTHS = SEXTANT_LENGTHS
 
 local function to_int(value, default)
   local number = tonumber(value)
-  if not number then return default or 0 end
+  if not number or number ~= number
+    or number == math.huge or number == -math.huge then
+    return default or 0
+  end
   return math.floor(number)
+end
+
+local function blank_cell(c)
+  c.ch[0] = 32
+  c.ch[1] = 0
+  c.ch[2] = 0
+  c.ch[3] = 0
+  c.ch[4] = 0
+  c.ch[5] = 0
+  c.ch[6] = 0
+  c.ch[7] = 0
+  c.ch_len = 1
+  c.width = 1
+  c.fg = 0
+  c.bg = 0
+  c.attrs = 0
+end
+
+local function clear_wide_partner(cells, cell_base, cx, bw, c)
+  local w = c.width
+  if w == 2 then
+    if cx < bw then
+      local right = cells[cell_base + cx]
+      if right.width == 0 then blank_cell(right) end
+    end
+  elseif w == 0 then
+    if cx > 1 then
+      local left = cells[cell_base + cx - 2]
+      if left.width == 2 then blank_cell(left) end
+    end
+  end
 end
 
 local function resolve_cell_px(opts)
@@ -152,7 +185,7 @@ local function make_step(src_len, dst_len)
 end
 
 local function sample_fx(step, index, src_len)
-  local value = rshift(step * index + rshift(step, 1), 16)
+  local value = math.floor((step * index + step * 0.5) / FX)
   if value < 0 then return 0 end
   if value >= src_len then return src_len - 1 end
   return value
@@ -216,35 +249,24 @@ function Blitter.halfblock(buffer, rect, rgba, src_w, src_h, opts)
       local off_top = base_top + x_off
       local off_bottom = base_bottom + x_off
 
-      local ta = tonumber(ptr[off_top + 3])
-      local ba = tonumber(ptr[off_bottom + 3])
+      local ta = ptr[off_top + 3]
+      local ba = ptr[off_bottom + 3]
       local top_opaque = ta >= ALPHA_THRESHOLD
       local bottom_opaque = ba >= ALPHA_THRESHOLD
 
       if top_opaque or bottom_opaque then
         local c = cells[cell_base + (cx - 1)]
+        clear_wide_partner(cells, cell_base, cx, bw, c)
         if top_opaque and bottom_opaque then
-          local tr = tonumber(ptr[off_top])
-          local tg = tonumber(ptr[off_top + 1])
-          local tb = tonumber(ptr[off_top + 2])
-          local br = tonumber(ptr[off_bottom])
-          local bgc = tonumber(ptr[off_bottom + 1])
-          local bb = tonumber(ptr[off_bottom + 2])
           write_glyph3(c, 0xE2, 0x96, 0x80)
-          c.fg = pack_rgb(tr, tg, tb)
-          c.bg = pack_rgb(br, bgc, bb)
+          c.fg = pack_rgb(ptr[off_top], ptr[off_top + 1], ptr[off_top + 2])
+          c.bg = pack_rgb(ptr[off_bottom], ptr[off_bottom + 1], ptr[off_bottom + 2])
         elseif top_opaque then
-          local tr = tonumber(ptr[off_top])
-          local tg = tonumber(ptr[off_top + 1])
-          local tb = tonumber(ptr[off_top + 2])
           write_glyph3(c, 0xE2, 0x96, 0x80)
-          c.fg = pack_rgb(tr, tg, tb)
+          c.fg = pack_rgb(ptr[off_top], ptr[off_top + 1], ptr[off_top + 2])
         else
-          local br = tonumber(ptr[off_bottom])
-          local bgc = tonumber(ptr[off_bottom + 1])
-          local bb = tonumber(ptr[off_bottom + 2])
           write_glyph3(c, 0xE2, 0x96, 0x84)
-          c.fg = pack_rgb(br, bgc, bb)
+          c.fg = pack_rgb(ptr[off_bottom], ptr[off_bottom + 1], ptr[off_bottom + 2])
         end
       end
     end
@@ -256,6 +278,23 @@ end
 local LUM_R = 299
 local LUM_G = 587
 local LUM_B = 114
+
+local function pick_channel(idx, r0, g0, b0, r1, g1, b1, r2, g2, b2,
+  r3, g3, b3, r4, g4, b4, r5, g5, b5)
+  if idx == 0 then return r0, g0, b0
+  elseif idx == 1 then return r1, g1, b1
+  elseif idx == 2 then return r2, g2, b2
+  elseif idx == 3 then return r3, g3, b3
+  elseif idx == 4 then return r4, g4, b4
+  else return r5, g5, b5 end
+end
+
+local function dist_sq(r, g, b, tr, tg, tb)
+  local dr = r - tr
+  local dg = g - tg
+  local db = b - tb
+  return dr * dr + dg * dg + db * db
+end
 
 function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
   if type(buffer) ~= "table" or type(rect) ~= "table" then return false end
@@ -283,7 +322,6 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
   if x1 < x0 or y1 < y0 then return true, cols, rows end
 
   local cells = buffer.cells
-  local scratch = SEXTANT_SCRATCH
   local glyphs = SEXTANT_GLYPHS
   local lengths = SEXTANT_LENGTHS
   local dst_w = cols * 2
@@ -309,56 +347,51 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
       local xoff1 = sx1 * 4
 
       local off = base0 + xoff0
-      scratch[0] = ptr[off]
-      scratch[1] = ptr[off + 1]
-      scratch[2] = ptr[off + 2]
-      scratch[3] = ptr[off + 3]
+      local r0, g0, b0, a0 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
       off = base0 + xoff1
-      scratch[4] = ptr[off]
-      scratch[5] = ptr[off + 1]
-      scratch[6] = ptr[off + 2]
-      scratch[7] = ptr[off + 3]
+      local r1, g1, b1, a1 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
       off = base1 + xoff0
-      scratch[8] = ptr[off]
-      scratch[9] = ptr[off + 1]
-      scratch[10] = ptr[off + 2]
-      scratch[11] = ptr[off + 3]
+      local r2, g2, b2, a2 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
       off = base1 + xoff1
-      scratch[12] = ptr[off]
-      scratch[13] = ptr[off + 1]
-      scratch[14] = ptr[off + 2]
-      scratch[15] = ptr[off + 3]
+      local r3, g3, b3, a3 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
       off = base2 + xoff0
-      scratch[16] = ptr[off]
-      scratch[17] = ptr[off + 1]
-      scratch[18] = ptr[off + 2]
-      scratch[19] = ptr[off + 3]
+      local r4, g4, b4, a4 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
       off = base2 + xoff1
-      scratch[20] = ptr[off]
-      scratch[21] = ptr[off + 1]
-      scratch[22] = ptr[off + 2]
-      scratch[23] = ptr[off + 3]
+      local r5, g5, b5, a5 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
 
       local opaque = 0
       local opaque_mask = 0
       local first_r, first_g, first_b = 0, 0, 0
-      for p = 0, 5 do
-        local b = p * 4
-        if scratch[b + 3] >= ALPHA_THRESHOLD then
-          opaque = opaque + 1
-          opaque_mask = bor(opaque_mask, lshift(1, p))
-          if opaque == 1 then
-            first_r = scratch[b]
-            first_g = scratch[b + 1]
-            first_b = scratch[b + 2]
-          end
-        end
+      if a0 >= ALPHA_THRESHOLD then
+        opaque = 1; opaque_mask = 1
+        first_r, first_g, first_b = r0, g0, b0
+      end
+      if a1 >= ALPHA_THRESHOLD then
+        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 2)
+        if opaque == 1 then first_r, first_g, first_b = r1, g1, b1 end
+      end
+      if a2 >= ALPHA_THRESHOLD then
+        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 4)
+        if opaque == 1 then first_r, first_g, first_b = r2, g2, b2 end
+      end
+      if a3 >= ALPHA_THRESHOLD then
+        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 8)
+        if opaque == 1 then first_r, first_g, first_b = r3, g3, b3 end
+      end
+      if a4 >= ALPHA_THRESHOLD then
+        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 16)
+        if opaque == 1 then first_r, first_g, first_b = r4, g4, b4 end
+      end
+      if a5 >= ALPHA_THRESHOLD then
+        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 32)
+        if opaque == 1 then first_r, first_g, first_b = r5, g5, b5 end
       end
 
       if opaque == 0 then
         -- Fully transparent cell: leave the buffer untouched.
       else
         local c = cells[cell_base + (cx - 1)]
+        clear_wide_partner(cells, cell_base, cx, bw, c)
         if opaque < 6 then
           local row = glyphs[opaque_mask]
           local len = lengths[opaque_mask]
@@ -379,77 +412,67 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
           c.attrs = 0
           c.fg = pack_rgb(first_r, first_g, first_b)
         else
-          local r0 = scratch[0]
-          local g0 = scratch[1]
-          local b0 = scratch[2]
           local lum0 = r0 * LUM_R + g0 * LUM_G + b0 * LUM_B
-          local min_i = 0
-          local max_i = 0
-          local min_lum = lum0
-          local max_lum = lum0
-          for p = 1, 5 do
-            local b = p * 4
-            local lum = scratch[b] * LUM_R
-              + scratch[b + 1] * LUM_G
-              + scratch[b + 2] * LUM_B
-            if lum < min_lum then
-              min_lum = lum
-              min_i = p
-            end
-            if lum > max_lum then
-              max_lum = lum
-              max_i = p
-            end
-          end
+          local min_i, max_i = 0, 0
+          local min_lum, max_lum = lum0, lum0
+          local lum = r1 * LUM_R + g1 * LUM_G + b1 * LUM_B
+          if lum < min_lum then min_lum = lum; min_i = 1 end
+          if lum > max_lum then max_lum = lum; max_i = 1 end
+          lum = r2 * LUM_R + g2 * LUM_G + b2 * LUM_B
+          if lum < min_lum then min_lum = lum; min_i = 2 end
+          if lum > max_lum then max_lum = lum; max_i = 2 end
+          lum = r3 * LUM_R + g3 * LUM_G + b3 * LUM_B
+          if lum < min_lum then min_lum = lum; min_i = 3 end
+          if lum > max_lum then max_lum = lum; max_i = 3 end
+          lum = r4 * LUM_R + g4 * LUM_G + b4 * LUM_B
+          if lum < min_lum then min_lum = lum; min_i = 4 end
+          if lum > max_lum then max_lum = lum; max_i = 4 end
+          lum = r5 * LUM_R + g5 * LUM_G + b5 * LUM_B
+          if lum < min_lum then min_lum = lum; min_i = 5 end
+          if lum > max_lum then max_lum = lum; max_i = 5 end
 
-          local hi_i = max_i
-          local lo_i = min_i
+          local hi_i, lo_i = max_i, min_i
           if min_lum == max_lum then
-            local farthest = 0
-            local farthest_dist = -1
-            for p = 1, 5 do
-              local b = p * 4
-              local dr = scratch[b] - r0
-              local dg = scratch[b + 1] - g0
-              local db = scratch[b + 2] - b0
-              local dist = dr * dr + dg * dg + db * db
-              if dist > farthest_dist then
-                farthest_dist = dist
-                farthest = p
-              end
-            end
+            local farthest, farthest_dist = 0, -1
+            local d = dist_sq(r1, g1, b1, r0, g0, b0)
+            if d > farthest_dist then farthest_dist = d; farthest = 1 end
+            d = dist_sq(r2, g2, b2, r0, g0, b0)
+            if d > farthest_dist then farthest_dist = d; farthest = 2 end
+            d = dist_sq(r3, g3, b3, r0, g0, b0)
+            if d > farthest_dist then farthest_dist = d; farthest = 3 end
+            d = dist_sq(r4, g4, b4, r0, g0, b0)
+            if d > farthest_dist then farthest_dist = d; farthest = 4 end
+            d = dist_sq(r5, g5, b5, r0, g0, b0)
+            if d > farthest_dist then farthest_dist = d; farthest = 5 end
             if farthest_dist > 0 then
               hi_i = farthest
               lo_i = 0
             end
           end
 
-          local hi_base = hi_i * 4
-          local lo_base = lo_i * 4
-          local fr = scratch[hi_base]
-          local fg_c = scratch[hi_base + 1]
-          local fb = scratch[hi_base + 2]
-          local br = scratch[lo_base]
-          local bg_c = scratch[lo_base + 1]
-          local bb = scratch[lo_base + 2]
+          local fr, fg_c, fb = pick_channel(hi_i, r0, g0, b0, r1, g1, b1,
+            r2, g2, b2, r3, g3, b3, r4, g4, b4, r5, g5, b5)
+          local br, bg_c, bb = pick_channel(lo_i, r0, g0, b0, r1, g1, b1,
+            r2, g2, b2, r3, g3, b3, r4, g4, b4, r5, g5, b5)
 
           local mask = 0
-          for p = 0, 5 do
-            local base = p * 4
-            local r = scratch[base]
-            local g = scratch[base + 1]
-            local bcol = scratch[base + 2]
-            local drf = r - fr
-            local dgf = g - fg_c
-            local dbf = bcol - fb
-            local drb = r - br
-            local dgb = g - bg_c
-            local dbb = bcol - bb
-            local df = drf * drf + dgf * dgf + dbf * dbf
-            local dbg = drb * drb + dgb * dgb + dbb * dbb
-            if df <= dbg then
-              mask = bor(mask, lshift(1, p))
-            end
+          if dist_sq(r0, g0, b0, fr, fg_c, fb) <= dist_sq(r0, g0, b0, br, bg_c, bb) then
+            mask = bor(mask, 1)
+          end
+          if dist_sq(r1, g1, b1, fr, fg_c, fb) <= dist_sq(r1, g1, b1, br, bg_c, bb) then
+            mask = bor(mask, 2)
+          end
+          if dist_sq(r2, g2, b2, fr, fg_c, fb) <= dist_sq(r2, g2, b2, br, bg_c, bb) then
+            mask = bor(mask, 4)
+          end
+          if dist_sq(r3, g3, b3, fr, fg_c, fb) <= dist_sq(r3, g3, b3, br, bg_c, bb) then
+            mask = bor(mask, 8)
+          end
+          if dist_sq(r4, g4, b4, fr, fg_c, fb) <= dist_sq(r4, g4, b4, br, bg_c, bb) then
+            mask = bor(mask, 16)
+          end
+          if dist_sq(r5, g5, b5, fr, fg_c, fb) <= dist_sq(r5, g5, b5, br, bg_c, bb) then
+            mask = bor(mask, 32)
           end
 
           local row = glyphs[mask]

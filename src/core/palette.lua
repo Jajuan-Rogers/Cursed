@@ -194,6 +194,8 @@ local hash_color = {}
 local hash_next = {}
 local hash_len = {}
 
+local bxor = bit.bxor
+
 local function hash_bytes(str, start_i, end_i)
   local h = 2166136261
   for i = start_i, end_i do
@@ -203,7 +205,12 @@ local function hash_bytes(str, start_i, end_i)
     elseif b == 45 then
       b = 95
     end
-    h = band(bit.bxor(h, b) * 16777619, 0xFFFFFFFF)
+    local x = bxor(h, b)
+    local x_lo = band(x, 0xFFFF)
+    local x_hi = band(rshift(x, 16), 0xFFFF)
+    local lo = x_lo * 0x0193
+    local hi = band(x_hi * 0x0193 + x_lo * 0x0100 + rshift(lo, 16), 0xFFFF)
+    h = bor(lshift(hi, 16), band(lo, 0xFFFF))
   end
   return h
 end
@@ -229,19 +236,19 @@ local function lookup_bytes(str, start_i, end_i)
   if end_i > #str then end_i = #str end
   if end_i < start_i then return nil end
   local h = hash_bytes(str, start_i, end_i)
-  local idx = band(h, HASH_MASK)
+  local start_idx = band(h, HASH_MASK) + 1
+  local idx = start_idx
   while true do
     local slot = hash_slots[idx]
-    if slot == nil then return nil end
-    if slot ~= 0 then
-      local name = hash_name[slot]
-      if #name == end_i - start_i + 1
-        and name_matches(str, start_i, end_i, name) then
-        return hash_color[slot]
-      end
+    if slot == nil or slot == 0 then return nil end
+    local name = hash_name[slot]
+    if #name == end_i - start_i + 1
+      and name_matches(str, start_i, end_i, name) then
+      return hash_color[slot]
     end
-    idx = (idx + 1) % HASH_SIZE
-    if idx == band(h, HASH_MASK) then return nil end
+    idx = idx + 1
+    if idx > HASH_SIZE then idx = 1 end
+    if idx == start_idx then return nil end
   end
 end
 
@@ -279,12 +286,17 @@ for i = 1, #NAMES do
   M.named[i] = { name = name, color = packed }
 end
 
+for i = 1, HASH_SIZE do
+  hash_slots[i] = 0
+end
+
 for i = 1, #NAMES do
   local name = NAMES[i][1]
   local h = hash_bytes(name, 1, #name)
-  local idx = band(h, HASH_MASK)
-  while hash_slots[idx] ~= nil and hash_slots[idx] ~= 0 do
-    idx = (idx + 1) % HASH_SIZE
+  local idx = band(h, HASH_MASK) + 1
+  while hash_slots[idx] ~= 0 do
+    idx = idx + 1
+    if idx > HASH_SIZE then idx = 1 end
   end
   hash_slots[idx] = i
   hash_name[i] = name

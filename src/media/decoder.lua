@@ -12,12 +12,16 @@ int media_height(MediaDecoder *d);
 double media_fps(MediaDecoder *d);
 double media_duration(MediaDecoder *d);
 int media_next_frame(MediaDecoder *d, uint8_t *out_rgba, double *out_pts);
+int media_skip_frame(MediaDecoder *d, double *out_pts);
 int media_seek(MediaDecoder *d, double seconds);
 void media_close(MediaDecoder *d);
 ]])
 if not ok_cdef and not tostring(cdef_err):match("redefine") then
   error(cdef_err, 0)
 end
+
+local MAX_DIM = 16384
+local MAX_RGBA_BYTES = 256 * 1024 * 1024
 
 local function source_dir()
   local info = debug.getinfo(1, "S")
@@ -26,22 +30,23 @@ local function source_dir()
 end
 
 local function load_shim()
-  local dir = source_dir()
   local ext = ffi.os == "OSX" and ".dylib" or ".so"
   local shim_name = "libmedia_shim" .. ext
-  local candidates = {}
   local env_path = os.getenv("CURSED_MEDIA_SHIM")
   if env_path and env_path ~= "" then
-    candidates[#candidates + 1] = env_path
+    local ok, lib = pcall(ffi.load, env_path)
+    if ok and lib then return lib end
+    error("failed to load CURSED_MEDIA_SHIM=" .. env_path .. ": " .. tostring(lib), 2)
   end
+  local dir = source_dir()
+  local candidates = {}
   if dir then
     candidates[#candidates + 1] = dir .. "/../../" .. shim_name
     candidates[#candidates + 1] = dir .. "/../" .. shim_name
   end
-  candidates[#candidates + 1] = "./" .. shim_name
   candidates[#candidates + 1] = shim_name
 
-  local last_err
+  local errors = {}
   local tried = {}
   for i = 1, #candidates do
     local path = candidates[i]
@@ -49,22 +54,50 @@ local function load_shim()
       tried[path] = true
       local ok, lib = pcall(ffi.load, path)
       if ok and lib then return lib end
-      last_err = lib
+      errors[#errors + 1] = path .. ": " .. tostring(lib)
     end
   end
   error("failed to load " .. shim_name .. " (run `make shim`): "
-    .. tostring(last_err), 2)
+    .. table.concat(errors, "; "), 2)
 end
 
 local lib = load_shim()
+local ok_skip, skip_fn = pcall(function() return lib.media_skip_frame end)
+local has_skip_frame = ok_skip and skip_fn ~= nil
 
 local Decoder = {}
 Decoder.__index = Decoder
 
-local function to_int(value, default)
+local function finite_number(value)
   local number = tonumber(value)
-  if not number then return default or 0 end
-  return math.floor(number)
+  if not number or number ~= number
+    or number == math.huge or number == -math.huge then
+    return nil
+  end
+  return number
+end
+
+local function check_rgba_bounds(w, h)
+  local fw = finite_number(w)
+  local fh = finite_number(h)
+  if not fw or not fh then return nil, "invalid frame dimensions" end
+  fw = math.floor(fw)
+  fh = math.floor(fh)
+  if fw <= 0 or fh <= 0 or fw > MAX_DIM or fh > MAX_DIM then
+    return nil, "frame dimensions out of bounds"
+  end
+  local needed = fw * fh * 4
+  if needed <= 0 or needed > MAX_RGBA_BYTES then
+    return nil, "frame buffer exceeds maximum size"
+  end
+  return needed
+end
+
+local function parse_target_dim(value)
+  if value == nil then return 0 end
+  local fw = finite_number(value)
+  if not fw then return nil end
+  return math.floor(fw)
 end
 
 function Decoder.open(path, opts, target_h_arg)
@@ -76,8 +109,21 @@ function Decoder.open(path, opts, target_h_arg)
   end
   opts = opts or {}
 
-  local target_w = to_int(opts.target_w or opts.width or 0, 0)
-  local target_h = to_int(opts.target_h or opts.height or 0, 0)
+  local raw_w = opts.target_w
+  if raw_w == nil then raw_w = opts.width end
+  local raw_h = opts.target_h
+  if raw_h == nil then raw_h = opts.height end
+  local target_w = parse_target_dim(raw_w)
+  local target_h = parse_target_dim(raw_h)
+  if not target_w or not target_h then
+    return nil, "invalid target dimensions"
+  end
+  if target_w < 0 or target_h < 0 or target_w > MAX_DIM or target_h > MAX_DIM then
+    return nil, "target dimensions out of bounds"
+  end
+  if target_w > 0 and target_h > 0 and target_w * target_h * 4 > MAX_RGBA_BYTES then
+    return nil, "frame buffer exceeds maximum size"
+  end
 
   local handle = lib.media_open(path, target_w, target_h)
   if handle == nil then
@@ -88,10 +134,19 @@ function Decoder.open(path, opts, target_h_arg)
 
   local width = tonumber(lib.media_width(handle)) or 0
   local height = tonumber(lib.media_height(handle)) or 0
-  local needed = width * height * 4
-  if needed < 4 then needed = 4 end
+  local needed, bound_err = check_rgba_bounds(width, height)
+  if not needed then
+    ffi.gc(handle, nil)
+    lib.media_close(handle)
+    return nil, bound_err
+  end
 
-  local buf = ffi.new("uint8_t[?]", needed)
+  local ok_alloc, buf = pcall(ffi.new, "uint8_t[?]", needed)
+  if not ok_alloc or not buf then
+    ffi.gc(handle, nil)
+    lib.media_close(handle)
+    return nil, "allocation failed"
+  end
   local ptr = ffi.cast("uint8_t *", buf)
   local pts = ffi.new("double[1]")
 
@@ -155,24 +210,80 @@ function Decoder:next_frame()
   return nil, "decode error"
 end
 
+function Decoder:skip_frame()
+  if self.closed or not self.handle then
+    return nil, "closed"
+  end
+  if not has_skip_frame then
+    local ptr, pts = self:next_frame()
+    if ptr then return true, pts end
+    return nil, pts
+  end
+  local rc = tonumber(skip_fn(self.handle, self.pts))
+  if rc == 1 then
+    self.frames_decoded = self.frames_decoded + 1
+    return true, tonumber(self.pts[0]) or 0.0
+  elseif rc == 0 then
+    return nil, "eof"
+  end
+  return nil, "decode error"
+end
+
 function Decoder:resize(target_w, target_h)
   if self.closed or not self.handle then
     return nil, "closed"
   end
-  local w = to_int(target_w, 0)
-  local h = to_int(target_h, 0)
+  local w = parse_target_dim(target_w)
+  local h = parse_target_dim(target_h)
+  if not w or not h then
+    return nil, "invalid resize dimensions"
+  end
+  if w < 0 or h < 0 or w > MAX_DIM or h > MAX_DIM then
+    return nil, "resize dimensions out of bounds"
+  end
+  local eff_w, eff_h = w, h
+  if eff_w <= 0 or eff_h <= 0 then
+    eff_w = tonumber(lib.media_src_width(self.handle)) or 0
+    eff_h = tonumber(lib.media_src_height(self.handle)) or 0
+  end
+  local needed, bound_err = check_rgba_bounds(eff_w, eff_h)
+  if not needed then
+    return nil, bound_err
+  end
+  local next_buf, next_ptr, next_cap
+  if needed > self.cap then
+    local ok_alloc, alloc_buf = pcall(ffi.new, "uint8_t[?]", needed)
+    if not ok_alloc or not alloc_buf then
+      return nil, "allocation failed"
+    end
+    next_buf = alloc_buf
+    next_ptr = ffi.cast("uint8_t *", alloc_buf)
+    next_cap = needed
+  end
   local rc = tonumber(lib.media_resize(self.handle, w, h))
   if rc ~= 0 then
     return nil, "resize failed"
   end
   local new_w = tonumber(lib.media_width(self.handle)) or 0
   local new_h = tonumber(lib.media_height(self.handle)) or 0
-  local needed = new_w * new_h * 4
-  if needed > self.cap then
-    local buf = ffi.new("uint8_t[?]", needed)
-    self.buf = buf
-    self.ptr = ffi.cast("uint8_t *", buf)
-    self.cap = needed
+  local post_needed, post_err = check_rgba_bounds(new_w, new_h)
+  if not post_needed then
+    return nil, post_err
+  end
+  local final_cap = next_cap or self.cap
+  if post_needed > final_cap then
+    local ok_alloc, alloc_buf = pcall(ffi.new, "uint8_t[?]", post_needed)
+    if not ok_alloc or not alloc_buf then
+      return nil, "allocation failed"
+    end
+    next_buf = alloc_buf
+    next_ptr = ffi.cast("uint8_t *", alloc_buf)
+    next_cap = post_needed
+  end
+  if next_buf then
+    self.buf = next_buf
+    self.ptr = next_ptr
+    self.cap = next_cap
   end
   return true
 end
@@ -181,7 +292,10 @@ function Decoder:seek(seconds)
   if self.closed or not self.handle then
     return nil, "closed"
   end
-  local sec = tonumber(seconds) or 0
+  local sec = finite_number(seconds)
+  if sec == nil then
+    return nil, "invalid seek timestamp"
+  end
   local rc = tonumber(lib.media_seek(self.handle, sec))
   if rc ~= 0 then
     return nil, "seek failed"

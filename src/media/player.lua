@@ -36,6 +36,15 @@ local function to_number(value, default)
   return number
 end
 
+local function finite_number(value)
+  local number = tonumber(value)
+  if not number or number ~= number
+    or number == math.huge or number == -math.huge then
+    return nil
+  end
+  return number
+end
+
 function Media.load_image(path, image_manager, opts)
   opts = opts or {}
   local blitter = opts.blitter
@@ -200,12 +209,7 @@ function VideoPlayer:_ensure_origin(now_sec)
   self.origin_media = self.current_pts
 end
 
-function VideoPlayer:_decode_next(now_sec)
-  local ptr, pts = self.decoder:next_frame()
-  if ptr then
-    return true, pts or 0.0, false
-  end
-
+function VideoPlayer:_handle_decode_error(pts)
   if pts == "eof" then
     if self.loop then
       local ok, seek_err = self.decoder:rewind()
@@ -238,6 +242,27 @@ function VideoPlayer:_decode_next(now_sec)
   return false, pts
 end
 
+function VideoPlayer:_decode_next(now_sec)
+  local ptr, pts = self.decoder:next_frame()
+  if ptr then
+    return true, pts or 0.0, false
+  end
+  return self:_handle_decode_error(pts)
+end
+
+function VideoPlayer:_skip_next(now_sec)
+  local ok, pts
+  if type(self.decoder.skip_frame) == "function" then
+    ok, pts = self.decoder:skip_frame()
+  else
+    ok, pts = self.decoder:next_frame()
+  end
+  if ok then
+    return true, pts or 0.0, false
+  end
+  return self:_handle_decode_error(pts)
+end
+
 function VideoPlayer:tick(now_sec)
   if self.closed or not self.playing then return false end
   if self.frame_interval <= 0 then return false end
@@ -250,10 +275,18 @@ function VideoPlayer:tick(now_sec)
   local target_media = self.origin_media + (now - self.origin_wall)
   local interval = self.frame_interval
   local dropped = 0
+  local last_pts = self.current_pts
 
   while true do
     if not self.pending then
-      local ok, pts, looped = self:_decode_next(now)
+      local can_skip = dropped < self.max_frame_skip
+        and (last_pts + interval * 2) <= target_media + EPSILON
+      local ok, pts, looped
+      if can_skip then
+        ok, pts, looped = self:_skip_next(now)
+      else
+        ok, pts, looped = self:_decode_next(now)
+      end
       if not ok then return false end
       if looped then
         self.origin_media = pts
@@ -262,6 +295,7 @@ function VideoPlayer:tick(now_sec)
       end
       self.pending = true
       self.pending_pts = pts
+      last_pts = pts
     end
 
     local pending_pts = self.pending_pts
@@ -274,6 +308,7 @@ function VideoPlayer:tick(now_sec)
       self.pending = false
       dropped = dropped + 1
       self.dropped_frames = self.dropped_frames + 1
+      last_pts = pending_pts
     else
       if self.blitter == "kgp" then
         local update_id, update_err = self.image_manager:update_rgba(
@@ -281,11 +316,18 @@ function VideoPlayer:tick(now_sec)
         )
         if not update_id then
           self.error = update_err
+          self.playing = false
+          self.pending = false
           return false
         end
       end
       self.pending = false
       self.current_pts = pending_pts
+      if dropped >= self.max_frame_skip
+        and (pending_pts + interval) <= target_media + EPSILON then
+        self.origin_media = pending_pts
+        self.origin_wall = now
+      end
       self.at_eof = false
       self.frames_updated = self.frames_updated + 1
       self.rgba_ptr = self.decoder.ptr
@@ -314,7 +356,8 @@ function VideoPlayer:next_timeout_ms(now_sec)
   end
 
   local delta = due_pts - media_now
-  if delta <= 0 then return 0 end
+  if delta ~= delta or delta <= 0 then return 0 end
+  if delta == math.huge then return 1000 end
   local ms = math.floor(delta * 1000.0 + 0.5)
   if ms < 0 then return 0 end
   if ms > 1000 then return 1000 end
@@ -390,7 +433,8 @@ end
 
 function VideoPlayer:seek(seconds, now_sec)
   if self.closed then return nil, "closed" end
-  local sec = tonumber(seconds) or 0.0
+  local sec = finite_number(seconds)
+  if sec == nil then return nil, "invalid seek timestamp" end
   if sec < 0 then sec = 0.0 end
   return self:_apply_seek(sec, now_sec)
 end
@@ -414,25 +458,26 @@ function VideoPlayer:resize(target_w, target_h)
   local ok, resize_err = self.decoder:resize(target_w, target_h)
   if not ok then return nil, resize_err end
 
-  self.width = self.decoder:width()
-  self.height = self.decoder:height()
-  self.src_width = self.decoder:src_width()
-  self.src_height = self.decoder:src_height()
+  local new_w = self.decoder:width()
+  local new_h = self.decoder:height()
+  local new_src_w = self.decoder:src_width()
+  local new_src_h = self.decoder:src_height()
 
   local now = self.last_now
   if now == nil then now = self.origin_wall end
-  if now == nil then now = 0.0 end
+  if now == nil then now = posix.monotonic_sec() or 0.0 end
   local resume_pts = self.pending and self.pending_pts or self.current_pts
 
   local ptr, pts
-  if self.decoder:seek(resume_pts) then
+  local seek_ok = self.decoder:seek(resume_pts)
+  if seek_ok then
     local frame_ptr, frame_pts = self.decoder:next_frame()
     if frame_ptr then
       ptr = frame_ptr
       pts = frame_pts
     end
   end
-  if not ptr and self.decoder:seek(0) then
+  if not ptr and not seek_ok and self.decoder:seek(0) then
     local frame_ptr, frame_pts = self.decoder:next_frame()
     if frame_ptr then
       ptr = frame_ptr
@@ -443,15 +488,24 @@ function VideoPlayer:resize(target_w, target_h)
   if ptr then
     if self.blitter == "kgp" then
       local new_id, upload_err = self.image_manager:upload_rgba(
-        ptr, self.width, self.height, self.opts
+        ptr, new_w, new_h, self.opts
       )
-      if not new_id then return nil, upload_err end
+      if not new_id then
+        self.rgba_ptr = self.decoder.ptr
+        self.rgba_width = new_w
+        self.rgba_height = new_h
+        return nil, upload_err
+      end
       local old_id = self.image_id
       self.image_id = new_id
       if old_id and self.image_manager.free_image then
         self.image_manager:free_image(old_id)
       end
     end
+    self.width = new_w
+    self.height = new_h
+    self.src_width = new_src_w
+    self.src_height = new_src_h
     self.pending = false
     self.pending_pts = pts or 0.0
     self.current_pts = pts or 0.0
@@ -460,14 +514,32 @@ function VideoPlayer:resize(target_w, target_h)
     self.at_eof = false
     self.frames_updated = self.frames_updated + 1
     self.rgba_ptr = ptr
-    self.rgba_width = self.width
-    self.rgba_height = self.height
+    self.rgba_width = new_w
+    self.rgba_height = new_h
+  else
+    self.rgba_ptr = self.decoder.ptr
+    self.rgba_width = new_w
+    self.rgba_height = new_h
+    if self.blitter ~= "kgp" then
+      self.width = new_w
+      self.height = new_h
+      self.src_width = new_src_w
+      self.src_height = new_src_h
+    end
   end
 
   if self.blitter == "kgp" then
     if self.placed then
       local placed = self.placed
-      self:place(placed.x, placed.y, placed.cols, placed.rows, placed.opts)
+      local place_ok, place_err = self:place(
+        placed.x, placed.y, placed.cols, placed.rows, placed.opts
+      )
+      if not place_ok then
+        if self.image_manager.invalidate then
+          self.image_manager:invalidate()
+        end
+        return nil, place_err
+      end
     end
     if self.image_manager.invalidate then
       self.image_manager:invalidate()
@@ -480,7 +552,9 @@ function VideoPlayer:rgba()
   if self.closed or not self.decoder then
     return nil, 0, 0
   end
-  return self.decoder.ptr, self.width, self.height
+  return self.rgba_ptr or self.decoder.ptr,
+    self.rgba_width or self.width,
+    self.rgba_height or self.height
 end
 
 function VideoPlayer:set_blitter(mode)
@@ -495,10 +569,12 @@ function VideoPlayer:set_blitter(mode)
       return nil, "image_manager is required"
     end
     if self.decoder and self.decoder.ptr then
+      local upload_w = self.rgba_width or self.width
+      local upload_h = self.rgba_height or self.height
       local old_id = self.image_id
       self.image_id = nil
       local new_id, upload_err = self.image_manager:upload_rgba(
-        self.decoder.ptr, self.width, self.height, self.opts
+        self.decoder.ptr, upload_w, upload_h, self.opts
       )
       if not new_id then
         self.blitter = old_mode
@@ -509,15 +585,22 @@ function VideoPlayer:set_blitter(mode)
       if old_id and self.image_manager.free_image then
         self.image_manager:free_image(old_id)
       end
+      self.width = upload_w
+      self.height = upload_h
       self.rgba_ptr = self.decoder.ptr
-      self.rgba_width = self.width
-      self.rgba_height = self.height
+      self.rgba_width = upload_w
+      self.rgba_height = upload_h
       if self.image_manager.invalidate then
         self.image_manager:invalidate()
       end
     end
   else
     self.placed = nil
+    local old_id = self.image_id
+    self.image_id = nil
+    if old_id and self.image_manager and self.image_manager.free_image then
+      self.image_manager:free_image(old_id)
+    end
   end
   return true
 end

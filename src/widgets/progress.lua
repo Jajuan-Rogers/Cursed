@@ -115,23 +115,26 @@ function ProgressTask.new(a)
   local total = tonumber(opts.total)
   if total ~= nil and (not finite(total) or total <= 0) then total = nil end
   local completed = tonumber(opts.completed) or 0
-  if completed < 0 then completed = 0 end
+  if not finite(completed) or completed < 0 then completed = 0 end
   local start_sec = tonumber(opts.start_sec)
+  if start_sec ~= nil and not finite(start_sec) then start_sec = nil end
+  local ema_rate = tonumber(opts.ema_rate) or 0
+  if not finite(ema_rate) or ema_rate < 0 then ema_rate = 0 end
   local alpha = tonumber(opts.ema_alpha or opts.alpha) or 0.2
-  if alpha <= 0 or alpha > 1 then alpha = 0.2 end
+  if not finite(alpha) or alpha <= 0 or alpha > 1 then alpha = 0.2 end
   local self = setmetatable({
     description = opts.description or opts.label or "",
     total = total,
     completed = completed,
     start_sec = start_sec,
-    ema_rate = tonumber(opts.ema_rate) or 0,
+    ema_rate = ema_rate,
     ema_alpha = alpha,
     finished = opts.finished == true,
     visible = opts.visible ~= false,
     unit = opts.unit or "items",
     _last_sec = start_sec,
     _last_completed = start_sec ~= nil and completed or nil,
-    _has_rate = tonumber(opts.ema_rate) ~= nil,
+    _has_rate = finite(tonumber(opts.ema_rate)),
   }, ProgressTask)
   return self
 end
@@ -162,8 +165,9 @@ end
 
 function ProgressTask:update(delta, now_sec)
   local amount = tonumber(delta) or 0
-  if amount < 0 then amount = 0 end
-  local now = tonumber(now_sec) or posix.monotonic_sec() or 0
+  if not finite(amount) or amount < 0 then amount = 0 end
+  local now = tonumber(now_sec)
+  if not finite(now) then now = posix.monotonic_sec() or 0 end
   self:_init_clock(now)
   self.completed = self.completed + amount
   self:_update_rate(now)
@@ -175,8 +179,9 @@ end
 
 function ProgressTask:set_completed(value, now_sec)
   local val = tonumber(value) or 0
-  if val < 0 then val = 0 end
-  local now = tonumber(now_sec) or posix.monotonic_sec() or 0
+  if not finite(val) or val < 0 then val = 0 end
+  local now = tonumber(now_sec)
+  if not finite(now) then now = posix.monotonic_sec() or 0 end
   self:_init_clock(now)
   self.completed = val
   self:_update_rate(now)
@@ -200,7 +205,8 @@ function ProgressTask:set_total(total)
 end
 
 function ProgressTask:finish(now_sec)
-  local now = tonumber(now_sec) or posix.monotonic_sec() or 0
+  local now = tonumber(now_sec)
+  if not finite(now) then now = posix.monotonic_sec() or 0 end
   self:_init_clock(now)
   if self.total ~= nil and self.completed < self.total then
     self.completed = self.total
@@ -211,7 +217,8 @@ function ProgressTask:finish(now_sec)
 end
 
 function ProgressTask:reset(now_sec)
-  local now = tonumber(now_sec) or posix.monotonic_sec() or 0
+  local now = tonumber(now_sec)
+  if not finite(now) then now = posix.monotonic_sec() or 0 end
   self.completed = 0
   self.start_sec = now
   self._last_sec = now
@@ -343,7 +350,9 @@ function ProgressBar:_append_bar(outbuf, total, completed, now)
 
   local period = width * 2
   if period < 4 then period = 4 end
-  local head = math.floor((now or 0) * 12) % period
+  local now_val = finite(now) and now or 0
+  local head = math.floor(now_val * 12) % period
+  if head ~= head or head < 0 then head = 0 end
   local segment = math.floor(width / 4)
   if segment < 2 then segment = 2 end
   if segment > width then segment = width end
@@ -379,13 +388,49 @@ local function column_enabled(self, col, total)
   return false
 end
 
+local function append_sanitized(outbuf, str)
+  if type(str) ~= "string" then return end
+  local len = #str
+  if len == 0 then return end
+  local i = 1
+  local run_start = 1
+  while i <= len do
+    local b = string.byte(str, i)
+    if b < 0x20 or b == 0x7F then
+      if i > run_start then
+        outbuf:append_string_slice(str, run_start, i - 1)
+      end
+      i = i + 1
+      run_start = i
+    elseif b == 0xC2 and i < len then
+      local b2 = string.byte(str, i + 1)
+      if b2 >= 0x80 and b2 <= 0x9F then
+        if i > run_start then
+          outbuf:append_string_slice(str, run_start, i - 1)
+        end
+        i = i + 2
+        run_start = i
+      else
+        i = i + 1
+      end
+    else
+      i = i + 1
+    end
+  end
+  if run_start == 1 then
+    outbuf:append_literal(str)
+  elseif run_start <= len then
+    outbuf:append_string_slice(str, run_start, len)
+  end
+end
+
 local function write_column(outbuf, self, col, total, completed, now)
   local task = self.task
   local rate = task.ema_rate or 0
   if col == "spinner" then
     outbuf:append_literal(self.spinner:get_frame(now))
   elseif col == "description" then
-    outbuf:append_literal(task.description)
+    append_sanitized(outbuf, task.description)
   elseif col == "bar" then
     self:_append_bar(outbuf, total, completed, now)
   elseif col == "percentage" then
@@ -437,7 +482,7 @@ function ProgressBar:render_to(outbuf, now_sec)
   end
   outbuf:reset()
   local now = tonumber(now_sec)
-  if now == nil then now = posix.monotonic_sec() or 0 end
+  if not finite(now) then now = posix.monotonic_sec() or 0 end
   local task = self.task
   local total = task.total
   local completed = task.completed or 0
@@ -491,39 +536,63 @@ function ProgressBar:reset(now_sec)
 end
 
 local function decode_buf_utf8(buf, index, len)
+  if index < 0 or index >= len then return nil, index end
   local b1 = buf[index]
-  if not b1 then return nil, index end
   if b1 < 0x80 then return b1, index + 1 end
   if b1 >= 0xC2 and b1 <= 0xDF then
+    if index + 1 >= len then return 0xFFFD, index + 1 end
     local b2 = buf[index + 1]
-    if not b2 or band(b2, 0xC0) ~= 0x80 then return 0xFFFD, index + 1 end
+    if band(b2, 0xC0) ~= 0x80 then return 0xFFFD, index + 1 end
     return bor(lshift(band(b1, 0x1F), 6), band(b2, 0x3F)), index + 2
   end
   if b1 >= 0xE0 and b1 <= 0xEF then
+    if index + 2 >= len then return 0xFFFD, index + 1 end
     local b2 = buf[index + 1]
     local b3 = buf[index + 2]
-    if not b2 or not b3 or band(b2, 0xC0) ~= 0x80 or band(b3, 0xC0) ~= 0x80 then
+    if band(b2, 0xC0) ~= 0x80 or band(b3, 0xC0) ~= 0x80 then
       return 0xFFFD, index + 1
     end
-    return bor(lshift(band(b1, 0x0F), 12),
-      lshift(band(b2, 0x3F), 6), band(b3, 0x3F)), index + 3
+    local cp = bor(lshift(band(b1, 0x0F), 12),
+      lshift(band(b2, 0x3F), 6), band(b3, 0x3F))
+    if cp < 0x800 or (cp >= 0xD800 and cp <= 0xDFFF) then
+      return 0xFFFD, index + 1
+    end
+    return cp, index + 3
   end
   if b1 >= 0xF0 and b1 <= 0xF4 then
+    if index + 3 >= len then return 0xFFFD, index + 1 end
     local b2 = buf[index + 1]
     local b3 = buf[index + 2]
     local b4 = buf[index + 3]
-    if not b2 or not b3 or not b4
-      or band(b2, 0xC0) ~= 0x80
+    if band(b2, 0xC0) ~= 0x80
       or band(b3, 0xC0) ~= 0x80
       or band(b4, 0xC0) ~= 0x80 then
       return 0xFFFD, index + 1
     end
-    return bor(lshift(band(b1, 0x07), 18),
+    local cp = bor(lshift(band(b1, 0x07), 18),
       lshift(band(b2, 0x3F), 12),
       lshift(band(b3, 0x3F), 6),
-      band(b4, 0x3F)), index + 4
+      band(b4, 0x3F))
+    if cp < 0x10000 or cp > 0x10FFFF then
+      return 0xFFFD, index + 1
+    end
+    return cp, index + 4
   end
   return 0xFFFD, index + 1
+end
+
+local function is_control_cp(cp)
+  return cp < 0x20 or cp == 0x7F or (cp >= 0x80 and cp <= 0x9F)
+end
+
+local function blank_cell(c, fg, bg, attrs)
+  for k = 0, 7 do c.ch[k] = 0 end
+  c.ch[0] = 32
+  c.ch_len = 1
+  c.width = 1
+  c.fg = fg or 0
+  c.bg = bg or 0
+  c.attrs = attrs or 0
 end
 
 local function draw_outbuf_line(buffer, ix, iy, max_w, out, fg, bg, attrs)
@@ -543,31 +612,52 @@ local function draw_outbuf_line(buffer, ix, iy, max_w, out, fg, bg, attrs)
   while i < len and x <= limit do
     local cp, next_i = decode_buf_utf8(buf, i, len)
     if not cp then break end
-    local span = next_i - i
-    if span < 1 then span = 1 end
-    local w = cell.char_width(cp)
-    if w < 1 then w = 1 end
-    if w > 2 then w = 2 end
-    if w == 2 and x + 1 > limit then break end
-    local c = cells[cell_offset + x - 1]
-    local n = span
-    if n > 8 then n = 8 end
-    for k = 0, n - 1 do c.ch[k] = buf[i + k] end
-    c.ch_len = n
-    c.width = w
-    c.fg = fg
-    c.bg = bg
-    c.attrs = attrs
-    if w == 2 then
-      local cont = cells[cell_offset + x]
-      cont.ch_len = 0
-      cont.width = 0
-      cont.fg = fg
-      cont.bg = bg
-      cont.attrs = attrs
+    if is_control_cp(cp) then
+      i = next_i
+    else
+      local span = next_i - i
+      if span < 1 then span = 1 end
+      local w = cell.char_width(cp)
+      if w == 0 then
+        i = next_i
+      else
+        if w > 2 then w = 2 end
+        if w == 2 and x + 1 > limit then break end
+        local idx = cell_offset + x - 1
+        local c = cells[idx]
+        if c.width == 2 and x < bw and cells[idx + 1].width == 0 then
+          blank_cell(cells[idx + 1], fg, bg, attrs)
+        elseif c.width == 0 and x > 1 and cells[idx - 1].width == 2 then
+          blank_cell(cells[idx - 1], fg, bg, attrs)
+        end
+        if w == 2 and x < bw then
+          local right = cells[idx + 1]
+          if right.width == 2 and x + 1 < bw and cells[idx + 2].width == 0 then
+            blank_cell(cells[idx + 2], fg, bg, attrs)
+          end
+        end
+        for k = 0, 7 do c.ch[k] = 0 end
+        local n = span
+        if n > 8 then n = 8 end
+        for k = 0, n - 1 do c.ch[k] = buf[i + k] end
+        c.ch_len = n
+        c.width = w
+        c.fg = fg
+        c.bg = bg
+        c.attrs = attrs
+        if w == 2 then
+          local cont = cells[idx + 1]
+          for k = 0, 7 do cont.ch[k] = 0 end
+          cont.ch_len = 0
+          cont.width = 0
+          cont.fg = fg
+          cont.bg = bg
+          cont.attrs = attrs
+        end
+        x = x + w
+        i = next_i
+      end
     end
-    x = x + w
-    i = next_i
   end
   return true
 end
@@ -633,7 +723,7 @@ MultiProgress.__index = MultiProgress
 function MultiProgress.new(opts)
   opts = opts or {}
   local max_hz = tonumber(opts.max_hz)
-  if max_hz == nil then max_hz = 20 end
+  if not finite(max_hz) or max_hz < 0 then max_hz = 20 end
   local self = setmetatable({
     opts = opts,
     console = opts.console,
@@ -837,7 +927,8 @@ function MultiProgress:render(a, b, c)
   if type(a) == "table" and a.buffer then
     return self:render_stateful(a, b, c)
   end
-  local now = tonumber(a) or posix.monotonic_sec() or 0
+  local now = tonumber(a)
+  if not finite(now) then now = posix.monotonic_sec() or 0 end
   local force = b == true
   if not self.started then
     local ok, err = self:start()

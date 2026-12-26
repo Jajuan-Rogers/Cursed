@@ -141,6 +141,7 @@ local MARKER_KINDS = {
 }
 local MARKER_NAMES = { "dot", "cross", "x", "diamond", "circle", "square" }
 local DEFAULT_MARKER_KIND = 5
+local COLOR_SPANS = {}
 
 local function resolve_color_input(color)
   if color == nil then return nil end
@@ -171,9 +172,8 @@ local function resolve_color_input(color)
       if packed and packed ~= 0 then return packed end
     end
     if Markup then
-      local spans = {}
-      local n = Markup.parse(color, spans)
-      if n > 0 and spans[1].fg ~= 0 then return spans[1].fg end
+      local n = Markup.parse(color, COLOR_SPANS)
+      if n > 0 and COLOR_SPANS[1].fg ~= 0 then return COLOR_SPANS[1].fg end
     end
   end
   return nil
@@ -1403,6 +1403,9 @@ end
 local function draw_heatmap_raster(self, series, raster, rw, rh, x0, y0)
   local data, cols, rows, is_matrix = heatmap_info(series)
   if not data or cols <= 0 or rows <= 0 then return end
+  local rwidth = raster.width
+  local rheight = raster.height
+  if rwidth <= 0 or rheight <= 0 then return end
   local min_v = finite(series.min_v or series.min)
   local max_v = finite(series.max_v or series.max)
   if min_v == nil or max_v == nil then
@@ -1410,8 +1413,9 @@ local function draw_heatmap_raster(self, series, raster, rw, rh, x0, y0)
     local have = false
     for r = 1, rows do
       for c = 1, cols do
-        local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
-        if v then
+        local v = heat_at(data, cols, rows, is_matrix, r, c)
+        if type(v) ~= "number" then v = tonumber(v) end
+        if v and v == v and v ~= math.huge and v ~= -math.huge then
           have = true
           if v < min_v then min_v = v end
           if v > max_v then max_v = v end
@@ -1421,25 +1425,46 @@ local function draw_heatmap_raster(self, series, raster, rw, rh, x0, y0)
     if not have then return end
   end
   if min_v == max_v then max_v = min_v + 1 end
-  local lut = resolve_colormap_lut(series.colormap or self.colormap)
-  local span = max_v - min_v
+  local lp = ffi.cast("const uint8_t *",
+    resolve_colormap_lut(series.colormap or self.colormap))
+  local u32 = raster.u32
+  local inv_span = 255 / (max_v - min_v)
+  local drew = false
   for r = 1, rows do
     local ry0 = y0 + math.floor((r - 1) * rh / rows)
     local ry1 = y0 + math.floor(r * rh / rows) - 1
     if ry1 < ry0 then ry1 = ry0 end
-    local th = ry1 - ry0 + 1
-    for c = 1, cols do
-      local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
-      if v then
-        local tx0 = x0 + math.floor((c - 1) * rw / cols)
-        local tx1 = x0 + math.floor(c * rw / cols) - 1
-        if tx1 < tx0 then tx1 = tx0 end
-        local tw = tx1 - tx0 + 1
-        local norm = (v - min_v) / span
-        raster:heatmap_tile(tx0, ry0, tw, th, norm, lut)
+    if ry0 < 0 then ry0 = 0 end
+    if ry1 >= rheight then ry1 = rheight - 1 end
+    if ry0 <= ry1 then
+      for c = 1, cols do
+        local v = heat_at(data, cols, rows, is_matrix, r, c)
+        if type(v) ~= "number" then v = tonumber(v) end
+        if v and v == v and v ~= math.huge and v ~= -math.huge then
+          local tx0 = x0 + math.floor((c - 1) * rw / cols)
+          local tx1 = x0 + math.floor(c * rw / cols) - 1
+          if tx1 < tx0 then tx1 = tx0 end
+          if tx0 < 0 then tx0 = 0 end
+          if tx1 >= rwidth then tx1 = rwidth - 1 end
+          if tx0 <= tx1 then
+            local idx = math.floor((v - min_v) * inv_span + 0.5)
+            if idx < 0 then idx = 0 elseif idx > 255 then idx = 255 end
+            local off = idx * 4
+            local word = bor(lp[off], lshift(lp[off + 1], 8),
+              lshift(lp[off + 2], 16), lshift(lp[off + 3], 24))
+            for row = ry0, ry1 do
+              local base = row * rwidth
+              for col = tx0, tx1 do
+                u32[base + col] = word
+              end
+            end
+            drew = true
+          end
+        end
       end
     end
   end
+  if drew then raster._dirty = true end
 end
 
 local function map_series_points(self, xarr, yarr, data, n)
@@ -1460,8 +1485,10 @@ local function map_series_points(self, xarr, yarr, data, n)
     local xoff = xcdata and -1 or 0
     if xarr ~= nil then
       for i = 1, n do
-        local x = tonumber(xarr[i + xoff])
-        local y = tonumber(yarr[i + yoff])
+        local x = xarr[i + xoff]
+        if type(x) ~= "number" then x = tonumber(x) end
+        local y = yarr[i + yoff]
+        if type(y) ~= "number" then y = tonumber(y) end
         if x and y and x == x and y == y
           and x ~= math.huge and x ~= -math.huge
           and y ~= math.huge and y ~= -math.huge then
@@ -1474,7 +1501,8 @@ local function map_series_points(self, xarr, yarr, data, n)
       end
     else
       for i = 1, n do
-        local y = tonumber(yarr[i + yoff])
+        local y = yarr[i + yoff]
+        if type(y) ~= "number" then y = tonumber(y) end
         if y and y == y and y ~= math.huge and y ~= -math.huge then
           map_x[i] = (i - xmin) * scale_x
           map_y[i] = (ymax - y) * scale_y
@@ -1499,8 +1527,8 @@ local function map_series_points(self, xarr, yarr, data, n)
       if y == nil then y = p[2] end
       if y == nil then y = p.value end
     end
-    x = tonumber(x)
-    y = tonumber(y)
+    if type(x) ~= "number" then x = tonumber(x) end
+    if type(y) ~= "number" then y = tonumber(y) end
     if x and y and x == x and y == y
       and x ~= math.huge and x ~= -math.huge
       and y ~= math.huge and y ~= -math.huge then
@@ -1555,8 +1583,8 @@ local function raster_draw_step_points(self, n)
     local py = map_y[i]
     if px ~= nil and py ~= nil then
       if prev then
-        raster:aa_line(px1, py1, px, py1, r, g, b, alpha)
-        raster:aa_line(px, py1, px, py, r, g, b, alpha)
+        raster:aa_line_state(px1, py1, px, py1)
+        raster:aa_line_state(px, py1, px, py)
       else
         raster:pixel(px, py, r, g, b, alpha)
         raster:pixel(px + 1, py, r, g, b, alpha)
@@ -1813,10 +1841,11 @@ function Chart:_paint_braille(ctx)
         local color = resolve_series_color(series, si)
         local baseline = finite(series.baseline)
         if not baseline then baseline = finite(self.baseline) or 0 end
+        local cr, cg, cb = packed_rgb(color)
         local fill_color = Color.rgb(
-          math.floor(select(1, packed_rgb(color)) * 0.45 + 0.5),
-          math.floor(select(2, packed_rgb(color)) * 0.45 + 0.5),
-          math.floor(select(3, packed_rgb(color)) * 0.45 + 0.5)
+          math.floor(cr * 0.45 + 0.5),
+          math.floor(cg * 0.45 + 0.5),
+          math.floor(cb * 0.45 + 0.5)
         )
         local prev = false
         local px1, py1
@@ -2057,7 +2086,7 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
               end
               prev_c, prev_r, prev = col, row, true
             elseif st == "scatter" then
-              ascii_put(buffer, px0 + col, py0 + row, 111, color, base_bg, base_attrs)
+              ascii_put(buffer, px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
             elseif st == "histogram" then
               local r0 = row < base_row and row or base_row
               local r1 = row > base_row and row or base_row
@@ -2097,6 +2126,7 @@ local function draw_axes_and_labels(self, buffer, xmin, xmax, ymin, ymax, pw, ph
   local base_fg, base_bg, base_attrs = Common.style_parts(self.style)
   local fg = LABEL_COLOR
   local px0, py0 = self._plot_x, self._plot_y
+  local ix = px0 - margin_left
 
   if margin_left > 0 then
     for i = 1, self._y_tick_count do
@@ -2107,7 +2137,7 @@ local function draw_axes_and_labels(self, buffer, xmin, xmax, ymin, ymax, pw, ph
           math.floor((ymax - v) / (ymax - ymin) * (ph - 1) + 0.5) or 0
         local lw = Common.text_width(label or "")
         local tx = px0 - lw
-        if tx < 1 then tx = 1 end
+        if tx < ix then tx = ix end
         draw_buffer_text(buffer, tx, py0 + row, label, margin_left,
           fg, base_bg, base_attrs)
       end
@@ -2124,7 +2154,7 @@ local function draw_axes_and_labels(self, buffer, xmin, xmax, ymin, ymax, pw, ph
         local tx = px0 + col - math.floor(lw / 2)
         if tx < px0 then tx = px0 end
         if tx + lw - 1 > px0 + pw - 1 then tx = px0 + pw - lw end
-        if tx < 1 then tx = 1 end
+        if tx < ix then tx = ix end
         draw_buffer_text(buffer, tx, py0 + ph, label, pw,
           fg, base_bg, base_attrs)
       end
@@ -2140,7 +2170,7 @@ local function draw_axes_and_labels(self, buffer, xmin, xmax, ymin, ymax, pw, ph
   end
   if type(self.y_label) == "string" and #self.y_label > 0
     and margin_left > 0 then
-    draw_buffer_text(buffer, 1, py0, self.y_label, margin_left,
+    draw_buffer_text(buffer, ix, py0, self.y_label, margin_left,
       fg, base_bg, base_attrs)
   end
 

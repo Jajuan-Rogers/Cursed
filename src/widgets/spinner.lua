@@ -85,6 +85,11 @@ local function as_block(value)
   return nil
 end
 
+local function finite(value)
+  return value ~= nil and value == value
+    and value ~= math.huge and value ~= -math.huge
+end
+
 function SPINNER.new(a, b)
   local opts
   if type(a) == "string" then
@@ -112,8 +117,13 @@ function SPINNER.new(a, b)
     frames = PRESETS[preset] or PRESETS.dots
   end
 
-  local interval = tonumber(opts.interval or opts.fps and (1 / opts.fps))
-  if not interval or interval <= 0 then interval = 0.1 end
+  local raw_interval = opts.interval
+  if raw_interval == nil and opts.fps ~= nil then
+    local fps = tonumber(opts.fps)
+    if finite(fps) and fps > 0 then raw_interval = 1 / fps end
+  end
+  local interval = tonumber(raw_interval)
+  if not finite(interval) or interval <= 0 then interval = 0.1 end
 
   local fg, bg, attrs = Common.style_parts(opts.style)
   if opts.fg ~= nil then fg = tonumber(opts.fg) or fg end
@@ -142,15 +152,16 @@ function SPINNER:get_frame(now_sec)
   local now = tonumber(now_sec)
   if now == nil then
     if type(self.now_fn) == "function" then
-      now = self.now_fn()
+      now = tonumber(self.now_fn())
     else
       now = posix.monotonic_sec() or 0
     end
   end
   local interval = self.interval
   local index
-  if interval > 0 then
+  if finite(now) and finite(interval) and interval > 0 then
     index = math.floor(now / interval) % count + 1
+    if index ~= index or index < 1 or index > count then index = 1 end
   else
     index = 1
   end

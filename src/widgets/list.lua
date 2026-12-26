@@ -36,12 +36,8 @@ end
 function ListState:select_next()
   local count = Common.non_negative(self.item_count)
   if count <= 0 then
-    if not self.selected or self.selected < 0 then
-      self.selected = 1
-    else
-      self.selected = self.selected + 1
-    end
-    return self.selected
+    self.selected = nil
+    return nil
   end
   if not self.selected or self.selected < 1 then
     self.selected = 1
@@ -52,6 +48,11 @@ function ListState:select_next()
 end
 
 function ListState:select_prev()
+  local count = Common.non_negative(self.item_count)
+  if count <= 0 then
+    self.selected = nil
+    return nil
+  end
   local selected = self.selected
   if not selected or selected <= 1 then
     self.selected = 1

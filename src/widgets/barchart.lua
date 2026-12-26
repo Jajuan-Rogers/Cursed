@@ -39,10 +39,16 @@ local function normalize_direction(value)
 end
 
 local function bar_value(bar)
-  if type(bar) ~= "table" then return tonumber(bar) or 0 end
-  local value = tonumber(bar.value)
-  if not value then return 0 end
-  if value ~= value or value < 0 then return 0 end
+  local value
+  if type(bar) ~= "table" then
+    value = tonumber(bar)
+  else
+    value = tonumber(bar.value)
+  end
+  if not value or value ~= value or value == math.huge
+    or value == -math.huge or value < 0 then
+    return 0
+  end
   return value
 end
 
@@ -95,7 +101,7 @@ BARCHART.BarChart = BARCHART
 local function resolve_max(self, bars, count)
   if self.max ~= nil then
     local m = self.max
-    if m ~= m or m < 0 then m = 0 end
+    if m ~= m or m == math.huge or m == -math.huge or m < 0 then m = 0 end
     return m
   end
   local m = 0

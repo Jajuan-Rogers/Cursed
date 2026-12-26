@@ -110,11 +110,17 @@ function SPARKLINE:render(frame, rect)
     local computed = 0
     for i = 1, count do
       local value = tonumber(data[i]) or 0
-      if value > computed then computed = value end
+      if value == value and value ~= math.huge and value ~= -math.huge
+        and value > computed then
+        computed = value
+      end
     end
     max_value = computed
   else
-    if max_value ~= max_value or max_value < 0 then max_value = 0 end
+    if max_value ~= max_value or max_value == math.huge
+      or max_value == -math.huge or max_value < 0 then
+      max_value = 0
+    end
   end
   if max_value < 0 then max_value = 0 end
 
@@ -132,7 +138,10 @@ function SPARKLINE:render(frame, rect)
     end
     if cell_x >= ix and cell_x < ix + iw then
       local value = tonumber(data[i]) or 0
-      if value ~= value or value < 0 then value = 0 end
+      if value ~= value or value == math.huge or value == -math.huge
+        or value < 0 then
+        value = 0
+      end
       local units = 0
       if max_value > 0 and value > 0 then
         units = math.ceil((value / max_value) * max_units)

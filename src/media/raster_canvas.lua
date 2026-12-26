@@ -241,18 +241,22 @@ function RasterCanvas.new(a, b)
   local opts
   if type(a) == "table" then
     opts = a
-    w = tonumber(opts.width or opts.w) or 0
-    h = tonumber(opts.height or opts.h) or 0
+    w = finite_number(opts.width or opts.w) or 0
+    h = finite_number(opts.height or opts.h) or 0
   else
-    w = tonumber(a) or 0
-    h = tonumber(b) or 0
+    w = finite_number(a) or 0
+    h = finite_number(b) or 0
     opts = {}
   end
   w = math.floor(w)
   h = math.floor(h)
   if w < 0 then w = 0 end
   if h < 0 then h = 0 end
-  local cap = next_capacity(256, w * h * 4)
+  local needed = w * h * 4
+  if not finite_number(needed) or needed < 0 then
+    w, h, needed = 0, 0, 0
+  end
+  local cap = next_capacity(256, needed)
   canvas_counter = canvas_counter + 1
   local self = setmetatable({
     width = w,
@@ -280,6 +284,11 @@ function RasterCanvas.new(a, b)
     _kgp_height = nil,
     _kgp_cols = nil,
     _kgp_rows = nil,
+    _dirty = true,
+    _area_cap = 0,
+    _area_min_y = nil,
+    _area_max_y = nil,
+    _area_seen = nil,
   }, RasterCanvas)
   self.ptr = ffi.cast("uint8_t *", self.buf)
   self.u32 = ffi.cast("uint32_t *", self.buf)
@@ -300,10 +309,12 @@ function RasterCanvas:resize(w, h)
   if nw == 0 or nh == 0 then
     self.width = 0
     self.height = 0
+    self._dirty = true
     if self._kgp_image_id then self:_release_kgp() end
     return true
   end
   local needed = nw * nh * 4
+  if not finite_number(needed) or needed < 0 then return false end
   if needed > self.cap then
     local new_cap = next_capacity(self.cap, needed)
     local new_buf = ffi.new("uint8_t[?]", new_cap)
@@ -316,6 +327,7 @@ function RasterCanvas:resize(w, h)
   self.width = nw
   self.height = nh
   ffi.fill(self.buf, needed, 0)
+  self._dirty = true
   return true
 end
 
@@ -345,12 +357,14 @@ function RasterCanvas:clear(a1, a2, a3, a4)
   local word = bor(rr, lshift(gg, 8), lshift(bb, 16), lshift(aa, 24))
   if word == 0 then
     ffi.fill(self.buf, count * 4, 0)
+    self._dirty = true
     return true
   end
   local u32 = self.u32
   for i = 0, count - 1 do
     u32[i] = word
   end
+  self._dirty = true
   return true
 end
 
@@ -381,6 +395,7 @@ function RasterCanvas:pixel(x, y, r, g, b, a)
   buf[off + 1] = gg
   buf[off + 2] = bb
   buf[off + 3] = aa
+  self._dirty = true
   return true
 end
 
@@ -400,6 +415,7 @@ function RasterCanvas:blend_pixel(x, y, r, g, b, a)
     buf[off + 1] = sg
     buf[off + 2] = sb
     buf[off + 3] = 255
+    self._dirty = true
     return true
   end
   local da = tonumber(buf[off + 3])
@@ -408,6 +424,7 @@ function RasterCanvas:blend_pixel(x, y, r, g, b, a)
     buf[off + 1] = sg
     buf[off + 2] = sb
     buf[off + 3] = sa
+    self._dirty = true
     return true
   end
   local dr = tonumber(buf[off])
@@ -418,6 +435,7 @@ function RasterCanvas:blend_pixel(x, y, r, g, b, a)
     buf[off + 1] = math.floor((sg * sa + dg * (255 - sa) + 127) / 255)
     buf[off + 2] = math.floor((sb * sa + db * (255 - sa) + 127) / 255)
     buf[off + 3] = 255
+    self._dirty = true
     return true
   end
   local inv = 255 - sa
@@ -430,6 +448,7 @@ function RasterCanvas:blend_pixel(x, y, r, g, b, a)
   buf[off + 1] = math.floor((sg * sa + dg * factor_d + half) / out_a)
   buf[off + 2] = math.floor((sb * sa + db * factor_d + half) / out_a)
   buf[off + 3] = out_a
+  self._dirty = true
   return true
 end
 
@@ -481,6 +500,7 @@ function RasterCanvas:line(x1, y1, x2, y2, r, g, b, a)
       cy1 = cy1 + sy
     end
   end
+  self._dirty = true
   return true
 end
 
@@ -559,12 +579,22 @@ function RasterCanvas:aa_line(x1, y1, x2, y2, r, g, b, a)
   local x_end = math.floor(bx + 0.5)
   if x_end < x_start then x_end = x_start end
   aa_line_loop(self, ax, ay, slope, x_start, x_end)
+  self._dirty = true
   return true
 end
 
 function RasterCanvas:aa_line_state(x1, y1, x2, y2)
   if self.width <= 0 or self.height <= 0 then return false end
-  local ax, ay, bx, by = x1, y1, x2, y2
+  local ax = finite_number(x1)
+  local ay = finite_number(y1)
+  local bx = finite_number(x2)
+  local by = finite_number(y2)
+  if not ax or not ay or not bx or not by then return false end
+  local cx1, cy1, cx2, cy2 = clip_segment(
+    ax, ay, bx, by, self.width - 1, self.height - 1
+  )
+  if not cx1 then return false end
+  ax, ay, bx, by = cx1, cy1, cx2, cy2
   local steep = math.abs(by - ay) > math.abs(bx - ax)
   if steep then
     ax, ay = ay, ax
@@ -582,6 +612,7 @@ function RasterCanvas:aa_line_state(x1, y1, x2, y2)
   local x_end = math.floor(bx + 0.5)
   if x_end < x_start then x_end = x_start end
   aa_line_loop(self, ax, ay, slope, x_start, x_end)
+  self._dirty = true
   return true
 end
 
@@ -623,6 +654,7 @@ function RasterCanvas:rect(x, y, w, h, r, g, b, a, filled)
         buf[off + 3] = aa
       end
     end
+    self._dirty = true
     return true
   end
   local x2 = px + pw - 1
@@ -681,6 +713,7 @@ function RasterCanvas:circle(cx, cy, radius, cr, cg, cb, ca, filled)
         end
       end
     end
+    if drew then self._dirty = true end
     return drew
   end
   local x = pr
@@ -710,9 +743,14 @@ end
 function RasterCanvas:polyline(xs, ys, count, r, g, b, a)
   if type(xs) ~= "table" or type(ys) ~= "table" then return false end
   local rr, gg, bb, aa = color_args(r, g, b, a)
-  local n = tonumber(count)
   local nx, ny = #xs, #ys
-  if n == nil then n = nx < ny and nx or ny end
+  local n
+  if count == nil then
+    n = nx < ny and nx or ny
+  else
+    n = finite_number(count)
+    if not n then return false end
+  end
   n = math.floor(n)
   if n > nx then n = nx end
   if n > ny then n = ny end
@@ -734,98 +772,138 @@ end
 function RasterCanvas:area_fill(xs, ys, count, baseline_y, r, g, b, a)
   if type(xs) ~= "table" or type(ys) ~= "table" then return false end
   local rr, gg, bb, aa = color_args(r, g, b, a)
-  local n = tonumber(count)
   local nx, ny = #xs, #ys
-  if n == nil then n = nx < ny and nx or ny end
+  local n
+  if count == nil then
+    n = nx < ny and nx or ny
+  else
+    n = finite_number(count)
+    if not n then return false end
+  end
   n = math.floor(n)
   if n > nx then n = nx end
   if n > ny then n = ny end
   if n < 1 then return false end
   local base = finite_number(baseline_y)
   if not base then return false end
-  if self.width <= 0 or self.height <= 0 then return false end
+  local width = self.width
+  local height = self.height
+  if width <= 0 or height <= 0 then return false end
+
+  if width > self._area_cap then
+    local new_cap = self._area_cap < 64 and 64 or self._area_cap
+    while new_cap < width do new_cap = new_cap * 2 end
+    self._area_min_y = ffi.new("double[?]", new_cap)
+    self._area_max_y = ffi.new("double[?]", new_cap)
+    self._area_seen = ffi.new("uint8_t[?]", new_cap)
+    self._area_cap = new_cap
+  end
+  local col_min_y = self._area_min_y
+  local col_max_y = self._area_max_y
+  local col_seen = self._area_seen
+
+  local prev_x, prev_y = nil, nil
+  local have_finite = false
   local min_x, max_x = math.huge, -math.huge
-  local have = false
+  local min_col, max_col = width, -1
   for i = 1, n do
-    local px, py = finite_number(xs[i]), finite_number(ys[i])
+    local px = finite_number(xs[i])
+    local py = finite_number(ys[i])
     if px and py then
-      have = true
+      have_finite = true
       if px < min_x then min_x = px end
       if px > max_x then max_x = px end
+      if aa ~= 0 and prev_x ~= nil and prev_x ~= px then
+        local lo, hi = prev_x, px
+        if lo > hi then lo, hi = hi, lo end
+        local c0 = math.ceil(lo - 0.5)
+        local c1 = math.floor(hi - 0.5)
+        if c0 < 0 then c0 = 0 end
+        if c1 >= width then c1 = width - 1 end
+        if c0 <= c1 then
+          local slope = (py - prev_y) / (px - prev_x)
+          if c0 < min_col then min_col = c0 end
+          if c1 > max_col then max_col = c1 end
+          for col = c0, c1 do
+            local vx = col + 0.5
+            if vx >= lo and vx <= hi then
+              local y = prev_y + (vx - prev_x) * slope
+              if col_seen[col] == 0 then
+                col_seen[col] = 1
+                col_min_y[col] = y
+                col_max_y[col] = y
+              else
+                if y < col_min_y[col] then col_min_y[col] = y end
+                if y > col_max_y[col] then col_max_y[col] = y end
+              end
+            end
+          end
+        end
+      end
+      prev_x, prev_y = px, py
+    else
+      prev_x, prev_y = nil, nil
     end
   end
-  if not have then return false end
+  if not have_finite then return false end
   local col0 = math.floor(min_x) - 1
   if col0 < 0 then col0 = 0 end
   local col1 = math.floor(max_x) + 1
-  if col1 >= self.width then col1 = self.width - 1 end
+  if col1 >= width then col1 = width - 1 end
   if col1 < col0 then return false end
   if aa == 0 then return true end
+
   local buf = self.buf
-  local width = self.width
-  local height = self.height
   local drew = false
-  for px = col0, col1 do
-    local vx = px + 0.5
-    local min_y, max_y = nil, nil
-    for i = 1, n - 1 do
-      local xa, ya = finite_number(xs[i]), finite_number(ys[i])
-      local xb, yb = finite_number(xs[i + 1]), finite_number(ys[i + 1])
-      if xa and ya and xb and yb and xa ~= xb then
-        local lo, hi = xa, xb
-        if lo > hi then lo, hi = hi, lo end
-        if vx >= lo and vx <= hi then
-          local t = (vx - xa) / (xb - xa)
-          local y = ya + (yb - ya) * t
-          if min_y == nil or y < min_y then min_y = y end
-          if max_y == nil or y > max_y then max_y = y end
-        end
-      end
-    end
-    if min_y ~= nil then
-      local top = min_y
-      if base < top then top = base end
-      local bottom = max_y
-      if base > bottom then bottom = base end
-      if bottom < top then top, bottom = bottom, top end
-      local y0 = math.floor(top)
-      if y0 < 0 then y0 = 0 end
-      local y1 = math.floor(bottom + 0.5)
-      if y1 >= height then y1 = height - 1 end
-      if y1 >= y0 then
-        drew = true
-        for py = y0, y1 do
-          local off = (py * width + px) * 4
-          local da = tonumber(buf[off + 3])
-          if da == 0 then
-            buf[off] = rr
-            buf[off + 1] = gg
-            buf[off + 2] = bb
-            buf[off + 3] = aa
-          elseif aa == 255 then
-            buf[off] = rr
-            buf[off + 1] = gg
-            buf[off + 2] = bb
-            buf[off + 3] = 255
-          else
-            local dr = tonumber(buf[off])
-            local dg = tonumber(buf[off + 1])
-            local db = tonumber(buf[off + 2])
-            buf[off] = math.floor((rr * aa + dr * (255 - aa) + 127) / 255)
-            buf[off + 1] = math.floor((gg * aa + dg * (255 - aa) + 127) / 255)
-            buf[off + 2] = math.floor((bb * aa + db * (255 - aa) + 127) / 255)
-            if da == 255 then
+  if max_col >= min_col then
+    for px = min_col, max_col do
+      if col_seen[px] ~= 0 then
+        col_seen[px] = 0
+        local top = col_min_y[px]
+        if base < top then top = base end
+        local bottom = col_max_y[px]
+        if base > bottom then bottom = base end
+        if bottom < top then top, bottom = bottom, top end
+        local y0 = math.floor(top)
+        if y0 < 0 then y0 = 0 end
+        local y1 = math.floor(bottom + 0.5)
+        if y1 >= height then y1 = height - 1 end
+        if y1 >= y0 then
+          drew = true
+          for py = y0, y1 do
+            local off = (py * width + px) * 4
+            local da = buf[off + 3]
+            if da == 0 then
+              buf[off] = rr
+              buf[off + 1] = gg
+              buf[off + 2] = bb
+              buf[off + 3] = aa
+            elseif aa == 255 then
+              buf[off] = rr
+              buf[off + 1] = gg
+              buf[off + 2] = bb
               buf[off + 3] = 255
             else
-              local out_a = aa + math.floor((da * (255 - aa) + 127) / 255)
-              if out_a > 255 then out_a = 255 end
-              buf[off + 3] = out_a
+              local dr = buf[off]
+              local dg = buf[off + 1]
+              local db = buf[off + 2]
+              buf[off] = math.floor((rr * aa + dr * (255 - aa) + 127) / 255)
+              buf[off + 1] = math.floor((gg * aa + dg * (255 - aa) + 127) / 255)
+              buf[off + 2] = math.floor((bb * aa + db * (255 - aa) + 127) / 255)
+              if da == 255 then
+                buf[off + 3] = 255
+              else
+                local out_a = aa + math.floor((da * (255 - aa) + 127) / 255)
+                if out_a > 255 then out_a = 255 end
+                buf[off + 3] = out_a
+              end
             end
           end
         end
       end
     end
   end
+  if drew then self._dirty = true end
   return drew
 end
 
@@ -859,6 +937,7 @@ function RasterCanvas:fill_rect_u32(x, y, w, h, rgba_u32)
       u32[base + col] = word
     end
   end
+  self._dirty = true
   return true
 end
 
@@ -983,6 +1062,9 @@ function RasterCanvas:_release_kgp()
   self._kgp_manager = nil
   self._kgp_width = nil
   self._kgp_height = nil
+  self._kgp_cols = nil
+  self._kgp_rows = nil
+  self._dirty = true
   if id and manager and type(manager.free_image) == "function" then
     pcall(manager.free_image, manager, id)
   end
@@ -1050,10 +1132,12 @@ function RasterCanvas:blit_to_frame(frame, rect, opts)
       self._kgp_height = ph
       self._kgp_cols = rw
       self._kgp_rows = rh
-    else
+      self._dirty = false
+    elseif self._dirty then
       local update_opts = opts and (opts.image_opts or opts.update_opts)
       local ok, err = manager:update_rgba(image_id, self.buf, pw, ph, update_opts)
       if not ok then return nil, err end
+      self._dirty = false
     end
     self._placement_opts.placement_id = self._placement_id
     if opts and opts.z ~= nil then self._placement_opts.z = opts.z end

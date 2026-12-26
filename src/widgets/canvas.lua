@@ -237,23 +237,26 @@ end
 
 function PAINTER:polyline(xs, ys, count, fg)
   if type(xs) ~= "table" or type(ys) ~= "table" then return false end
-  local n = tonumber(count)
-  if n == nil then
-    local nx = #xs
-    local ny = #ys
-    n = nx < ny and nx or ny
+  local max_x = #xs
+  local max_y = #ys
+  local n
+  if count == nil then
+    n = max_x < max_y and max_x or max_y
+  else
+    n = tonumber(count)
+    if not n or n ~= n or n == math.huge or n == -math.huge then
+      return false
+    end
   end
   n = math.floor(n)
+  if n > max_x then n = max_x end
+  if n > max_y then n = max_y end
   if n < 1 then return false end
   if n == 1 then
     return self:point(xs[1], ys[1], fg)
   end
-  local max_x = #xs
-  local max_y = #ys
   for i = 1, n - 1 do
-    if i + 1 <= max_x and i + 1 <= max_y then
-      self:line(xs[i], ys[i], xs[i + 1], ys[i + 1], fg)
-    end
+    self:line(xs[i], ys[i], xs[i + 1], ys[i + 1], fg)
   end
   return true
 end
@@ -491,7 +494,36 @@ function CANVAS:render(frame, rect, paint_fn)
         if bx >= 1 and bx <= bw then
           local mask = bits[index]
           local glyph = glyphs[mask]
-          local c = cells[cell_base + bx - 1]
+          local idx = cell_base + bx - 1
+          local c = cells[idx]
+          local old_w = c.width
+          if old_w == 2 then
+            if bx < bw then
+              local right = cells[idx + 1]
+              if right.width == 0 then
+                for k = 0, 7 do right.ch[k] = 0 end
+                right.ch[0] = 32
+                right.ch_len = 1
+                right.width = 1
+                right.fg = 0
+                right.bg = 0
+                right.attrs = 0
+              end
+            end
+          elseif old_w == 0 then
+            if bx > 1 then
+              local left = cells[idx - 1]
+              if left.width == 2 then
+                for k = 0, 7 do left.ch[k] = 0 end
+                left.ch[0] = 32
+                left.ch_len = 1
+                left.width = 1
+                left.fg = 0
+                left.bg = 0
+                left.attrs = 0
+              end
+            end
+          end
           c.ch[0] = glyph[0]
           c.ch[1] = glyph[1]
           c.ch[2] = glyph[2]

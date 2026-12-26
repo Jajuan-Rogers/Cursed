@@ -24,20 +24,32 @@ end
 local Rect = load_rect()
 
 local MAX_CONSTRAINTS = 512
-local scratch_sizes = ffi.new("int[?]", MAX_CONSTRAINTS)
-local scratch_weights = ffi.new("double[?]", MAX_CONSTRAINTS)
-local scratch_fracs = ffi.new("double[?]", MAX_CONSTRAINTS)
-local scratch_used = ffi.new("int[?]", MAX_CONSTRAINTS)
+local scratch_sizes = ffi.new("int[?]", MAX_CONSTRAINTS + 1)
+local scratch_weights = ffi.new("double[?]", MAX_CONSTRAINTS + 1)
+local scratch_fracs = ffi.new("double[?]", MAX_CONSTRAINTS + 1)
+local scratch_used = ffi.new("int[?]", MAX_CONSTRAINTS + 1)
+local scratch_kind = ffi.new("uint8_t[?]", MAX_CONSTRAINTS + 1)
+local scratch_cap = ffi.new("int[?]", MAX_CONSTRAINTS + 1)
+
+local KIND_FIXED = 0
+local KIND_FILL = 1
+local KIND_MIN = 2
+local KIND_MAX = 3
+
+local function is_finite(value)
+  return value ~= nil and value == value
+    and value ~= math.huge and value ~= -math.huge
+end
 
 local function to_int(value, default)
   local number = tonumber(value)
-  if not number then return default or 0 end
+  if not is_finite(number) then return default or 0 end
   return math.floor(number)
 end
 
 local function to_number(value, default)
   local number = tonumber(value)
-  if not number then return default or 0 end
+  if not is_finite(number) then return default or 0 end
   return number
 end
 
@@ -195,6 +207,8 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
 
   local total_weight = 0.0
   local has_fill = false
+  local min_count = 0
+  local max_count = 0
   local sum_base = 0
 
   for i = 1, count do
@@ -202,6 +216,8 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
     local kind = constraint_kind(c)
     local base = 0
     local weight = -1.0
+    local k = KIND_FIXED
+    local cap = 0
 
     if kind == "length" then
       local value = to_int(c.value or c.n or 0, 0)
@@ -219,27 +235,40 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
       local den = to_number(c.den or c.denominator or 1, 1)
       if den > 0 and num > 0 then
         local ratio = num / den
-        if ratio > 1 then ratio = 1 end
+        if not is_finite(ratio) or ratio > 1 then ratio = 1 end
         base = math.floor(available * ratio)
         base = clamp(base, 0, available)
       end
-    elseif kind == "min" or kind == "max" then
+    elseif kind == "min" then
       local value = to_int(c.value or c.n or 0, 0)
       if value < 0 then value = 0 end
       if value > available then value = available end
       base = value
+      k = KIND_MIN
+      min_count = min_count + 1
+    elseif kind == "max" then
+      local value = to_int(c.value or c.n or 0, 0)
+      if value < 0 then value = 0 end
+      if value > available then value = available end
+      base = 0
+      cap = value
+      k = KIND_MAX
+      max_count = max_count + 1
     elseif kind == "fill" then
       has_fill = true
       local w = to_number(c.weight or c.value or 1, 1)
       if w < 0 then w = 0 end
       weight = w
       base = 0
+      k = KIND_FILL
     else
       base = 0
     end
 
     scratch_sizes[i] = base
     scratch_weights[i] = weight
+    scratch_kind[i] = k
+    scratch_cap[i] = cap
     sum_base = sum_base + base
 
     if weight >= 0 then
@@ -247,7 +276,8 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
     end
   end
 
-  if has_fill and total_weight <= 0 then
+  if has_fill and (total_weight <= 0 or not is_finite(total_weight)) then
+    total_weight = 0.0
     for i = 1, count do
       if scratch_weights[i] >= 0 then
         scratch_weights[i] = 1.0
@@ -271,13 +301,72 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
   end
 
   local remaining = available - sum_base
+  if remaining > 0 and max_count > 0 then
+    local active_max = max_count
+    for i = 1, count do
+      scratch_used[i] = scratch_kind[i] == KIND_MAX and 0 or 1
+    end
+    while remaining > 0 and active_max > 0 do
+      local share = math.floor(remaining / active_max)
+      if share <= 0 then
+        for i = 1, count do
+          if remaining <= 0 then break end
+          if scratch_used[i] == 0 and scratch_sizes[i] < scratch_cap[i] then
+            scratch_sizes[i] = scratch_sizes[i] + 1
+            remaining = remaining - 1
+          end
+        end
+        break
+      end
+      local progressed = false
+      for i = 1, count do
+        if scratch_used[i] == 0 then
+          local room = scratch_cap[i] - scratch_sizes[i]
+          if room <= 0 then
+            scratch_used[i] = 1
+            active_max = active_max - 1
+          elseif room <= share then
+            scratch_sizes[i] = scratch_sizes[i] + room
+            remaining = remaining - room
+            scratch_used[i] = 1
+            active_max = active_max - 1
+            progressed = true
+          else
+            scratch_sizes[i] = scratch_sizes[i] + share
+            remaining = remaining - share
+            progressed = true
+          end
+        end
+      end
+      if not progressed then break end
+    end
+  end
+
+  if remaining > 0 and not has_fill and min_count > 0 then
+    total_weight = 0.0
+    for i = 1, count do
+      if scratch_kind[i] == KIND_MIN then
+        scratch_weights[i] = 1.0
+        total_weight = total_weight + 1.0
+      else
+        scratch_weights[i] = -1.0
+      end
+    end
+  end
+
   if remaining > 0 and total_weight > 0 then
     local sum_floors = 0
     for i = 1, count do
       local weight = scratch_weights[i]
       if weight >= 0 then
-        local share = remaining * weight / total_weight
-        local floor_share = math.floor(share + 1e-9)
+        local share
+        if weight == total_weight then
+          share = remaining
+        else
+          share = remaining * weight / total_weight
+        end
+        local floor_share = math.floor(share)
+        if floor_share < 0 then floor_share = 0 end
         scratch_sizes[i] = scratch_sizes[i] + floor_share
         scratch_fracs[i] = share - floor_share
         scratch_used[i] = 0
@@ -289,21 +378,23 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
     end
 
     local remainder = remaining - sum_floors
-    for _ = 1, remainder do
-      local best_index = 0
-      local best_frac = -1.0
-      for i = 1, count do
-        if scratch_weights[i] >= 0 and scratch_used[i] == 0 then
-          local frac = scratch_fracs[i]
-          if frac > best_frac + 1e-12 then
-            best_frac = frac
-            best_index = i
+    if remainder > 0 then
+      for _ = 1, remainder do
+        local best_index = 0
+        local best_frac = -1.0
+        for i = 1, count do
+          if scratch_weights[i] >= 0 and scratch_used[i] == 0 then
+            local frac = scratch_fracs[i]
+            if frac > best_frac + 1e-12 then
+              best_frac = frac
+              best_index = i
+            end
           end
         end
+        if best_index == 0 then break end
+        scratch_sizes[best_index] = scratch_sizes[best_index] + 1
+        scratch_used[best_index] = 1
       end
-      if best_index == 0 then break end
-      scratch_sizes[best_index] = scratch_sizes[best_index] + 1
-      scratch_used[best_index] = 1
     end
   end
 

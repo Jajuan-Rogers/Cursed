@@ -26,7 +26,10 @@ Common.cell = cell
 
 function Common.to_int(value, default)
   local number = tonumber(value)
-  if not number then return default or 0 end
+  if not number or number ~= number
+    or number == math.huge or number == -math.huge then
+    return default or 0
+  end
   return math.floor(number)
 end
 

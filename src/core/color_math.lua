@@ -139,14 +139,15 @@ function Color.lerp_oklab(c1, c2, t)
 end
 
 local MAX_STOPS = 1024
-local STOP_POS = ffi.new("double[?]", MAX_STOPS)
-local STOP_COL = ffi.new("uint32_t[?]", MAX_STOPS)
-local STOP_R = ffi.new("uint8_t[?]", MAX_STOPS)
-local STOP_G = ffi.new("uint8_t[?]", MAX_STOPS)
-local STOP_B = ffi.new("uint8_t[?]", MAX_STOPS)
-local STOP_L = ffi.new("double[?]", MAX_STOPS)
-local STOP_A = ffi.new("double[?]", MAX_STOPS)
-local STOP_C = ffi.new("double[?]", MAX_STOPS)
+local MAX_GRADIENT_STEPS = 1048576
+local STOP_POS = ffi.new("double[?]", MAX_STOPS + 1)
+local STOP_COL = ffi.new("uint32_t[?]", MAX_STOPS + 1)
+local STOP_R = ffi.new("uint8_t[?]", MAX_STOPS + 1)
+local STOP_G = ffi.new("uint8_t[?]", MAX_STOPS + 1)
+local STOP_B = ffi.new("uint8_t[?]", MAX_STOPS + 1)
+local STOP_L = ffi.new("double[?]", MAX_STOPS + 1)
+local STOP_A = ffi.new("double[?]", MAX_STOPS + 1)
+local STOP_C = ffi.new("double[?]", MAX_STOPS + 1)
 
 local function parse_stop(stop, index, count)
   local pos
@@ -181,7 +182,7 @@ local function parse_stop(stop, index, count)
   end
   if pos < 0 then pos = 0 elseif pos > 1 then pos = 1 end
   local c = tonumber(color)
-  if not c or c ~= c then c = 0 end
+  if not c or c ~= c or c == math.huge or c == -math.huge then c = 0 end
   return pos, c
 end
 
@@ -191,9 +192,12 @@ function Color.gradient_into(out_u8_ptr, steps, stops, opts)
     out_u8_ptr = out_u8_ptr.ptr
   end
   local nsteps = tonumber(steps)
-  if not nsteps or nsteps ~= nsteps then return false end
+  if not nsteps or nsteps ~= nsteps
+    or nsteps == math.huge or nsteps == -math.huge then
+    return false
+  end
   nsteps = math.floor(nsteps)
-  if nsteps <= 0 then return false end
+  if nsteps <= 0 or nsteps > MAX_GRADIENT_STEPS then return false end
   if type(stops) ~= "table" then
     ffi.fill(out_u8_ptr, nsteps * 4, 0)
     return false
@@ -335,7 +339,10 @@ Color.Gradient = Gradient
 
 function Color.gradient(stops, steps, opts)
   local n = tonumber(steps)
-  if not n or n ~= n or n < 0 then n = 0 end
+  if not n or n ~= n or n == math.huge or n == -math.huge
+    or n < 0 or n > MAX_GRADIENT_STEPS then
+    n = 0
+  end
   n = math.floor(n)
   local size = n * 4
   local buf = ffi.new("uint8_t[?]", size)

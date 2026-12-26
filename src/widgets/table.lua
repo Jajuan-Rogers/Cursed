@@ -60,12 +60,8 @@ end
 function TableState:select_next()
   local count = Common.non_negative(self.item_count)
   if count <= 0 then
-    if not self.selected or self.selected < 0 then
-      self.selected = 1
-    else
-      self.selected = self.selected + 1
-    end
-    return self.selected
+    self.selected = nil
+    return nil
   end
   if not self.selected or self.selected < 1 then
     self.selected = 1
@@ -76,6 +72,11 @@ function TableState:select_next()
 end
 
 function TableState:select_prev()
+  local count = Common.non_negative(self.item_count)
+  if count <= 0 then
+    self.selected = nil
+    return nil
+  end
   local selected = self.selected
   if not selected or selected <= 1 then
     self.selected = 1
@@ -184,6 +185,15 @@ function TABLE.new(opts)
     _col_rects = {},
     _layout_opts = { spacing = 0 },
     _col_count = #widths,
+    _col_cache_valid = false,
+    _col_cache_x = nil,
+    _col_cache_w = nil,
+    _col_cache_spacing = nil,
+    _col_cache_widths = nil,
+    _col_cache_len = 0,
+    _col_cache_refs = {},
+    _col_cache_vals = {},
+    _col_cache_dens = {},
   }, TABLE)
   self._state.item_count = #rows
   return self
@@ -222,11 +232,64 @@ function TABLE:render_stateful(frame, rect, state)
     Common.fill_rect(buffer, inner, self.style)
   end
 
-  local layout_opts = self._layout_opts
-  layout_opts.spacing = self.column_spacing
-  local col_rects = Layout.split(
-    inner, "horizontal", self.widths, layout_opts, self._col_rects
-  )
+  local widths = self.widths
+  local wlen = #widths
+  local spacing = self.column_spacing
+  local cache_ok = self._col_cache_valid
+    and self._col_cache_x == ix
+    and self._col_cache_w == iw
+    and self._col_cache_spacing == spacing
+    and self._col_cache_widths == widths
+    and self._col_cache_len == wlen
+  if cache_ok then
+    local refs = self._col_cache_refs
+    local vals = self._col_cache_vals
+    local dens = self._col_cache_dens
+    for i = 1, wlen do
+      local c = widths[i]
+      if refs[i] ~= c then
+        cache_ok = false
+        break
+      end
+      if type(c) == "table" then
+        local v = c.value or c.n or c.p or c.weight or c.num
+        if vals[i] ~= v or dens[i] ~= c.den then
+          cache_ok = false
+          break
+        end
+      end
+    end
+  end
+  local col_rects
+  if cache_ok then
+    col_rects = self._col_rects
+  else
+    local layout_opts = self._layout_opts
+    layout_opts.spacing = spacing
+    col_rects = Layout.split(
+      inner, "horizontal", widths, layout_opts, self._col_rects
+    )
+    self._col_cache_valid = true
+    self._col_cache_x = ix
+    self._col_cache_w = iw
+    self._col_cache_spacing = spacing
+    self._col_cache_widths = widths
+    self._col_cache_len = wlen
+    local refs = self._col_cache_refs
+    local vals = self._col_cache_vals
+    local dens = self._col_cache_dens
+    for i = 1, wlen do
+      local c = widths[i]
+      refs[i] = c
+      if type(c) == "table" then
+        vals[i] = c.value or c.n or c.p or c.weight or c.num
+        dens[i] = c.den
+      else
+        vals[i] = nil
+        dens[i] = nil
+      end
+    end
+  end
   local col_count = #col_rects
 
   local base_fg, base_bg, base_attrs = Common.style_parts(self.style)

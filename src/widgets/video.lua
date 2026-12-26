@@ -254,8 +254,6 @@ function VIDEO:render_stateful(frame, rect, player)
         and current_w == px_w and current_h == px_h then
         needs_resize = false
       end
-      self._last_px_w = px_w
-      self._last_px_h = px_h
       if needs_resize and type(player.resize) == "function" then
         local ok, err = player:resize(px_w, px_h)
         if not ok then
@@ -264,6 +262,8 @@ function VIDEO:render_stateful(frame, rect, player)
         end
         self.resize_error = nil
       end
+      self._last_px_w = px_w
+      self._last_px_h = px_h
     end
 
     local rgba, rw, rh = player_rgba(player)
@@ -301,8 +301,6 @@ function VIDEO:render_stateful(frame, rect, player)
       and current_w == px_w and current_h == px_h then
       needs_resize = false
     end
-    self._last_px_w = px_w
-    self._last_px_h = px_h
     if needs_resize and type(player.resize) == "function" then
       local ok, err = player:resize(px_w, px_h)
       if not ok then
@@ -311,6 +309,8 @@ function VIDEO:render_stateful(frame, rect, player)
       end
       self.resize_error = nil
     end
+    self._last_px_w = px_w
+    self._last_px_h = px_h
   end
 
   if type(player.set_blitter) == "function" and player.blitter ~= mode then
