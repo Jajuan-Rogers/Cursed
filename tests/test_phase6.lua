@@ -834,24 +834,35 @@ local function test_phase6_benchmark()
   check(growth < 64, "sextant GC growth too high: " .. tostring(growth))
 end
 
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
 local function generate_assets()
-  local png = "/tmp/cursed_phase6_test.png"
-  local mp4 = "/tmp/cursed_phase6_test.mp4"
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local pipe = io.popen("mktemp -d " .. shell_quote(base .. "/cursed_phase6.XXXXXX"))
+  if not pipe then error("failed to create temp dir") end
+  local tmp_dir = pipe:read("*l")
+  pipe:close()
+  if not tmp_dir or tmp_dir == "" then error("mktemp -d returned empty path") end
+  local png = tmp_dir .. "/test.png"
+  local mp4 = tmp_dir .. "/test.mp4"
   local function run(cmd)
     local status = os.execute(cmd)
     if status ~= true and status ~= 0 then
+      os.execute("rm -rf " .. shell_quote(tmp_dir))
       error("command failed: " .. cmd)
     end
   end
   run("ffmpeg -y -loglevel error -f lavfi -i 'color=c=red:s=8x8' "
-    .. "-frames:v 1 '" .. png .. "'")
+    .. "-frames:v 1 " .. shell_quote(png))
   run("ffmpeg -y -loglevel error -f lavfi -i "
     .. "'testsrc=duration=1:size=16x16:rate=15' "
-    .. "-pix_fmt yuv420p '" .. mp4 .. "'")
-  return png, mp4
+    .. "-pix_fmt yuv420p " .. shell_quote(mp4))
+  return png, mp4, tmp_dir
 end
 
-local png_path, mp4_path = generate_assets()
+local png_path, mp4_path, tmp_dir = generate_assets()
 local baseline_shm = shm_snapshot()
 
 local ok, err = xpcall(function()
@@ -870,6 +881,7 @@ for i = 1, #new_shm do
 end
 os.remove(png_path)
 os.remove(mp4_path)
+os.execute("rm -rf " .. shell_quote(tmp_dir))
 
 if not ok then
   error(err, 0)

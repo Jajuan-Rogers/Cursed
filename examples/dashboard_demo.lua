@@ -50,6 +50,29 @@ local function remove_if(path)
   if path then os.remove(path) end
 end
 
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function create_temp_dir()
+  local pipe = io.popen('mktemp -d "${TMPDIR:-/tmp}/cursed_demo.XXXXXX"')
+  if not pipe then
+    return nil, "failed to invoke mktemp"
+  end
+  local dir = pipe:read("*a")
+  local ok = pipe:close()
+  if dir then
+    dir = dir:gsub("\r?\n$", "")
+  end
+  if (ok ~= true and ok ~= 0) or not dir or dir == "" then
+    return nil, "mktemp -d failed"
+  end
+  if dir == "/" or dir == "." or dir == ".." then
+    return nil, "mktemp -d returned invalid path"
+  end
+  return dir
+end
+
 local video_arg = nil
 local forced_blitter = nil
 if arg then
@@ -69,50 +92,68 @@ if arg then
 end
 
 local video_path = video_arg
+local temp_dir = nil
 local temp_video = nil
 local temp_image = nil
 local image_path = nil
 
+local function cleanup_assets()
+  if temp_video then
+    remove_if(temp_video)
+    temp_video = nil
+  end
+  if temp_image then
+    remove_if(temp_image)
+    temp_image = nil
+  end
+  if temp_dir then
+    local dir = temp_dir
+    temp_dir = nil
+    if dir ~= "" and dir ~= "/" and dir ~= "." and dir ~= ".." then
+      os.execute("rm -rf -- " .. shell_quote(dir))
+    end
+  end
+end
+
+local dir, dir_err = create_temp_dir()
+if not dir then
+  io.stderr:write("failed to create temp directory: " .. tostring(dir_err) .. "\n")
+  os.exit(1)
+end
+temp_dir = dir
+
 if not video_path or video_path == "" then
-  local pid = posix.getpid()
-  temp_video = string.format("/tmp/cursed_dashboard_%d.mp4", pid)
-  temp_image = string.format("/tmp/cursed_dashboard_%d.png", pid)
+  temp_video = temp_dir .. "/video.mp4"
+  temp_image = temp_dir .. "/image.png"
   video_path = temp_video
   image_path = temp_image
 
   local ok_video = run_command(
     "ffmpeg -y -loglevel error -f lavfi -i "
       .. "'testsrc=duration=5:size=320x180:rate=24' "
-      .. "-pix_fmt yuv420p '" .. temp_video .. "'"
+      .. "-pix_fmt yuv420p " .. shell_quote(temp_video)
   )
   local ok_image = ok_video and run_command(
     "ffmpeg -y -loglevel error -f lavfi -i 'color=c=red:s=64x64' "
-      .. "-frames:v 1 '" .. temp_image .. "'"
+      .. "-frames:v 1 " .. shell_quote(temp_image)
   )
   if not ok_video or not ok_image then
-    remove_if(temp_video)
-    remove_if(temp_image)
+    cleanup_assets()
     io.stderr:write("failed to generate dashboard demo assets with ffmpeg\n")
     os.exit(1)
   end
 else
-  local pid = posix.getpid()
-  temp_image = string.format("/tmp/cursed_dashboard_%d.png", pid)
+  temp_image = temp_dir .. "/image.png"
   image_path = temp_image
   local ok_image = run_command(
     "ffmpeg -y -loglevel error -f lavfi -i 'color=c=red:s=64x64' "
-      .. "-frames:v 1 '" .. temp_image .. "'"
+      .. "-frames:v 1 " .. shell_quote(temp_image)
   )
   if not ok_image then
-    remove_if(temp_image)
+    cleanup_assets()
     io.stderr:write("failed to generate dashboard demo image with ffmpeg\n")
     os.exit(1)
   end
-end
-
-local function cleanup_assets()
-  remove_if(temp_video)
-  remove_if(temp_image)
 end
 
 local term, term_err = Terminal.new(0, 1)
@@ -531,6 +572,9 @@ local run_ok, run_err = term:with_raw_mode(function()
     session_player:close()
   end
   local teardown_ok, teardown_err = renderer:teardown()
+  if manager and type(manager.unlink_shm) == "function" then
+    pcall(manager.unlink_shm, manager)
+  end
   if session_ok and not teardown_ok then
     session_ok = false
     session_err = teardown_err
@@ -540,6 +584,9 @@ local run_ok, run_err = term:with_raw_mode(function()
   end
 end)
 
+if manager and type(manager.unlink_shm) == "function" then
+  pcall(manager.unlink_shm, manager)
+end
 term:close()
 cleanup_assets()
 

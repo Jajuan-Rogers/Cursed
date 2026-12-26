@@ -103,20 +103,24 @@ local function run_workload(name, warmup, frames, fn, post_warmup)
   reset_events()
   if type(jit.flush) == "function" then pcall(jit.flush) end
   for _ = 1, warmup do fn() end
-  if type(jit.flush) == "function" then pcall(jit.flush) end
-  collectgarbage("collect")
-  collectgarbage("collect")
   post_warmup = tonumber(post_warmup) or 0
   for _ = 1, post_warmup do fn() end
   collectgarbage("collect")
   collectgarbage("collect")
   local gc_before = collectgarbage("count")
+  collectgarbage("stop")
+  local alloc_before = collectgarbage("count")
   local start = posix.monotonic_sec()
-  for _ = 1, frames do fn() end
+  local loop_ok, loop_err = pcall(function()
+    for _ = 1, frames do fn() end
+  end)
   local elapsed = posix.monotonic_sec() - start
-  collectgarbage("collect")
-  collectgarbage("collect")
-  if type(jit.flush) == "function" then pcall(jit.flush) end
+  local alloc_after = collectgarbage("count")
+  collectgarbage("restart")
+  if not loop_ok then error(loop_err, 0) end
+  local alloc_delta_kb = alloc_after - alloc_before
+  if alloc_delta_kb < 0 then alloc_delta_kb = 0 end
+  local alloc_b_per_frame = alloc_delta_kb * 1024 / frames
   collectgarbage("collect")
   collectgarbage("collect")
   local gc_after = collectgarbage("count")
@@ -125,8 +129,8 @@ local function run_workload(name, warmup, frames, fn, post_warmup)
   local avg_us = elapsed * 1000000 / frames
   local fps = frames / elapsed
   print(string.format(
-    "[AUDIT] %s: frames=%d time=%.4fs avg=%.2fus/frame fps=%.1f gc_delta=%.1fKB traces=%d/%d aborts=%d nyi=%d",
-    name, frames, elapsed, avg_us, fps, gc_delta,
+    "[AUDIT] %s: frames=%d time=%.4fs avg=%.2fus/frame fps=%.1f gc_delta=%.1fKB alloc=%.1fB/frame traces=%d/%d aborts=%d nyi=%d",
+    name, frames, elapsed, avg_us, fps, gc_delta, alloc_b_per_frame,
     trace_starts, trace_stops, total_aborts, #nyi_list
   ))
   if #nyi_list > 0 then
@@ -706,6 +710,82 @@ workloads[#workloads + 1] = {
   fn = make_spring_step_workload(),
 }
 
+local function make_buffer_string_workload(sample)
+  local buf = tui.Buffer.new(80, 4)
+  return function()
+    buf:set_string(1, 1, sample, 0x02FFFFFF, 0, 0, 80)
+  end
+end
+
+local function make_chart_640_workload()
+  local ffi = require("ffi")
+  local frame_buffer = tui.Buffer.new(80, 24)
+  local cell_px = { w = 8, h = 16 }
+  local frame = tui.Frame.new({
+    buffer = frame_buffer,
+    area = tui.Rect.new(1, 1, 80, 24),
+    cell_px = cell_px,
+    blitter = "kgp",
+  })
+  local manager = tui.ImageManager.new({
+    tmux_mode = false, use_shm = false, direct = true,
+  })
+  frame.image_manager = manager
+  local sink = { write = function(self, chunk) return #chunk end }
+  bench_cleanups[#bench_cleanups + 1] = function()
+    pcall(manager.cleanup, manager, sink)
+    if manager.unlink_shm then pcall(manager.unlink_shm, manager) end
+  end
+  local n = 1000
+  local xs = ffi.new("double[?]", n)
+  local ys = ffi.new("double[?]", n)
+  for i = 0, n - 1 do
+    local t = i * 10 / (n - 1)
+    xs[i] = t
+    ys[i] = math.sin(t) * 0.8
+  end
+  local chart = tui.Chart.new({
+    backend = "pixel",
+    x_bounds = { 0, 10 },
+    y_bounds = { -1, 1 },
+  })
+  chart:area(xs, ys, { count = n, name = "area640", color = "orange" })
+  local rect = tui.Rect.new(1, 1, 80, 24)
+  local tick = 0
+  return function()
+    tick = tick + 1
+    ys[tick % n] = math.cos(tick * 0.02) * 0.75
+    chart:update_series(1, xs, ys, n)
+    chart:render(frame, rect)
+    manager:diff_and_emit(sink)
+  end
+end
+
+local function make_kgp_tmux_workload()
+  local before = shm_snapshot()
+  local manager = tui.ImageManager.new({ tmux_mode = true })
+  local w, h = 32, 16
+  local rgba = ffi.new("uint8_t[?]", w * h * 4)
+  for i = 0, w * h * 4 - 1 do rgba[i] = (i * 11) % 256 end
+  local image_id = assert(manager:upload_rgba(rgba, w, h))
+  assert(manager:place(image_id, 1, 1, 32, 16, {}))
+  local sink = { write = function(self, chunk) return #chunk end }
+  manager:diff_and_emit(sink)
+  local frame = 0
+  local function step()
+    frame = frame + 1
+    if frame % 30 == 0 then
+      manager:update_rgba(image_id, rgba, w, h)
+    end
+    manager:diff_and_emit(sink)
+  end
+  return step, function()
+    pcall(manager.cleanup, manager, sink)
+    if manager.unlink_shm then pcall(manager.unlink_shm, manager) end
+    cleanup_new_shm(before)
+  end
+end
+
 local kgp_fn, kgp_cleanup = make_kgp_workload()
 workloads[#workloads + 1] = {
   name = "kgp_shm_diff",
@@ -715,6 +795,33 @@ workloads[#workloads + 1] = {
   fn = kgp_fn,
 }
 
+local kgp_tmux_fn, kgp_tmux_cleanup = make_kgp_tmux_workload()
+workloads[#workloads + 1] = {
+  name = "kgp_shm_diff_tmux",
+  warmup = 200,
+  frames = 1000,
+  fn = kgp_tmux_fn,
+}
+
+workloads[#workloads + 1] = {
+  name = "buffer_set_string_ascii",
+  warmup = 500,
+  frames = 5000,
+  fn = make_buffer_string_workload(string.rep("HelloWorld", 8)),
+}
+workloads[#workloads + 1] = {
+  name = "buffer_set_string_cjk",
+  warmup = 500,
+  frames = 5000,
+  fn = make_buffer_string_workload(string.rep("中文测试", 10)),
+}
+workloads[#workloads + 1] = {
+  name = "chart_pixel_640_area",
+  warmup = 20,
+  frames = 200,
+  fn = make_chart_640_workload(),
+}
+
 local audit_ok, audit_err = xpcall(function()
   for i = 1, #workloads do
     local w = workloads[i]
@@ -722,7 +829,9 @@ local audit_ok, audit_err = xpcall(function()
   end
 end, debug.traceback)
 
+collectgarbage("restart")
 kgp_cleanup()
+kgp_tmux_cleanup()
 for i = 1, #bench_cleanups do
   pcall(bench_cleanups[i])
 end

@@ -21,11 +21,33 @@ local function shim_exists()
   return true
 end
 
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function make_temp_dir(prefix)
+  local pipe = io.popen("mktemp -d " .. shell_quote((os.getenv("TMPDIR") or "/tmp") .. "/" .. prefix .. ".XXXXXX"))
+  if not pipe then error("failed to run mktemp -d") end
+  local dir = pipe:read("*l")
+  pipe:close()
+  if not dir or dir == "" then error("mktemp -d returned empty path") end
+  return dir
+end
+
 if not shim_exists() then
-  local ok = os.execute("cd '" .. root .. "' && make shim >/tmp/cursed_make_shim.log 2>&1")
+  local build_dir = make_temp_dir("cursed_make_shim")
+  local log_path = build_dir .. "/make.log"
+  local ok = os.execute(
+    "cd " .. shell_quote(root) .. " && make shim >" .. shell_quote(log_path) .. " 2>&1"
+  )
   if ok ~= true and ok ~= 0 then
-    error("failed to build libmedia_shim.so; see /tmp/cursed_make_shim.log")
+    local f = io.open(log_path, "r")
+    local details = f and f:read("*a") or ""
+    if f then f:close() end
+    os.execute("rm -rf " .. shell_quote(build_dir))
+    error("failed to build libmedia_shim.so: " .. details)
   end
+  os.execute("rm -rf " .. shell_quote(build_dir))
 end
 
 local ffi = require("ffi")
@@ -113,29 +135,42 @@ local function parse_apc(sequence)
   return control, payload
 end
 
-local png_path = "/tmp/cursed_media_test_red.png"
-local mp4_path = "/tmp/cursed_media_test.mp4"
-local junk_path = "/tmp/cursed_media_test_junk.bin"
+local media_tmp_dir = make_temp_dir("cursed_media_test")
+local png_path = media_tmp_dir .. "/red.png"
+local mp4_path = media_tmp_dir .. "/test.mp4"
+local junk_path = media_tmp_dir .. "/junk.bin"
+
+local function cleanup_assets()
+  os.remove(png_path)
+  os.remove(mp4_path)
+  os.remove(junk_path)
+  os.execute("rm -rf " .. shell_quote(media_tmp_dir))
+end
 
 local function run_command(cmd, what)
   local status = os.execute(cmd)
   if status ~= true and status ~= 0 then
+    cleanup_assets()
     error("command failed (" .. what .. "): " .. cmd)
   end
 end
 
 run_command(
   "ffmpeg -y -loglevel error -f lavfi -i 'color=c=red:s=64x64' "
-    .. "-frames:v 1 -vf 'lutrgb=r=255:g=0:b=0' '" .. png_path .. "'",
+    .. "-frames:v 1 -vf 'lutrgb=r=255:g=0:b=0' " .. shell_quote(png_path),
   "generate PNG"
 )
 run_command(
   "ffmpeg -y -loglevel error -f lavfi -i 'testsrc=duration=1:size=64x64:rate=15' "
-    .. "-pix_fmt yuv420p '" .. mp4_path .. "'",
+    .. "-pix_fmt yuv420p " .. shell_quote(mp4_path),
   "generate MP4"
 )
 do
-  local f = assert(io.open(junk_path, "wb"))
+  local f, ferr = io.open(junk_path, "wb")
+  if not f then
+    cleanup_assets()
+    error(ferr)
+  end
   f:write("this is definitely not a valid media file\0\1\2\3")
   f:close()
 end
@@ -155,12 +190,6 @@ local function cleanup_shm()
     all_shm_names[i] = nil
   end
   all_shm_seen = {}
-end
-
-local function cleanup_assets()
-  os.remove(png_path)
-  os.remove(mp4_path)
-  os.remove(junk_path)
 end
 
 local function test_decoder_png()

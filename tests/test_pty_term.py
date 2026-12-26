@@ -24,14 +24,14 @@ package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
 local Terminal = require("src.ffi.terminal")
 local term, term_err = Terminal.new(0, 1)
 if not term then
-  os.stderr:write("TERMINAL_INIT_ERROR " .. tostring(term_err) .. "\n")
+  io.stderr:write("TERMINAL_INIT_ERROR " .. tostring(term_err) .. "\n")
   os.exit(2)
 end
 
 local function out(s)
   local ok, err = term:write_all(s, #s)
   if not ok then
-    os.stderr:write("WRITE_ERROR " .. tostring(err) .. "\n")
+    io.stderr:write("WRITE_ERROR " .. tostring(err) .. "\n")
     os.exit(3)
   end
 end

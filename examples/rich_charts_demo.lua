@@ -167,7 +167,7 @@ local function run_fullscreen()
     },
   }
   local series_sets = { line_series, scatter_series, step_series, hist_series, heat_series }
-  for i = 1, POINTS do hist_totals[i] = 0 end
+  for i = 1, #D.hist do hist_totals[i] = 0 end
 
   local chart = tui.Chart.new({
     series = series_sets[1],

@@ -23,6 +23,10 @@ FFmpeg decode/scale shim used by the media widgets. The Makefile detects
 Homebrew FFmpeg/pkg-config paths for both Apple Silicon (`/opt/homebrew`) and
 Intel (`/usr/local`).
 
+To override shim discovery, set `CURSED_MEDIA_SHIM` to a non-empty library path.
+When set, the loader attempts **only** that path and fails closed with its error
+instead of falling back to default search paths.
+
 ### macOS (Apple Silicon and Intel)
 
 ```sh
@@ -39,6 +43,24 @@ layouts on a Mac:
 cc tools/dump_abi.c -o dump_abi && ./dump_abi
 ```
 
+## Features & exports (`src.init`)
+
+- **Charts & plotting:** `Chart` (aliased as `Plot`) with `pixel` (KGP),
+  `sextant`, `halfblock`, `braille`, and `ascii` backends, plus `Canvas`,
+  `Sparkline`, and `BarChart`.
+- **Media, raster & KGP:** `RasterCanvas`, `ImageManager`, `Blitter`, `Media`,
+  `VideoPlayer`, `Decoder`, `Image`, and `Video`.
+- **Progress & indicators:** `Spinner`, `ProgressBar`, `IndeterminateBar`,
+  `ProgressTask`, and `MultiProgress` (also grouped under `Progress`).
+- **Animation:** `Tween`, `Spring`, `AnimGroup`, and `Ease`.
+- **Console, markup & palette:** `Console` (plus default instance
+  `tui.console`), `Markup` (Rich-style tag parser), `Palette` (named colors),
+  `OutBuf`, `Color`, and `Style`.
+- **Widgets & layout:** `Block`, `Paragraph`, `List`/`ListState`,
+  `Table`/`TableState`, `Gauge`, `Tabs`, `Layout`, `Constraint`, and `Rect`.
+- **Runtime & FFI:** `tui.run`, `Frame`, `Buffer`, `Renderer`, `Terminal`,
+  `Capabilities`, `Parser`, and `Posix`.
+
 ## Tests and benchmarks
 
 ```sh
@@ -46,7 +68,8 @@ luajit tests/run.lua
 luajit tests/bench_audit.lua
 ```
 
-`tests/run.lua` runs all Lua unit suites plus the PTY terminal/raw-mode test.
+`tests/run.lua` runs all Lua unit suites (including `tests/test_sec_*.lua`
+when present) plus the PTY terminal/raw-mode test.
 `tests/bench_audit.lua` runs 5,000-frame workloads across the full stack,
 reports steady-state frame times and GC deltas, and checks LuaJIT trace aborts
 for NYI hot paths.

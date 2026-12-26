@@ -14,9 +14,13 @@ end
 local root = find_root()
 package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
 
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
 local function list_lua_tests()
   local tests = {}
-  local pipe = io.popen('ls "' .. root .. '/tests" 2>/dev/null')
+  local pipe = io.popen("ls " .. shell_quote(root .. "/tests") .. " 2>/dev/null")
   if pipe then
     for name in pipe:lines() do
       if name:match("^test_.*%.lua$") then
@@ -55,7 +59,7 @@ for _, name in ipairs(list_lua_tests()) do
 end
 
 io.write("[RUN] test_pty_term.py\n")
-local python_cmd = string.format('python3 "%s/tests/test_pty_term.py"', root)
+local python_cmd = "python3 " .. shell_quote(root .. "/tests/test_pty_term.py")
 local py_ok, py_err = execute_ok(python_cmd)
 if not py_ok then
   failures = failures + 1

@@ -25,16 +25,62 @@ local posix = require("src.ffi.posix")
 local Color = cell.Color
 local Style = cell.Style
 
-local input_path = arg and arg[1]
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local temp_dir = nil
 local generated_path = nil
+
+local function create_temp_dir()
+  local pipe = io.popen('mktemp -d "${TMPDIR:-/tmp}/cursed_demo.XXXXXX"')
+  if not pipe then
+    return nil, "failed to invoke mktemp"
+  end
+  local dir = pipe:read("*a")
+  local ok = pipe:close()
+  if dir then
+    dir = dir:gsub("\r?\n$", "")
+  end
+  if (ok ~= true and ok ~= 0) or not dir or dir == "" then
+    return nil, "mktemp -d failed"
+  end
+  if dir == "/" or dir == "." or dir == ".." then
+    return nil, "mktemp -d returned invalid path"
+  end
+  return dir
+end
+
+local function cleanup_assets()
+  if generated_path then
+    os.remove(generated_path)
+    generated_path = nil
+  end
+  if temp_dir then
+    local dir = temp_dir
+    temp_dir = nil
+    if dir ~= "" and dir ~= "/" and dir ~= "." and dir ~= ".." then
+      os.execute("rm -rf -- " .. shell_quote(dir))
+    end
+  end
+end
+
+local input_path = arg and arg[1]
 if not input_path or input_path == "" then
-  generated_path = string.format("/tmp/cursed_video_demo_%d.mp4", posix.getpid())
+  local dir, dir_err = create_temp_dir()
+  if not dir then
+    io.stderr:write("failed to create temp directory: " .. tostring(dir_err) .. "\n")
+    os.exit(1)
+  end
+  temp_dir = dir
+  generated_path = temp_dir .. "/video.mp4"
   input_path = generated_path
   local cmd = "ffmpeg -y -loglevel error -f lavfi -i "
     .. "'testsrc=duration=5:size=320x180:rate=30' "
-    .. "-pix_fmt yuv420p '" .. generated_path .. "'"
+    .. "-pix_fmt yuv420p " .. shell_quote(generated_path)
   local status = os.execute(cmd)
   if status ~= true and status ~= 0 then
+    cleanup_assets()
     io.stderr:write("failed to generate demo video with ffmpeg\n")
     os.exit(1)
   end
@@ -43,7 +89,7 @@ end
 local term, term_err = Terminal.new(0, 1)
 if not term then
   io.stderr:write("failed to initialize terminal: " .. tostring(term_err) .. "\n")
-  if generated_path then os.remove(generated_path) end
+  cleanup_assets()
   os.exit(1)
 end
 
@@ -51,7 +97,7 @@ local rows, cols, xpixel, ypixel = term:get_size()
 if not rows then
   io.stderr:write("failed to get terminal size: " .. tostring(cols) .. "\n")
   term:close()
-  if generated_path then os.remove(generated_path) end
+  cleanup_assets()
   os.exit(1)
 end
 
@@ -82,9 +128,12 @@ local player, player_err = Media.VideoPlayer.open(input_path, manager, {
   cell_h = cell_h,
 })
 if not player then
+  if type(manager.unlink_shm) == "function" then
+    pcall(manager.unlink_shm, manager)
+  end
   io.stderr:write("failed to open video: " .. tostring(player_err) .. "\n")
   term:close()
-  if generated_path then os.remove(generated_path) end
+  cleanup_assets()
   os.exit(1)
 end
 
@@ -156,6 +205,9 @@ local function cleanup_resources()
   if sequence and #sequence > 0 then
     local framed = Renderer.SYNC_BEGIN .. sequence .. Renderer.SYNC_END
     term:write_all(framed, #framed)
+  end
+  if type(manager.unlink_shm) == "function" then
+    pcall(manager.unlink_shm, manager)
   end
 end
 
@@ -238,10 +290,11 @@ local function main_loop()
 end
 
 local run_ok, run_err = term:with_raw_mode(function()
-  renderer:enter_alt_screen()
-  renderer:hide_cursor()
-
-  local loop_ok, loop_err = xpcall(main_loop, debug.traceback)
+  local loop_ok, loop_err = xpcall(function()
+    renderer:enter_alt_screen()
+    renderer:hide_cursor()
+    main_loop()
+  end, debug.traceback)
   cleanup_resources()
   renderer:show_cursor()
   renderer:exit_alt_screen()
@@ -250,10 +303,16 @@ local run_ok, run_err = term:with_raw_mode(function()
   end
 end)
 
-term:close()
-if generated_path then
-  os.remove(generated_path)
+if not player_closed and player then
+  player_closed = true
+  pcall(player.close, player)
+  player = nil
 end
+if type(manager.unlink_shm) == "function" then
+  pcall(manager.unlink_shm, manager)
+end
+term:close()
+cleanup_assets()
 
 if not run_ok then
   io.stderr:write("video demo error: " .. tostring(run_err) .. "\n")

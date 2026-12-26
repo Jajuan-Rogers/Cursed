@@ -790,21 +790,32 @@ local function test_gauge_widget()
   frame:render_widget(gauge, Rect.new(1, 1, 1, 1))
 end
 
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
 local function generate_assets()
-  local mp4 = "/tmp/cursed_phase5_test.mp4"
-  local png = "/tmp/cursed_phase5_test.png"
+  local base = os.getenv("TMPDIR") or "/tmp"
+  local pipe = io.popen("mktemp -d " .. shell_quote(base .. "/cursed_phase5.XXXXXX"))
+  if not pipe then error("failed to create temp dir") end
+  local tmp_dir = pipe:read("*l")
+  pipe:close()
+  if not tmp_dir or tmp_dir == "" then error("mktemp -d returned empty path") end
+  local mp4 = tmp_dir .. "/test.mp4"
+  local png = tmp_dir .. "/test.png"
   local function run(cmd)
     local status = os.execute(cmd)
     if status ~= true and status ~= 0 then
+      os.execute("rm -rf " .. shell_quote(tmp_dir))
       error("command failed: " .. cmd)
     end
   end
   run("ffmpeg -y -loglevel error -f lavfi -i "
     .. "'testsrc=duration=1:size=64x64:rate=15' "
-    .. "-pix_fmt yuv420p '" .. mp4 .. "'")
+    .. "-pix_fmt yuv420p " .. shell_quote(mp4))
   run("ffmpeg -y -loglevel error -f lavfi -i 'color=c=red:s=32x32' "
-    .. "-frames:v 1 '" .. png .. "'")
-  return mp4, png
+    .. "-frames:v 1 " .. shell_quote(png))
+  return mp4, png, tmp_dir
 end
 
 local function test_renderer_and_frame()
@@ -1124,7 +1135,7 @@ local function test_phase5_benchmark()
   check(received >= 0, "benchmark sink sanity")
 end
 
-local mp4_path, png_path = generate_assets()
+local mp4_path, png_path, tmp_dir = generate_assets()
 
 local ok, err = xpcall(function()
   test_input_parser()
@@ -1142,6 +1153,7 @@ end, debug.traceback)
 
 os.remove(mp4_path)
 os.remove(png_path)
+os.execute("rm -rf " .. shell_quote(tmp_dir))
 
 if not ok then
   error(err, 0)

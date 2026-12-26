@@ -64,6 +64,9 @@ renderer:set_image_manager(manager)
 
 local image_id, upload_err = manager:upload_rgba(pixels, IMG_W, IMG_H)
 if not image_id then
+  if type(manager.unlink_shm) == "function" then
+    pcall(manager.unlink_shm, manager)
+  end
   io.stderr:write("image upload failed: " .. tostring(upload_err) .. "\n")
   term:close()
   os.exit(1)
@@ -144,13 +147,16 @@ local function cleanup_images()
     local framed = Renderer.SYNC_BEGIN .. sequence .. Renderer.SYNC_END
     term:write_all(framed, #framed)
   end
+  if type(manager.unlink_shm) == "function" then
+    pcall(manager.unlink_shm, manager)
+  end
 end
 
 local ok, run_err = term:with_raw_mode(function()
-  renderer:enter_alt_screen()
-  renderer:hide_cursor()
-
   local loop_ok, loop_err = xpcall(function()
+    renderer:enter_alt_screen()
+    renderer:hide_cursor()
+
     while running do
       local event, a, b = term:poll_events(16)
       if event == "resize" and type(a) == "number" then
@@ -195,6 +201,9 @@ local ok, run_err = term:with_raw_mode(function()
   end
 end)
 
+if type(manager.unlink_shm) == "function" then
+  pcall(manager.unlink_shm, manager)
+end
 term:close()
 if not ok then
   io.stderr:write("terminal error: " .. tostring(run_err) .. "\n")

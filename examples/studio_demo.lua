@@ -19,33 +19,79 @@ local Color = tui.Color
 local Style = tui.Style
 local Constraints = tui.Constraint
 
-local pid = tui.Posix.getpid and tui.Posix.getpid() or 0
-local temp_video = string.format("/tmp/cursed_studio_%d.mp4", pid)
-local temp_image = string.format("/tmp/cursed_studio_%d.png", pid)
+local temp_dir = nil
+local temp_video = nil
+local temp_image = nil
 local media_error = nil
+
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
 
 local function run_command(command)
   local status = os.execute(command)
   return status == true or status == 0
 end
 
-local function cleanup_assets()
-  os.remove(temp_video)
-  os.remove(temp_image)
+local function create_temp_dir()
+  local pipe = io.popen('mktemp -d "${TMPDIR:-/tmp}/cursed_demo.XXXXXX"')
+  if not pipe then
+    return nil, "failed to invoke mktemp"
+  end
+  local dir = pipe:read("*a")
+  local ok = pipe:close()
+  if dir then
+    dir = dir:gsub("\r?\n$", "")
+  end
+  if (ok ~= true and ok ~= 0) or not dir or dir == "" then
+    return nil, "mktemp -d failed"
+  end
+  if dir == "/" or dir == "." or dir == ".." then
+    return nil, "mktemp -d returned invalid path"
+  end
+  return dir
 end
 
-if not run_command(
-  "ffmpeg -y -loglevel error -f lavfi -i "
-    .. "'testsrc=duration=8:size=160x90:rate=15' "
-    .. "-pix_fmt yuv420p '" .. temp_video .. "'"
-) then
-  media_error = "ffmpeg could not generate the sample video"
+local function cleanup_assets()
+  if temp_video then
+    os.remove(temp_video)
+    temp_video = nil
+  end
+  if temp_image then
+    os.remove(temp_image)
+    temp_image = nil
+  end
+  if temp_dir then
+    local dir = temp_dir
+    temp_dir = nil
+    if dir ~= "" and dir ~= "/" and dir ~= "." and dir ~= ".." then
+      os.execute("rm -rf -- " .. shell_quote(dir))
+    end
+  end
 end
-if not media_error and not run_command(
-  "ffmpeg -y -loglevel error -f lavfi -i 'testsrc=duration=1:size=64x64:rate=1' "
-    .. "-frames:v 1 '" .. temp_image .. "'"
-) then
-  media_error = "ffmpeg could not generate the sample image"
+
+local dir, dir_err = create_temp_dir()
+if not dir then
+  media_error = "could not create temporary directory: " .. tostring(dir_err)
+else
+  temp_dir = dir
+  temp_video = temp_dir .. "/video.mp4"
+  temp_image = temp_dir .. "/image.png"
+  if not run_command(
+    "ffmpeg -y -loglevel error -f lavfi -i "
+      .. "'testsrc=duration=8:size=160x90:rate=15' "
+      .. "-pix_fmt yuv420p " .. shell_quote(temp_video)
+  ) then
+    media_error = "ffmpeg could not generate the sample video"
+  elseif not run_command(
+    "ffmpeg -y -loglevel error -f lavfi -i 'testsrc=duration=1:size=64x64:rate=1' "
+      .. "-frames:v 1 " .. shell_quote(temp_image)
+  ) then
+    media_error = "ffmpeg could not generate the sample image"
+  end
+  if media_error then
+    cleanup_assets()
+  end
 end
 
 local S = {
