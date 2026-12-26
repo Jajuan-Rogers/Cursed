@@ -275,8 +275,8 @@ local function main_loop()
       on_resize(a, b, c, d)
     elseif event == "signal" then
       running = false
-    elseif type(event) == "string" then
-      handle_input(event, now)
+    elseif event == "input" then
+      handle_input(a, now)
     elseif event == nil and a ~= nil then
       running = false
     end

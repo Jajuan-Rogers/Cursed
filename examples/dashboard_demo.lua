@@ -516,8 +516,8 @@ local run_ok, run_err = term:with_raw_mode(function()
         exit_signal = tonumber(a) or 15
         running = false
         break
-      elseif type(event) == "string" then
-        parser:feed(event, nil, input_events)
+      elseif event == "input" then
+        parser:feed(a, nil, input_events)
       elseif event == nil and a ~= nil then
         error("poll_events: " .. tostring(a), 0)
       elseif event == nil and parser:has_pending_esc() then

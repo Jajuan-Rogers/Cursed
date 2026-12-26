@@ -43,9 +43,9 @@ local ok, run_err = term:with_raw_mode(function()
     elseif event == "signal" then
       out("signal\r\n")
       return
-    elseif type(event) == "string" then
-      for i = 1, #event do
-        local byte = event:byte(i)
+    elseif event == "input" then
+      for i = 1, #a do
+        local byte = a:byte(i)
         if byte == 113 then
           out("quit\r\n")
           return

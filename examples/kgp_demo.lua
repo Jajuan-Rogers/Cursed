@@ -165,8 +165,8 @@ local ok, run_err = term:with_raw_mode(function()
         clamp_image()
       elseif event == "signal" then
         running = false
-      elseif type(event) == "string" then
-        handle_input(event)
+      elseif event == "input" then
+        handle_input(a)
       elseif event == nil and a ~= nil then
         running = false
       end

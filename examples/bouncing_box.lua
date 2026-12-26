@@ -109,8 +109,8 @@ local ok, run_err = term:with_raw_mode(function()
         clamp_box()
       elseif event == "signal" then
         running = false
-      elseif type(event) == "string" then
-        if event:find("q", 1, true) then
+      elseif event == "input" then
+        if a:find("q", 1, true) then
           running = false
         end
       elseif event == nil and a ~= nil then
