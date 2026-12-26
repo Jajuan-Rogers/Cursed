@@ -213,7 +213,7 @@ local function test_f13_console_sanitization()
   check(not contains(s2, "\x1b]52") and not contains(s2, "\x07")
     and not contains(s2, "\xC2\x9B") and not contains(s2, "\x7F"),
     "F-13: markup spans strip injected control/C1")
-  check(contains(s2, "38;2;255;0;0") and contains(s2, ";1m"),
+  check(contains(s2, "38;2;255;0;0") and contains(s2, ";1;"),
     "F-13: markup SGR preserved")
 
   c:write(evil)

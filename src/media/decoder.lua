@@ -118,10 +118,12 @@ function Decoder.open(path, opts, target_h_arg)
   if not target_w or not target_h then
     return nil, "invalid target dimensions"
   end
-  if target_w < 0 or target_h < 0 or target_w > MAX_DIM or target_h > MAX_DIM then
+  if target_w > MAX_DIM or target_h > MAX_DIM then
     return nil, "target dimensions out of bounds"
   end
-  if target_w > 0 and target_h > 0 and target_w * target_h * 4 > MAX_RGBA_BYTES then
+  if target_w <= 0 or target_h <= 0 then
+    target_w, target_h = 0, 0
+  elseif target_w * target_h * 4 > MAX_RGBA_BYTES then
     return nil, "frame buffer exceeds maximum size"
   end
 
@@ -238,9 +240,10 @@ function Decoder:resize(target_w, target_h)
   if not w or not h then
     return nil, "invalid resize dimensions"
   end
-  if w < 0 or h < 0 or w > MAX_DIM or h > MAX_DIM then
+  if w > MAX_DIM or h > MAX_DIM then
     return nil, "resize dimensions out of bounds"
   end
+  if w <= 0 or h <= 0 then w, h = 0, 0 end
   local eff_w, eff_h = w, h
   if eff_w <= 0 or eff_h <= 0 then
     eff_w = tonumber(lib.media_src_width(self.handle)) or 0
