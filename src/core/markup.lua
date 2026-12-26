@@ -1,3 +1,4 @@
+local ffi = require("ffi")
 local bit = require("bit")
 local function source_dir_of(path)
   local i = #path
@@ -394,13 +395,51 @@ function Markup.span_text(str, span)
   return string.sub(str, s, e)
 end
 
+local plain_buf = ffi.new("uint8_t[?]", 256)
+local plain_cap = 256
+
+local function ensure_plain(needed)
+  if needed <= plain_cap then return plain_buf end
+  local cap = plain_cap
+  while cap < needed do cap = cap * 2 end
+  plain_buf = ffi.new("uint8_t[?]", cap)
+  plain_cap = cap
+  return plain_buf
+end
+
 function Markup.plain(str, out_spans)
-  local count = Markup.parse(str, out_spans)
-  local parts = {}
-  for i = 1, count do
-    parts[i] = Markup.span_text(str, out_spans[i])
+  local count, spans = Markup.parse(str, out_spans)
+  if count <= 0 or type(str) ~= "string" then return "" end
+  local str_len = #str
+  if str_len == 0 then return "" end
+  if count == 1 then
+    local sp = spans[1]
+    if type(sp) ~= "table" or not sp.start_byte or not sp.end_byte then
+      return ""
+    end
+    return string.sub(str, sp.start_byte, sp.end_byte)
   end
-  return table.concat(parts)
+  local dst = ensure_plain(str_len)
+  local src = ffi.cast("const uint8_t *", str)
+  local pos = 0
+  for i = 1, count do
+    local sp = spans[i]
+    if type(sp) == "table" then
+      local s = sp.start_byte
+      local e = sp.end_byte
+      if s and e then
+        if s < 1 then s = 1 end
+        if e > str_len then e = str_len end
+        local n = e - s + 1
+        if n > 0 then
+          ffi.copy(dst + pos, src + (s - 1), n)
+          pos = pos + n
+        end
+      end
+    end
+  end
+  if pos == 0 then return "" end
+  return ffi.string(dst, pos)
 end
 
 function Markup.append_int(outbuf, value)

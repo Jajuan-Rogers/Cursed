@@ -1,6 +1,6 @@
 local ffi = require("ffi")
 local bit = require("bit")
-local bor = bit.bor
+local band, bor, bxor, rshift = bit.band, bit.bor, bit.bxor, bit.rshift
 
 local function load_relative(full_name, alt_name, relative_path)
   for _, name in ipairs({ full_name, alt_name }) do
@@ -36,23 +36,237 @@ Protocol.TMUX_PREFIX = "\x1bPtmux;"
 Protocol.TMUX_SUFFIX = "\x1b\\"
 Protocol.MAX_CHUNK_BYTES = 4096
 
-local shm_seq = 0
+local VALID_ACTIONS = {
+  t = true,
+  T = true,
+  f = true,
+}
 
+local shm_seq = 0
+local shm_nonce = 0
 local SHM_NAME_MAX = 24
 
-local function format_shm_name(pid, seq)
-  local pid_text = string.format("%.0f", math.floor(tonumber(pid) or 0))
-  local seq_text = string.format("%.0f", math.floor(tonumber(seq) or 0))
-  local allowed_seq = (SHM_NAME_MAX - 4) - #pid_text - 1
-  if allowed_seq < 1 then allowed_seq = 1 end
-  if #seq_text > allowed_seq then
-    seq_text = seq_text:sub(-allowed_seq)
-  end
-  return "/lt_" .. pid_text .. "_" .. seq_text
+local apc_buf = ffi.new("uint8_t[?]", 512)
+local apc_cap = 512
+local tmux_buf = ffi.new("uint8_t[?]", 512)
+local tmux_cap = 512
+local num_buf = ffi.new("uint8_t[32]")
+local num_buf2 = ffi.new("uint8_t[32]")
+local shm_buf = ffi.new("uint8_t[32]")
+
+local function finite(value)
+  return value ~= nil and value == value and value ~= math.huge and value ~= -math.huge
 end
 
-local function int_str(value)
-  return string.format("%d", math.floor(tonumber(value) or 0))
+local function u32(v)
+  local n = tonumber(v)
+  if not finite(n) then return 0 end
+  n = math.floor(n) % 4294967296
+  if n < 0 then n = n + 4294967296 end
+  return n
+end
+
+local function mix_u32(x)
+  x = u32(x)
+  x = u32(bxor(x, rshift(x, 16)))
+  local lo = band(x, 0xFFFF)
+  local hi = band(rshift(x, 16), 0xFFFF)
+  local p = lo * 0x352D + band(hi * 0x352D + lo * 0x7FEB, 0xFFFF) * 65536
+  x = u32(p)
+  x = u32(bxor(x, rshift(x, 15)))
+  return x
+end
+
+local shm_entropy_seed = 0
+do
+  local seed = u32(os.time())
+  local clock_val = os.clock()
+  if finite(clock_val) then
+    seed = u32(bxor(seed, u32(math.floor(clock_val * 1e6))))
+  end
+  if type(posix.monotonic_sec) == "function" then
+    local mt = posix.monotonic_sec()
+    if type(mt) == "number" and finite(mt) then
+      local ft = math.floor(mt)
+      seed = u32(bxor(seed, u32(ft), u32(math.floor((mt - ft) * 1e9))))
+    end
+  end
+  local tag = tostring({})
+  for i = 1, #tag do
+    seed = mix_u32(bxor(seed, tag:byte(i)))
+  end
+  shm_entropy_seed = seed
+end
+
+local function ensure_apc(needed)
+  if needed <= apc_cap then return apc_buf end
+  local cap = apc_cap
+  while cap < needed do cap = cap * 2 end
+  local new_buf = ffi.new("uint8_t[?]", cap)
+  ffi.copy(new_buf, apc_buf, apc_cap)
+  apc_buf = new_buf
+  apc_cap = cap
+  return apc_buf
+end
+
+local function ensure_tmux(needed)
+  if needed <= tmux_cap then return tmux_buf end
+  local cap = tmux_cap
+  while cap < needed do cap = cap * 2 end
+  local new_buf = ffi.new("uint8_t[?]", cap)
+  tmux_buf = new_buf
+  tmux_cap = cap
+  return tmux_buf
+end
+
+local function write_uint_digits(dst, value)
+  local n = tonumber(value)
+  if not finite(n) then
+    dst[0] = 48
+    return 1
+  end
+  n = math.floor(n)
+  if n < 0 then n = 0 end
+  if n == 0 then
+    dst[0] = 48
+    return 1
+  end
+  if n > 9007199254740991 then
+    n = 9007199254740991
+  end
+  local len = 0
+  while n > 0 and len < 32 do
+    dst[len] = 48 + (n % 10)
+    len = len + 1
+    n = math.floor(n / 10)
+  end
+  local i, j = 0, len - 1
+  while i < j do
+    local tmp = dst[i]
+    dst[i] = dst[j]
+    dst[j] = tmp
+    i = i + 1
+    j = j - 1
+  end
+  return len
+end
+
+local function apc_byte(pos, b)
+  local buf = ensure_apc(pos + 1)
+  buf[pos] = b
+  return pos + 1
+end
+
+local function apc_str(pos, text)
+  local len = #text
+  if len <= 0 then return pos end
+  local buf = ensure_apc(pos + len)
+  ffi.copy(buf + pos, text, len)
+  return pos + len
+end
+
+local function apc_bytes(pos, ptr, len)
+  if len <= 0 then return pos end
+  local buf = ensure_apc(pos + len)
+  ffi.copy(buf + pos, ptr, len)
+  return pos + len
+end
+
+local function apc_int(pos, value)
+  local n = tonumber(value)
+  if not finite(n) then
+    return apc_byte(pos, 48)
+  end
+  n = math.floor(n)
+  if n < 0 then
+    pos = apc_byte(pos, 45)
+    n = -n
+  end
+  if n == 0 then
+    return apc_byte(pos, 48)
+  end
+  if n > 9007199254740991 then
+    n = 9007199254740991
+  end
+  local buf = ensure_apc(pos + 24)
+  local start = pos
+  while n > 0 do
+    buf[pos] = 48 + (n % 10)
+    pos = pos + 1
+    n = math.floor(n / 10)
+  end
+  local i, j = start, pos - 1
+  while i < j do
+    local tmp = buf[i]
+    buf[i] = buf[j]
+    buf[j] = tmp
+    i = i + 1
+    j = j - 1
+  end
+  return pos
+end
+
+local function format_shm_name(pid, seq, entropy)
+  local pid_len = write_uint_digits(num_buf, pid)
+  local max_pid_len = SHM_NAME_MAX - 6
+  local pid_start = 0
+  if pid_len > max_pid_len then
+    pid_start = pid_len - max_pid_len
+    pid_len = max_pid_len
+  end
+
+  local ent
+  if entropy ~= nil then
+    ent = u32(entropy)
+  else
+    local ns = 0
+    local sec = 0
+    if type(posix.monotonic_sec) == "function" then
+      local t = posix.monotonic_sec()
+      if type(t) == "number" and finite(t) then
+        local ft = math.floor(t)
+        ns = u32(math.floor((t - ft) * 1e9))
+        sec = u32(ft)
+      end
+    end
+    shm_nonce = (shm_nonce + 1) % 4294967296
+    ent = mix_u32(bxor(ns, sec, shm_entropy_seed, shm_nonce))
+  end
+
+  local mixed = mix_u32(bxor(u32(seq), u32(pid), ent))
+  local seq_len = write_uint_digits(num_buf2, mixed)
+  local allowed_seq = (SHM_NAME_MAX - 5) - pid_len
+  if allowed_seq < 1 then allowed_seq = 1 end
+  local seq_start = 0
+  if seq_len > allowed_seq then
+    seq_start = seq_len - allowed_seq
+    seq_len = allowed_seq
+  end
+
+  shm_buf[0] = 47  -- '/'
+  shm_buf[1] = 108 -- 'l'
+  shm_buf[2] = 116 -- 't'
+  shm_buf[3] = 95  -- '_'
+  local pos = 4
+  for i = 0, pid_len - 1 do
+    shm_buf[pos + i] = num_buf[pid_start + i]
+  end
+  pos = pos + pid_len
+  shm_buf[pos] = 95 -- '_'
+  pos = pos + 1
+  for i = 0, seq_len - 1 do
+    shm_buf[pos + i] = num_buf2[seq_start + i]
+  end
+  pos = pos + seq_len
+  return ffi.string(shm_buf, pos)
+end
+
+local function resolve_action(action)
+  if action == nil then return "t", nil end
+  if type(action) == "string" and VALID_ACTIONS[action] then
+    return action, nil
+  end
+  return nil, "invalid KGP transmit action"
 end
 
 function Protocol.should_use_tmux(tmux_mode)
@@ -63,9 +277,34 @@ function Protocol.should_use_tmux(tmux_mode)
   return tmux ~= nil and tmux ~= ""
 end
 
+local function wrap_tmux_ptr(src_ptr, src_len)
+  local prefix = Protocol.TMUX_PREFIX
+  local suffix = Protocol.TMUX_SUFFIX
+  local prefix_len = #prefix
+  local suffix_len = #suffix
+  local dst = ensure_tmux(prefix_len + src_len * 2 + suffix_len)
+  ffi.copy(dst, prefix, prefix_len)
+  local o = prefix_len
+  for i = 0, src_len - 1 do
+    local b = src_ptr[i]
+    if b == 27 then
+      dst[o] = 27
+      dst[o + 1] = 27
+      o = o + 2
+    else
+      dst[o] = b
+      o = o + 1
+    end
+  end
+  ffi.copy(dst + o, suffix, suffix_len)
+  return ffi.string(dst, o + suffix_len)
+end
+
 function Protocol.wrap_tmux(sequence)
-  local doubled = sequence:gsub("\27", "\27\27")
-  return Protocol.TMUX_PREFIX .. doubled .. Protocol.TMUX_SUFFIX
+  if type(sequence) ~= "string" then
+    sequence = tostring(sequence or "")
+  end
+  return wrap_tmux_ptr(ffi.cast("const uint8_t *", sequence), #sequence)
 end
 
 function Protocol.apply_tmux(sequence, tmux_mode)
@@ -75,9 +314,23 @@ function Protocol.apply_tmux(sequence, tmux_mode)
   return sequence
 end
 
+local function finalize_apc_buf(pos, tmux_mode)
+  if Protocol.should_use_tmux(tmux_mode) then
+    return wrap_tmux_ptr(apc_buf, pos)
+  end
+  return ffi.string(apc_buf, pos)
+end
+
 local function build_apc(control, payload, tmux_mode)
-  local sequence = Protocol.APC_START .. control .. ";" .. (payload or "") .. Protocol.APC_END
-  return Protocol.apply_tmux(sequence, tmux_mode)
+  local pos = 0
+  pos = apc_str(pos, Protocol.APC_START)
+  pos = apc_str(pos, control or "")
+  pos = apc_byte(pos, 59)
+  if payload and #payload > 0 then
+    pos = apc_str(pos, payload)
+  end
+  pos = apc_str(pos, Protocol.APC_END)
+  return finalize_apc_buf(pos, tmux_mode)
 end
 
 Protocol.build_apc = build_apc
@@ -94,10 +347,19 @@ local function normalize_args(data, width, height, opts)
 end
 
 local function resolve_params(width, height, opts)
-  local fmt = math.floor(tonumber(opts.fmt or opts.format or 32) or 32)
-  local id = math.floor(tonumber(opts.id or opts.image_id or 1) or 1)
-  width = math.floor(tonumber(width) or -1)
-  height = math.floor(tonumber(height) or -1)
+  local fmt_raw = tonumber(opts.fmt or opts.format or 32)
+  local id_raw = tonumber(opts.id or opts.image_id or 1)
+  local w_raw = tonumber(width)
+  local h_raw = tonumber(height)
+  if not finite(fmt_raw) then fmt_raw = 32 end
+  if not finite(id_raw) then id_raw = 1 end
+  if not finite(w_raw) or not finite(h_raw) then
+    return nil, nil, nil, nil, "width and height are required"
+  end
+  local fmt = math.floor(fmt_raw)
+  local id = math.floor(id_raw)
+  width = math.floor(w_raw)
+  height = math.floor(h_raw)
   if width < 0 or height < 0 then
     return nil, nil, nil, nil, "width and height are required"
   end
@@ -109,7 +371,11 @@ local function resolve_data(data, width, height, opts, fmt)
   if type(data) == "string" then
     local len = #data
     if explicit_len ~= nil then
-      len = math.floor(tonumber(explicit_len) or -1)
+      local n = tonumber(explicit_len)
+      if not finite(n) then
+        return nil, nil, "invalid byte_size for string data"
+      end
+      len = math.floor(n)
       if len < 0 or len > #data then
         return nil, nil, "invalid byte_size for string data"
       end
@@ -132,7 +398,11 @@ local function resolve_data(data, width, height, opts, fmt)
     if len == nil then
       return nil, nil, "byte_size is required for cdata image data"
     end
-    len = math.floor(tonumber(len) or -1)
+    local n = tonumber(len)
+    if not finite(n) then
+      return nil, nil, "invalid image data byte_size"
+    end
+    len = math.floor(n)
     if len < 0 then return nil, nil, "invalid image data byte_size" end
     return ptr, len
   end
@@ -142,6 +412,9 @@ end
 function Protocol.transmit_direct(data, width, height, opts)
   data, width, height, opts = normalize_args(data, width, height, opts)
 
+  local action, action_err = resolve_action(opts.action)
+  if not action then return nil, action_err end
+
   local fmt, id, use_w, use_h, param_err = resolve_params(width, height, opts)
   if not fmt then return nil, param_err end
 
@@ -149,20 +422,23 @@ function Protocol.transmit_direct(data, width, height, opts)
   if not ptr then return nil, data_err end
 
   local enc_len = base64.encoded_length(byte_len)
+  if enc_len > 2147483647 then
+    return nil, "encoded image size exceeds maximum"
+  end
   local enc_buf = ffi.new("uint8_t[?]", enc_len > 0 and enc_len or 1)
   if enc_len > 0 then
     local written, encode_err = base64.encode_into(ptr, byte_len, enc_buf)
     if not written then return nil, encode_err end
   end
 
-  local chunk_size = math.floor(tonumber(opts.chunk_size) or Protocol.MAX_CHUNK_BYTES)
+  local chunk_raw = tonumber(opts.chunk_size)
+  local chunk_size = finite(chunk_raw) and math.floor(chunk_raw) or Protocol.MAX_CHUNK_BYTES
   if chunk_size > Protocol.MAX_CHUNK_BYTES then chunk_size = Protocol.MAX_CHUNK_BYTES end
   if chunk_size < 4 then chunk_size = 4 end
   chunk_size = chunk_size - (chunk_size % 4)
   if chunk_size < 4 then chunk_size = 4 end
 
   local chunk_count = enc_len == 0 and 1 or math.ceil(enc_len / chunk_size)
-  local action = tostring(opts.action or "t")
   local tmux_mode = opts.tmux_mode
   local sequences = {}
 
@@ -174,23 +450,30 @@ function Protocol.transmit_direct(data, width, height, opts)
 
     local is_last = (i == chunk_count - 1)
     local m = is_last and 0 or 1
-    local control
+    local pos = apc_str(0, Protocol.APC_START)
     if i == 0 then
-      control = "a=" .. action
-        .. ",f=" .. int_str(fmt)
-        .. ",s=" .. int_str(use_w)
-        .. ",v=" .. int_str(use_h)
-        .. ",i=" .. int_str(id)
-        .. ",t=d,q=2,m=" .. int_str(m)
+      pos = apc_str(pos, "a=")
+      pos = apc_str(pos, action)
+      pos = apc_str(pos, ",f=")
+      pos = apc_int(pos, fmt)
+      pos = apc_str(pos, ",s=")
+      pos = apc_int(pos, use_w)
+      pos = apc_str(pos, ",v=")
+      pos = apc_int(pos, use_h)
+      pos = apc_str(pos, ",i=")
+      pos = apc_int(pos, id)
+      pos = apc_str(pos, ",t=d,q=2,m=")
+      pos = apc_int(pos, m)
     else
-      control = "m=" .. int_str(m)
+      pos = apc_str(pos, "m=")
+      pos = apc_int(pos, m)
     end
-
-    local payload = ""
+    pos = apc_byte(pos, 59)
     if chunk_len > 0 then
-      payload = ffi.string(enc_buf + offset, chunk_len)
+      pos = apc_bytes(pos, enc_buf + offset, chunk_len)
     end
-    sequences[i + 1] = build_apc(control, payload, tmux_mode)
+    pos = apc_str(pos, Protocol.APC_END)
+    sequences[i + 1] = finalize_apc_buf(pos, tmux_mode)
   end
 
   return table.concat(sequences), sequences
@@ -198,6 +481,9 @@ end
 
 function Protocol.transmit_shm(data, width, height, opts)
   data, width, height, opts = normalize_args(data, width, height, opts)
+
+  local action, action_err = resolve_action(opts.action)
+  if not action then return nil, action_err end
 
   local fmt, id, use_w, use_h, param_err = resolve_params(width, height, opts)
   if not fmt then return nil, param_err end
@@ -274,16 +560,24 @@ function Protocol.transmit_shm(data, width, height, opts)
     return nil, encode_err
   end
 
-  local action = tostring(opts.action or "t")
-  local control = "a=" .. action
-    .. ",t=s,S=" .. int_str(byte_len)
-    .. ",f=" .. int_str(fmt)
-    .. ",s=" .. int_str(use_w)
-    .. ",v=" .. int_str(use_h)
-    .. ",i=" .. int_str(id)
-    .. ",q=2"
+  local pos = apc_str(0, Protocol.APC_START)
+  pos = apc_str(pos, "a=")
+  pos = apc_str(pos, action)
+  pos = apc_str(pos, ",t=s,S=")
+  pos = apc_int(pos, byte_len)
+  pos = apc_str(pos, ",f=")
+  pos = apc_int(pos, fmt)
+  pos = apc_str(pos, ",s=")
+  pos = apc_int(pos, use_w)
+  pos = apc_str(pos, ",v=")
+  pos = apc_int(pos, use_h)
+  pos = apc_str(pos, ",i=")
+  pos = apc_int(pos, id)
+  pos = apc_str(pos, ",q=2;")
+  pos = apc_str(pos, encoded_name)
+  pos = apc_str(pos, Protocol.APC_END)
 
-  return build_apc(control, encoded_name, opts.tmux_mode), name
+  return finalize_apc_buf(pos, opts.tmux_mode), name
 end
 
 function Protocol.transmit(data, width, height, opts)
@@ -299,53 +593,95 @@ function Protocol.transmit(data, width, height, opts)
 end
 
 function Protocol.place(a, b, c, d, e, f, g)
-  local opts
+  local image_id, placement_id, x, y, cols, rows, z, tmux_mode
   if type(a) == "table" then
-    opts = a
+    image_id = a.image_id or a.id or a.i
+    placement_id = a.placement_id or a.pid or a.p
+    x = a.x or a.col
+    y = a.y or a.row
+    cols = a.cols or a.c
+    rows = a.rows or a.r
+    z = a.z
+    tmux_mode = a.tmux_mode
   else
-    opts = {
-      image_id = a,
-      placement_id = b,
-      x = c,
-      y = d,
-      cols = e,
-      rows = f,
-    }
+    image_id = a
+    placement_id = b
+    x = c
+    y = d
+    cols = e
+    rows = f
     if type(g) == "table" then
-      for k, v in pairs(g) do
-        opts[k] = v
+      if g.image_id ~= nil then
+        image_id = g.image_id
+      elseif g.id ~= nil then
+        image_id = g.id
+      elseif g.i ~= nil then
+        image_id = g.i
       end
+      if g.placement_id ~= nil then
+        placement_id = g.placement_id
+      elseif g.pid ~= nil then
+        placement_id = g.pid
+      elseif g.p ~= nil then
+        placement_id = g.p
+      end
+      if g.x ~= nil then
+        x = g.x
+      elseif g.col ~= nil then
+        x = g.col
+      end
+      if g.y ~= nil then
+        y = g.y
+      elseif g.row ~= nil then
+        y = g.row
+      end
+      if g.cols ~= nil then
+        cols = g.cols
+      elseif g.c ~= nil then
+        cols = g.c
+      end
+      if g.rows ~= nil then
+        rows = g.rows
+      elseif g.r ~= nil then
+        rows = g.r
+      end
+      z = g.z
+      tmux_mode = g.tmux_mode
     elseif g ~= nil then
-      opts.z = g
+      z = g
     end
   end
-
-  local image_id = opts.image_id or opts.id or opts.i
-  local placement_id = opts.placement_id or opts.pid or opts.p
-  local x = opts.x or opts.col
-  local y = opts.y or opts.row
-  local cols = opts.cols or opts.c
-  local rows = opts.rows or opts.r
-  local z = opts.z
 
   if image_id == nil or placement_id == nil or x == nil or y == nil
     or cols == nil or rows == nil then
     return nil, "place requires image_id, placement_id, x, y, cols, rows"
   end
 
-  local control = "a=p"
-    .. ",i=" .. int_str(image_id)
-    .. ",p=" .. int_str(placement_id)
-    .. ",c=" .. int_str(cols)
-    .. ",r=" .. int_str(rows)
+  local pos = apc_str(0, Protocol.APC_START)
+  pos = apc_str(pos, "a=p,i=")
+  pos = apc_int(pos, image_id)
+  pos = apc_str(pos, ",p=")
+  pos = apc_int(pos, placement_id)
+  pos = apc_str(pos, ",c=")
+  pos = apc_int(pos, cols)
+  pos = apc_str(pos, ",r=")
+  pos = apc_int(pos, rows)
   if z ~= nil then
-    control = control .. ",z=" .. int_str(z)
+    pos = apc_str(pos, ",z=")
+    pos = apc_int(pos, z)
   end
-  control = control .. ",C=1,q=2"
+  pos = apc_str(pos, ",C=1,q=2;")
+  pos = apc_str(pos, Protocol.APC_END)
 
-  local cursor = "\x1b[" .. int_str(y) .. ";" .. int_str(x) .. "H"
-  local apc = build_apc(control, "", opts.tmux_mode)
-  return cursor .. apc
+  local apc = finalize_apc_buf(pos, tmux_mode)
+
+  local cpos = apc_str(0, "\x1b[")
+  cpos = apc_int(cpos, y)
+  cpos = apc_byte(cpos, 59)
+  cpos = apc_int(cpos, x)
+  cpos = apc_byte(cpos, 72)
+  cpos = apc_str(cpos, apc)
+  return ffi.string(apc_buf, cpos)
 end
 
 local function resolve_tmux_option(arg)
@@ -358,23 +694,33 @@ function Protocol.delete_placement(id, placement_id, opts)
   if id == nil or placement_id == nil then
     return nil, "delete_placement requires image id and placement id"
   end
-  local control = "a=d,d=i"
-    .. ",i=" .. int_str(id)
-    .. ",p=" .. int_str(placement_id)
-    .. ",q=2"
-  return build_apc(control, "", resolve_tmux_option(opts))
+  local pos = apc_str(0, Protocol.APC_START)
+  pos = apc_str(pos, "a=d,d=i,i=")
+  pos = apc_int(pos, id)
+  pos = apc_str(pos, ",p=")
+  pos = apc_int(pos, placement_id)
+  pos = apc_str(pos, ",q=2;")
+  pos = apc_str(pos, Protocol.APC_END)
+  return finalize_apc_buf(pos, resolve_tmux_option(opts))
 end
 
 function Protocol.delete_image(id, opts)
   if id == nil then
     return nil, "delete_image requires image id"
   end
-  local control = "a=d,d=I,i=" .. int_str(id) .. ",q=2"
-  return build_apc(control, "", resolve_tmux_option(opts))
+  local pos = apc_str(0, Protocol.APC_START)
+  pos = apc_str(pos, "a=d,d=I,i=")
+  pos = apc_int(pos, id)
+  pos = apc_str(pos, ",q=2;")
+  pos = apc_str(pos, Protocol.APC_END)
+  return finalize_apc_buf(pos, resolve_tmux_option(opts))
 end
 
 function Protocol.delete_all(opts)
-  return build_apc("a=d,d=A,q=2", "", resolve_tmux_option(opts))
+  local pos = apc_str(0, Protocol.APC_START)
+  pos = apc_str(pos, "a=d,d=A,q=2;")
+  pos = apc_str(pos, Protocol.APC_END)
+  return finalize_apc_buf(pos, resolve_tmux_option(opts))
 end
 
 Protocol.direct = Protocol.transmit_direct

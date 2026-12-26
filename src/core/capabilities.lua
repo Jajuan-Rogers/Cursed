@@ -190,7 +190,10 @@ function Capabilities.detect(terminal, opts)
 
     if not write_failed then
       local timeout_ms = tonumber(opts.timeout_ms)
-      if timeout_ms == nil then timeout_ms = 120 end
+      if timeout_ms == nil or timeout_ms ~= timeout_ms
+        or timeout_ms == math.huge or timeout_ms == -math.huge then
+        timeout_ms = 120
+      end
       if timeout_ms < 0 then timeout_ms = 0 end
 
       local now_fn = opts.now_fn
@@ -224,12 +227,12 @@ function Capabilities.detect(terminal, opts)
           end
         end
 
-        if chunk == nil and poll_err ~= nil then
+        if (chunk == nil or chunk == "") and poll_err ~= nil then
           break
         end
 
         local after = tonumber(now_fn()) or now
-        if chunk == nil and (after - now) < 0.0002 then
+        if (chunk == nil or chunk == "") and (after - now) < 0.0002 then
           local sleep_for = math.floor(remaining * 1000)
           if sleep_for <= 0 then break end
           if sleep_for > 1 then sleep_for = 1 end

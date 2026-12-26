@@ -103,23 +103,30 @@ local function append_literal(self, pos, text)
 end
 
 local function append_uint(self, pos, value)
-  value = math.floor(tonumber(value) or 0)
-  if value < 0 then
-    pos = append_byte(self, pos, 45)
-    value = -value
-  end
-  if value == 0 then
+  local n = tonumber(value)
+  if not n or n ~= n or n == math.huge or n == -math.huge then
     return append_byte(self, pos, 48)
   end
+  n = math.floor(n)
+  if n < 0 then
+    pos = append_byte(self, pos, 45)
+    n = -n
+  end
+  if n == 0 then
+    return append_byte(self, pos, 48)
+  end
+  if n >= 9007199254740992 then
+    return append_literal(self, pos, string.format("%.0f", n))
+  end
 
-  ensure_cap(self, pos, 12)
+  ensure_cap(self, pos, 20)
   local out = self.out_buf
   local start = pos
-  while value > 0 do
-    local digit = value % 10
+  while n > 0 do
+    local digit = n % 10
     out[pos] = 48 + digit
     pos = pos + 1
-    value = math.floor(value / 10)
+    n = math.floor(n / 10)
   end
 
   local i, j = start, pos - 1
@@ -209,20 +216,13 @@ local function append_attrs_sgr(self, pos, first, old_attrs, new_attrs)
 end
 
 local function cells_equal(a, b)
-  if a.width ~= b.width
-    or a.ch_len ~= b.ch_len
-    or a.fg ~= b.fg
-    or a.bg ~= b.bg
-    or a.attrs ~= b.attrs then
-    return false
-  end
-  local ch_len = a.ch_len
-  for i = 0, ch_len - 1 do
-    if a.ch[i] ~= b.ch[i] then
-      return false
-    end
-  end
-  return true
+  local pa = ffi.cast("const uint32_t *", a)
+  local pb = ffi.cast("const uint32_t *", b)
+  return pa[0] == pb[0]
+    and pa[1] == pb[1]
+    and pa[2] == pb[2]
+    and pa[3] == pb[3]
+    and pa[4] == pb[4]
 end
 
 local Renderer = {}
@@ -331,6 +331,26 @@ function Renderer.new(a, b, c, d)
     kitty_keyboard_enabled = false,
     kitty_keyboard_flags = nil,
   }, Renderer)
+
+  self._kgp_sink = {
+    renderer = self,
+    pos = 0,
+    active = false,
+    append_literal = function(sink, text)
+      local len = #text
+      if len <= 0 then return sink.pos end
+      local r = sink.renderer
+      local p = sink.pos
+      if not sink.active then
+        p = append_literal(r, p, SYNC_BEGIN)
+        sink.active = true
+      end
+      ensure_cap(r, p, len)
+      ffi.copy(r.out_buf + p, text, len)
+      sink.pos = p + len
+      return sink.pos
+    end,
+  }
 
   local active_blitter = blitter
   if active_blitter == nil or active_blitter == "auto" then
@@ -562,8 +582,8 @@ end
 
 function Renderer:disable_mouse()
   local pos, err = emit_now(self, MOUSE_DISABLE)
-  if not pos then return nil, err end
   self.mouse_enabled = false
+  if not pos then return nil, err end
   return pos
 end
 
@@ -691,28 +711,60 @@ end
 
 function Renderer:teardown()
   local last_err = nil
-  if self.image_manager and type(self.image_manager.cleanup) == "function" then
-    local sequence, cleanup_err = self.image_manager:cleanup()
-    if sequence and #sequence > 0 then
-      local framed = SYNC_BEGIN .. sequence .. SYNC_END
-      local pos, err = emit_now(self, framed)
-      if not pos then last_err = err end
-    elseif cleanup_err then
-      last_err = cleanup_err
+  if self.image_manager then
+    if type(self.image_manager.cleanup) == "function" then
+      local ok, sequence, cleanup_err = pcall(self.image_manager.cleanup, self.image_manager)
+      if not ok then
+        last_err = sequence
+      elseif sequence and #sequence > 0 then
+        local framed = SYNC_BEGIN .. sequence .. SYNC_END
+        local ok_e, pos, err = pcall(emit_now, self, framed)
+        if not ok_e then
+          last_err = pos
+        elseif not pos then
+          last_err = err
+        end
+      elseif cleanup_err then
+        last_err = cleanup_err
+      end
+    end
+    if type(self.image_manager.unlink_shm) == "function" then
+      local ok_u, u_ok, u_err = pcall(self.image_manager.unlink_shm, self.image_manager)
+      if not ok_u then
+        if last_err == nil then last_err = u_ok end
+      elseif u_ok == false or (u_ok == nil and u_err ~= nil) then
+        if last_err == nil then last_err = u_err end
+      end
     end
   end
   if self.kitty_keyboard_enabled then
-    local pos, err = self:disable_kitty_keyboard()
-    if not pos then last_err = err end
+    local ok, pos, err = pcall(self.disable_kitty_keyboard, self)
+    if not ok then
+      last_err = pos
+    elseif not pos then
+      last_err = err
+    end
   end
   if self.mouse_enabled then
-    local pos, err = self:disable_mouse()
-    if not pos then last_err = err end
+    local ok, pos, err = pcall(self.disable_mouse, self)
+    if not ok then
+      last_err = pos
+    elseif not pos then
+      last_err = err
+    end
   end
-  local pos1, err1 = self:show_cursor()
-  if not pos1 then last_err = err1 end
-  local pos2, err2 = self:exit_alt_screen()
-  if not pos2 then last_err = err2 end
+  local ok1, pos1, err1 = pcall(self.show_cursor, self)
+  if not ok1 then
+    last_err = pos1
+  elseif not pos1 then
+    last_err = err1
+  end
+  local ok2, pos2, err2 = pcall(self.exit_alt_screen, self)
+  if not ok2 then
+    last_err = pos2
+  elseif not pos2 then
+    last_err = err2
+  end
   if last_err then return nil, last_err end
   return true
 end
@@ -735,6 +787,8 @@ function Renderer:flush()
   local force = self.force_full
   local curr_cells = curr.cells
   local prev_cells = prev.cells
+  local curr_u32 = ffi.cast("const uint32_t *", curr_cells)
+  local prev_u32 = ffi.cast("const uint32_t *", prev_cells)
   local pos = 0
   local active = false
 
@@ -746,10 +800,18 @@ function Renderer:flush()
     for x = 0, width - 1 do
       local idx = row_base + x
       local c = curr_cells[idx]
-      local cell_width = tonumber(c.width) or 0
+      local cell_width = c.width
 
       if cell_width ~= 0 then
-        local changed = force or not cells_equal(c, prev_cells[idx])
+        local changed = force
+        if not changed then
+          local u = idx * 5
+          changed = curr_u32[u] ~= prev_u32[u]
+            or curr_u32[u + 1] ~= prev_u32[u + 1]
+            or curr_u32[u + 2] ~= prev_u32[u + 2]
+            or curr_u32[u + 3] ~= prev_u32[u + 3]
+            or curr_u32[u + 4] ~= prev_u32[u + 4]
+        end
         if changed then
           if not active then
             pos = append_literal(self, pos, SYNC_BEGIN)
@@ -764,9 +826,9 @@ function Renderer:flush()
             cur_y = cy
           end
 
-          local fg = tonumber(c.fg) or 0
-          local bg = tonumber(c.bg) or 0
-          local attrs = tonumber(c.attrs) or 0
+          local fg = c.fg
+          local bg = c.bg
+          local attrs = c.attrs
 
           if fg ~= cur_fg or bg ~= cur_bg or attrs ~= cur_attrs then
             pos = append_literal(self, pos, "\x1b[")
@@ -784,14 +846,94 @@ function Renderer:flush()
             cur_fg, cur_bg, cur_attrs = fg, bg, attrs
           end
 
-          local ch_len = tonumber(c.ch_len) or 0
+          local ch_len = c.ch_len
+          if ch_len > 8 then ch_len = 8 end
           if ch_len > 0 then
             ensure_cap(self, pos, ch_len)
             local out_buf = self.out_buf
-            for j = 0, ch_len - 1 do
-              out_buf[pos + j] = c.ch[j]
+            if ch_len == 1 then
+              local b = c.ch[0]
+              if b >= 0x20 and b < 0x7F then
+                out_buf[pos] = b
+              else
+                out_buf[pos] = 32
+              end
+              pos = pos + 1
+            else
+              local j = 0
+              local emitted = 0
+              while j < ch_len do
+                local b = c.ch[j]
+                if b < 0x80 then
+                  if b >= 0x20 and b ~= 0x7F then
+                    out_buf[pos] = b
+                    pos = pos + 1
+                    emitted = emitted + 1
+                  end
+                  j = j + 1
+                elseif b == 0xC2 and j + 1 < ch_len then
+                  local b2 = c.ch[j + 1]
+                  if b2 >= 0x80 and b2 <= 0x9F then
+                    j = j + 2
+                  elseif b2 >= 0xA0 and b2 <= 0xBF then
+                    out_buf[pos] = b
+                    out_buf[pos + 1] = b2
+                    pos = pos + 2
+                    emitted = emitted + 2
+                    j = j + 2
+                  else
+                    j = j + 1
+                  end
+                elseif b >= 0xC3 and b <= 0xDF and j + 1 < ch_len then
+                  local b2 = c.ch[j + 1]
+                  if b2 >= 0x80 and b2 <= 0xBF then
+                    out_buf[pos] = b
+                    out_buf[pos + 1] = b2
+                    pos = pos + 2
+                    emitted = emitted + 2
+                    j = j + 2
+                  else
+                    j = j + 1
+                  end
+                elseif b >= 0xE0 and b <= 0xEF and j + 2 < ch_len then
+                  local b2 = c.ch[j + 1]
+                  local b3 = c.ch[j + 2]
+                  if b2 >= 0x80 and b2 <= 0xBF and b3 >= 0x80 and b3 <= 0xBF then
+                    out_buf[pos] = b
+                    out_buf[pos + 1] = b2
+                    out_buf[pos + 2] = b3
+                    pos = pos + 3
+                    emitted = emitted + 3
+                    j = j + 3
+                  else
+                    j = j + 1
+                  end
+                elseif b >= 0xF0 and b <= 0xF4 and j + 3 < ch_len then
+                  local b2 = c.ch[j + 1]
+                  local b3 = c.ch[j + 2]
+                  local b4 = c.ch[j + 3]
+                  if b2 >= 0x80 and b2 <= 0xBF
+                    and b3 >= 0x80 and b3 <= 0xBF
+                    and b4 >= 0x80 and b4 <= 0xBF then
+                    out_buf[pos] = b
+                    out_buf[pos + 1] = b2
+                    out_buf[pos + 2] = b3
+                    out_buf[pos + 3] = b4
+                    pos = pos + 4
+                    emitted = emitted + 4
+                    j = j + 4
+                  else
+                    j = j + 1
+                  end
+                else
+                  j = j + 1
+                end
+              end
+              if emitted == 0 then
+                out_buf[pos] = 32
+                pos = pos + 1
+              end
             end
-            pos = pos + ch_len
           else
             pos = append_byte(self, pos, 32)
           end
@@ -805,8 +947,16 @@ function Renderer:flush()
 
   local manager = self.image_manager
   if manager and type(manager.diff_and_emit) == "function" then
-    local kgp = manager:diff_and_emit()
-    if type(kgp) == "string" and #kgp > 0 then
+    local kgp_sink = self._kgp_sink
+    kgp_sink.pos = pos
+    kgp_sink.active = active
+    local kgp = manager:diff_and_emit(kgp_sink)
+    if kgp_sink.pos ~= pos or kgp_sink.active ~= active then
+      pos = kgp_sink.pos
+      active = kgp_sink.active
+      cur_x = -1
+      cur_y = -1
+    elseif type(kgp) == "string" and #kgp > 0 then
       if not active then
         pos = append_literal(self, pos, SYNC_BEGIN)
         active = true
@@ -819,12 +969,6 @@ function Renderer:flush()
     end
   end
 
-  self.cur_x = cur_x
-  self.cur_y = cur_y
-  self.cur_fg = cur_fg
-  self.cur_bg = cur_bg
-  self.cur_attrs = cur_attrs
-
   if not active then
     self.out_len = 0
     return 0
@@ -834,9 +978,21 @@ function Renderer:flush()
   self.out_len = pos
 
   local result, write_err = write_fn(self.out_buf, pos)
-  if result == nil and write_err ~= nil then
-    return nil, write_err
+  if result == false or (result == nil and write_err ~= nil) then
+    self.cur_x = -1
+    self.cur_y = -1
+    self.cur_fg = -1
+    self.cur_bg = -1
+    self.cur_attrs = -1
+    self.force_full = true
+    return nil, write_err or "write failed"
   end
+
+  self.cur_x = cur_x
+  self.cur_y = cur_y
+  self.cur_fg = cur_fg
+  self.cur_bg = cur_bg
+  self.cur_attrs = cur_attrs
 
   if width > 0 and height > 0 then
     ffi.copy(prev_cells, curr_cells, width * height * CELL_SIZE)

@@ -297,6 +297,127 @@ local function create_linux_watcher()
   return watcher
 end
 
+local function append_sanitized_ptr(out, ptr, len, allow_nl_tab)
+  if len == nil or len <= 0 then return out.pos end
+  out:ensure(len)
+  local buf = out.buf
+  local pos = out.pos
+  local i = 0
+  while i < len do
+    local b = ptr[i]
+    if b < 0x80 then
+      if (b >= 0x20 and b ~= 0x7F) or (allow_nl_tab and (b == 10 or b == 9)) then
+        buf[pos] = b
+        pos = pos + 1
+      end
+      i = i + 1
+    elseif b == 0xC2 and i + 1 < len then
+      local b2 = ptr[i + 1]
+      if b2 >= 0x80 and b2 <= 0x9F then
+        i = i + 2
+      elseif b2 >= 0xA0 and b2 <= 0xBF then
+        buf[pos] = b
+        buf[pos + 1] = b2
+        pos = pos + 2
+        i = i + 2
+      else
+        i = i + 1
+      end
+    elseif b >= 0xC3 and b <= 0xDF and i + 1 < len then
+      local b2 = ptr[i + 1]
+      if b2 >= 0x80 and b2 <= 0xBF then
+        buf[pos] = b
+        buf[pos + 1] = b2
+        pos = pos + 2
+        i = i + 2
+      else
+        i = i + 1
+      end
+    elseif b >= 0xE0 and b <= 0xEF and i + 2 < len then
+      local b2 = ptr[i + 1]
+      local b3 = ptr[i + 2]
+      if b2 >= 0x80 and b2 <= 0xBF and b3 >= 0x80 and b3 <= 0xBF then
+        buf[pos] = b
+        buf[pos + 1] = b2
+        buf[pos + 2] = b3
+        pos = pos + 3
+        i = i + 3
+      else
+        i = i + 1
+      end
+    elseif b >= 0xF0 and b <= 0xF4 and i + 3 < len then
+      local b2 = ptr[i + 1]
+      local b3 = ptr[i + 2]
+      local b4 = ptr[i + 3]
+      if b2 >= 0x80 and b2 <= 0xBF
+        and b3 >= 0x80 and b3 <= 0xBF
+        and b4 >= 0x80 and b4 <= 0xBF then
+        buf[pos] = b
+        buf[pos + 1] = b2
+        buf[pos + 2] = b3
+        buf[pos + 3] = b4
+        pos = pos + 4
+        i = i + 4
+      else
+        i = i + 1
+      end
+    else
+      i = i + 1
+    end
+  end
+  out.pos = pos
+  out.len = pos
+  return pos
+end
+
+local function append_sanitized_str(out, text, allow_nl_tab, allow_ansi)
+  if type(text) ~= "string" or #text == 0 then return out.pos end
+  if allow_ansi then return out:append_literal(text) end
+  return append_sanitized_ptr(out, ffi.cast("const uint8_t *", text), #text, allow_nl_tab)
+end
+
+local function append_sanitized_slice(out, text, start_i, end_i, allow_nl_tab, allow_ansi)
+  if type(text) ~= "string" or #text == 0 then return out.pos end
+  if allow_ansi then return out:append_string_slice(text, start_i, end_i) end
+  local len = #text
+  if start_i == nil then start_i = 1 end
+  if end_i == nil then end_i = len end
+  if start_i < 1 then start_i = 1 end
+  if end_i > len then end_i = len end
+  local slice_len = end_i - start_i + 1
+  if slice_len <= 0 then return out.pos end
+  local ptr = ffi.cast("const uint8_t *", text) + (start_i - 1)
+  return append_sanitized_ptr(out, ptr, slice_len, allow_nl_tab)
+end
+
+local function sanitized_text_width(str, allow_ansi)
+  if allow_ansi then return text_width(str) end
+  if type(str) ~= "string" or #str == 0 then return 0 end
+  local width = 0
+  local i = 1
+  local len = #str
+  while i <= len do
+    local b = byte(str, i)
+    if b < 0x20 or b == 0x7F then
+      i = i + 1
+    elseif b < 0x80 then
+      width = width + 1
+      i = i + 1
+    else
+      local cp, next_i = cell.decode_utf8(str, i)
+      if not cp then break end
+      if not next_i or next_i <= i then next_i = i + 1 end
+      if cp == 0xFFFD then
+        -- Raw C1 or invalid UTF-8 bytes are skipped during sanitization.
+      elseif cp >= 0x20 and not (cp >= 0x7F and cp < 0xA0) then
+        width = width + cell.char_width(cp)
+      end
+      i = next_i
+    end
+  end
+  return width
+end
+
 local function create_osx_watcher()
   local C = posix.C
   local raw = C.kqueue()
@@ -317,6 +438,14 @@ local function create_osx_watcher()
     change.udata = nil
     local rc = tonumber(C.kevent(kq, changes, 1, nil, 0, nil))
     if rc == -1 then
+      for j = 1, i do
+        local prev = previous[j]
+        if prev ~= nil then
+          C.signal(signals[j], prev)
+        else
+          C.signal(signals[j], nil)
+        end
+      end
       C.close(kq)
       return nil
     end
@@ -463,6 +592,7 @@ function Console.new(opts)
     is_tty = is_tty,
     escapes_ok = escapes_ok,
     sync_output = sync_output,
+    allow_ansi = opts.allow_ansi == true,
     term = term,
     colorterm = colorterm,
     no_color = no_color,
@@ -516,7 +646,7 @@ function Console:_write_styled_literal(text, fg, bg, attrs)
   local out = self.out
   out:reset()
   local styled = append_style(out, fg, bg, attrs, self.color_system)
-  out:append_literal(text)
+  append_sanitized_str(out, text, true, self.allow_ansi)
   if styled then out:append_literal("\x1b[0m") end
   out:append_byte(10)
   return self:_flush_out(out)
@@ -526,6 +656,7 @@ function Console:_write_spans(source, spans, count)
   local out = self.out
   out:reset()
   local system = self.color_system
+  local allow_ansi = self.allow_ansi
   local prev_fg, prev_bg, prev_attrs = 0, 0, 0
   local any_style = false
 
@@ -550,9 +681,9 @@ function Console:_write_spans(source, spans, count)
       end
       local text = span.text
       if type(text) == "string" then
-        out:append_literal(text)
+        append_sanitized_str(out, text, true, allow_ansi)
       elseif type(source) == "string" and span.start_byte and span.end_byte then
-        out:append_string_slice(source, span.start_byte, span.end_byte)
+        append_sanitized_slice(out, source, span.start_byte, span.end_byte, true, allow_ansi)
       end
     end
   end
@@ -643,7 +774,7 @@ function Console:write(...)
   local text = select(1, ...)
   if type(text) ~= "string" then text = "" end
   self.out:reset()
-  self.out:append_literal(text)
+  append_sanitized_str(self.out, text, true, self.allow_ansi)
   return self:_flush_out(self.out)
 end
 
@@ -656,10 +787,11 @@ function Console:rule(title, style)
   local fg, bg, attrs = extract_style(style)
   local styled = append_style(out, fg, bg, attrs, self.color_system)
   local dash = (self.color_system == "none" or not self.escapes_ok) and "-" or "─"
+  local allow_ansi = self.allow_ansi
   if type(title) ~= "string" or #title == 0 then
     for _ = 1, cols do out:append_literal(dash) end
   else
-    local tw = text_width(title)
+    local tw = sanitized_text_width(title, allow_ansi)
     if cols >= tw + 2 then
       local left = math.floor((cols - tw - 2) / 2)
       if left < 0 then left = 0 end
@@ -667,11 +799,11 @@ function Console:rule(title, style)
       if right < 0 then right = 0 end
       for _ = 1, left do out:append_literal(dash) end
       out:append_byte(32)
-      out:append_literal(title)
+      append_sanitized_str(out, title, false, allow_ansi)
       out:append_byte(32)
       for _ = 1, right do out:append_literal(dash) end
     else
-      out:append_literal(title)
+      append_sanitized_str(out, title, false, allow_ansi)
     end
   end
   if styled then out:append_literal("\x1b[0m") end
@@ -718,18 +850,30 @@ local function normalize_lines(lines, out_lines)
   return 0
 end
 
-local function write_inline_item(out, item)
+local function write_inline_item(out, item, allow_ansi)
   if type(item) == "string" then
-    out:append_literal(item)
+    append_sanitized_str(out, item, false, allow_ansi)
   elseif is_outbuf_like(item) then
-    out:append_bytes(item.buf, item.pos)
+    if allow_ansi then
+      out:append_bytes(item.buf, item.pos)
+    else
+      append_sanitized_ptr(out, item.buf, item.pos, false)
+    end
   elseif type(item) == "table" then
     if is_outbuf_like(item) then
-      out:append_bytes(item.buf, item.pos)
+      if allow_ansi then
+        out:append_bytes(item.buf, item.pos)
+      else
+        append_sanitized_ptr(out, item.buf, item.pos, false)
+      end
     elseif type(item.text) == "string" then
-      out:append_literal(item.text)
+      append_sanitized_str(out, item.text, false, allow_ansi)
     elseif type(item.buf) == "cdata" and type(item.len) == "number" then
-      out:append_bytes(item.buf, item.len)
+      if allow_ansi then
+        out:append_bytes(item.buf, item.len)
+      else
+        append_sanitized_ptr(out, item.buf, item.len, false)
+      end
     end
   elseif type(item) == "number" then
     out:append_uint(item)
@@ -740,6 +884,18 @@ function InlineRegion.new(console, opts)
   opts = opts or {}
   if type(opts) == "number" then opts = { max_lines = opts } end
   local max_lines = tonumber(opts.max_lines or opts.lines)
+  local sync_output
+  if opts.sync_output ~= nil then
+    sync_output = opts.sync_output ~= false
+  else
+    sync_output = console.sync_output
+  end
+  local allow_ansi
+  if opts.allow_ansi ~= nil then
+    allow_ansi = opts.allow_ansi == true
+  else
+    allow_ansi = console.allow_ansi == true
+  end
   local self = setmetatable({
     console = console,
     out = OutBuf.new(opts.buffer_size or 2048),
@@ -752,8 +908,8 @@ function InlineRegion.new(console, opts)
     line_count = 0,
     watcher = nil,
     watch_signals = opts.signals ~= false and opts.watch_signals ~= false,
-    sync_output = opts.sync_output ~= nil and opts.sync_output ~= false
-      or console.sync_output,
+    sync_output = sync_output,
+    allow_ansi = allow_ansi,
     plain = opts.plain ~= nil and opts.plain == true or not console.escapes_ok,
   }, InlineRegion)
   return self
@@ -868,7 +1024,7 @@ function InlineRegion:update(lines, count_arg)
   for i = 1, total do
     out:append_byte(13)
     if i <= visible_count then
-      write_inline_item(out, self.lines[i])
+      write_inline_item(out, self.lines[i], self.allow_ansi)
     end
     out:append_literal("\x1b[K")
     out:append_byte(10)
@@ -890,7 +1046,7 @@ function InlineRegion:stop()
   if self.plain then
     local count = self.line_count
     for i = 1, count do
-      write_inline_item(out, self.lines[i])
+      write_inline_item(out, self.lines[i], self.allow_ansi)
       out:append_byte(10)
     end
     if count == 0 and out.pos == 0 then out:append_byte(10) end

@@ -55,51 +55,114 @@ ImageManager.__index = ImageManager
 
 local function to_int(value, default)
   local number = tonumber(value)
-  if not number then return default or 0 end
+  if not number or number ~= number or number == math.huge or number == -math.huge then
+    return default or 0
+  end
   return math.floor(number)
 end
 
-local function push_chunk(chunks, sequence)
-  if not sequence then return chunks end
-  if not chunks then chunks = {} end
-  chunks[#chunks + 1] = sequence
-  return chunks
+local function is_finite_nonneg(value)
+  return type(value) == "number"
+    and value == value
+    and value ~= math.huge
+    and value ~= -math.huge
+    and value >= 0
 end
 
-local function emit_chunks(out, chunks)
-  if not chunks or #chunks == 0 then
+local function ensure_emit_buf(self, needed)
+  if needed <= self._emit_cap then return self._emit_buf end
+  local cap = self._emit_cap
+  if cap < 256 then cap = 256 end
+  while cap < needed do
+    cap = cap * 2
+  end
+  local new_buf = ffi.new("uint8_t[?]", cap)
+  self._emit_buf = new_buf
+  self._emit_cap = cap
+  return new_buf
+end
+
+local function emit_chunks(out, chunks, chunk_count, self)
+  local count = chunk_count or (chunks and #chunks or 0)
+  if not chunks or count <= 0 then
     if out == nil then return "" end
     return 0
   end
 
   if out == nil then
-    return table.concat(chunks)
+    if count == 1 then return chunks[1] end
+    return table.concat(chunks, "", 1, count)
   end
 
   if type(out) == "function" then
-    local text = table.concat(chunks)
-    local nparams = 2
-    local ok_info, info = pcall(debug.getinfo, out, "u")
-    if ok_info and info and info.nparams and info.nparams > 0 then
-      nparams = info.nparams
+    local total = 0
+    for i = 1, count do
+      total = total + #chunks[i]
     end
-    if nparams == 1 then
-      out(text)
-    else
-      local len = #text
-      local buf = ffi.new("uint8_t[?]", len > 0 and len or 1)
-      if len > 0 then
-        ffi.copy(buf, text, len)
+    local sink_mode = self and self.sink_mode
+    if sink_mode == "ptr_len" or sink_mode == "bytes" or sink_mode == 2 then
+      local buf = ensure_emit_buf(self, total > 0 and total or 1)
+      local pos = 0
+      for i = 1, count do
+        local chunk = chunks[i]
+        local len = #chunk
+        if len > 0 then
+          ffi.copy(buf + pos, chunk, len)
+          pos = pos + len
+        end
       end
-      out(buf, len)
+      out(buf, total)
+    else
+      local text
+      if count == 1 then
+        text = chunks[1]
+      elseif self then
+        local buf = ensure_emit_buf(self, total > 0 and total or 1)
+        local pos = 0
+        for i = 1, count do
+          local chunk = chunks[i]
+          local len = #chunk
+          if len > 0 then
+            ffi.copy(buf + pos, chunk, len)
+            pos = pos + len
+          end
+        end
+        text = total > 0 and ffi.string(buf, total) or ""
+      else
+        text = table.concat(chunks, "", 1, count)
+      end
+      out(text)
     end
-    return #text
+    return total
   end
 
   if type(out) == "table" then
+    if type(out.append_literal) == "function" then
+      local total = 0
+      for i = 1, count do
+        local chunk = chunks[i]
+        out:append_literal(chunk)
+        total = total + #chunk
+      end
+      return total
+    end
+
+    if type(out.append_bytes) == "function" then
+      local total = 0
+      for i = 1, count do
+        local chunk = chunks[i]
+        local len = #chunk
+        if len > 0 then
+          out:append_bytes(ffi.cast("const uint8_t *", chunk), len)
+          total = total + len
+        end
+      end
+      return total
+    end
+
     if type(out.append) == "function" then
       local total = 0
-      for i = 1, #chunks do
+      for i = 1, count do
         local chunk = chunks[i]
         out:append(chunk)
         total = total + #chunk
@@ -109,7 +172,7 @@ local function emit_chunks(out, chunks)
 
     if type(out.write) == "function" then
       local total = 0
-      for i = 1, #chunks do
+      for i = 1, count do
         local chunk = chunks[i]
         out:write(chunk)
         total = total + #chunk
@@ -131,35 +194,45 @@ local function emit_chunks(out, chunks)
     end
 
     if ptr ~= nil then
-      local len_field = nil
-      local len = 0
-      if out.len ~= nil then
-        len_field = "len"
-        len = to_int(out.len, 0)
-      elseif out.used ~= nil then
-        len_field = "used"
-        len = to_int(out.used, 0)
-      elseif out.pos ~= nil then
-        len_field = "pos"
-        len = to_int(out.pos, 0)
-      end
-
       local cap_field = nil
-      local cap = nil
+      local cap_raw = nil
       if out.cap ~= nil then
         cap_field = "cap"
-        cap = to_int(out.cap, 0)
+        cap_raw = out.cap
       elseif out.capacity ~= nil then
         cap_field = "capacity"
-        cap = to_int(out.capacity, 0)
+        cap_raw = out.capacity
+      end
+      if cap_field == nil or not is_finite_nonneg(tonumber(cap_raw)) then
+        return nil, "sink missing capacity"
+      end
+      local cap = math.floor(tonumber(cap_raw))
+
+      local has_len = out.len ~= nil
+      local has_pos = out.pos ~= nil
+      local has_used = out.used ~= nil
+      local len = 0
+      if has_len then
+        local raw = tonumber(out.len)
+        if not is_finite_nonneg(raw) then return nil, "invalid sink offset" end
+        len = math.floor(raw)
+      elseif has_pos then
+        local raw = tonumber(out.pos)
+        if not is_finite_nonneg(raw) then return nil, "invalid sink offset" end
+        len = math.floor(raw)
+      elseif has_used then
+        local raw = tonumber(out.used)
+        if not is_finite_nonneg(raw) then return nil, "invalid sink offset" end
+        len = math.floor(raw)
       end
 
       local total = 0
-      for i = 1, #chunks do
-        local chunk = chunks[i]
-        local chunk_len = #chunk
-        local needed = len + chunk_len
-        if cap and needed > cap then
+      for i = 1, count do
+        total = total + #chunks[i]
+      end
+      local needed = len + total
+      if needed > cap then
+        if out.growable == true then
           local new_cap = cap > 0 and cap or 64
           while new_cap < needed do
             new_cap = new_cap * 2
@@ -171,24 +244,36 @@ local function emit_chunks(out, chunks)
           ptr = new_ptr
           cap = new_cap
           out[buffer_field] = ptr
-          if cap_field then out[cap_field] = cap end
+          out[cap_field] = cap
+        else
+          return nil, "sink capacity exceeded"
         end
-        ffi.copy(ptr + len, chunk, chunk_len)
-        len = len + chunk_len
-        total = total + chunk_len
       end
 
-      if len_field then
-        out[len_field] = len
-      else
+      for i = 1, count do
+        local chunk = chunks[i]
+        local chunk_len = #chunk
+        if chunk_len > 0 then
+          ffi.copy(ptr + len, chunk, chunk_len)
+          len = len + chunk_len
+        end
+      end
+
+      if has_len or (not has_pos and not has_used) then
         out.len = len
       end
-      if cap_field then out[cap_field] = cap end
+      if has_pos then
+        out.pos = len
+      end
+      if has_used then
+        out.used = len
+      end
+      out[cap_field] = cap
       return total
     end
 
     local total = 0
-    for i = 1, #chunks do
+    for i = 1, count do
       local chunk = chunks[i]
       out[#out + 1] = chunk
       total = total + #chunk
@@ -219,15 +304,6 @@ local function placements_equal(a, b)
     and a.z == b.z
 end
 
-local function find_by_pid(list, placement_id)
-  for i = 1, #list do
-    if list[i].placement_id == placement_id then
-      return list[i]
-    end
-  end
-  return nil
-end
-
 function ImageManager.new(opts)
   opts = opts or {}
 
@@ -238,17 +314,28 @@ function ImageManager.new(opts)
     opts = opts,
     protocol = opts.protocol or Protocol,
     tmux_mode = opts.tmux_mode,
+    sink_mode = opts.sink_mode,
     next_image_id = start_image,
     next_placement_id = start_placement,
     prev_placements = {},
     curr_placements = {},
+    prev_by_pid = {},
+    curr_by_pid = {},
+    _auto_claim_cursor = {},
     placement_pool = {},
     placement_pool_count = 0,
     pending_uploads = {},
+    _pending_upload_shms = {},
+    _pending_shm = {},
+    _chunks = {},
+    _place_opts = {},
+    _emit_buf = ffi.new("uint8_t[?]", 256),
+    _emit_cap = 256,
     images = {},
     _shm_ring = {},
     _shm_ring_head = 1,
     _shm_ring_count = 0,
+    _shm_ring_cap = SHM_RING_CAPACITY,
     invalidated = false,
     total_uploaded = 0,
   }, ImageManager)
@@ -256,24 +343,93 @@ function ImageManager.new(opts)
   return self
 end
 
+function ImageManager:set_sink_mode(mode)
+  self.sink_mode = mode
+  return true
+end
+
+function ImageManager:_push_pending(sequence, shm_name)
+  local idx = #self.pending_uploads + 1
+  self.pending_uploads[idx] = sequence
+  if type(shm_name) == "string" and #shm_name > 0 then
+    self._pending_upload_shms[idx] = shm_name
+    self._pending_shm[shm_name] = (self._pending_shm[shm_name] or 0) + 1
+  else
+    self._pending_upload_shms[idx] = false
+  end
+end
+
+function ImageManager:_grow_shm_ring()
+  local old_ring = self._shm_ring
+  local head = self._shm_ring_head
+  local count = self._shm_ring_count
+  local old_cap = self._shm_ring_cap
+  local new_cap = old_cap * 2
+  local new_ring = {}
+  for i = 1, count do
+    new_ring[i] = old_ring[((head - 1 + i - 1) % old_cap) + 1]
+  end
+  self._shm_ring = new_ring
+  self._shm_ring_head = 1
+  self._shm_ring_cap = new_cap
+end
+
 function ImageManager:_track_shm_name(name)
   if type(name) ~= "string" or #name == 0 then return end
   local ring = self._shm_ring
   local head = self._shm_ring_head
   local count = self._shm_ring_count
+  local cap = self._shm_ring_cap
   local index
-  if count < SHM_RING_CAPACITY then
-    index = ((head - 1 + count) % SHM_RING_CAPACITY) + 1
+  if count < cap then
+    index = ((head - 1 + count) % cap) + 1
     count = count + 1
   else
-    index = head
-    local old = ring[index]
-    if old then posix.shm_unlink(old) end
-    head = (head % SHM_RING_CAPACITY) + 1
+    local old = ring[head]
+    if old and (self._pending_shm[old] or 0) > 0 then
+      self:_grow_shm_ring()
+      ring = self._shm_ring
+      head = self._shm_ring_head
+      cap = self._shm_ring_cap
+      index = count + 1
+      count = count + 1
+    else
+      index = head
+      if old then posix.shm_unlink(old) end
+      head = (head % cap) + 1
+    end
   end
   ring[index] = name
   self._shm_ring_head = head
   self._shm_ring_count = count
+end
+
+function ImageManager:_trim_shm_ring()
+  local count = self._shm_ring_count
+  if count <= SHM_RING_CAPACITY then return end
+  local ring = self._shm_ring
+  local head = self._shm_ring_head
+  local cap = self._shm_ring_cap
+  local pending_shm = self._pending_shm
+  while count > SHM_RING_CAPACITY do
+    local old = ring[head]
+    if old and (pending_shm[old] or 0) > 0 then break end
+    if old then pcall(posix.shm_unlink, old) end
+    ring[head] = nil
+    head = (head % cap) + 1
+    count = count - 1
+  end
+  self._shm_ring_head = head
+  self._shm_ring_count = count
+  if count <= SHM_RING_CAPACITY and cap > SHM_RING_CAPACITY then
+    local compact = {}
+    for i = 1, count do
+      compact[i] = ring[((head - 1 + i - 1) % cap) + 1]
+    end
+    self._shm_ring = compact
+    self._shm_ring_head = 1
+    self._shm_ring_cap = SHM_RING_CAPACITY
+  end
 end
 
 function ImageManager:_build_tx_opts(opts, image_id, fmt)
@@ -373,7 +529,7 @@ function ImageManager:upload_rgba(ptr_or_str, width, height, opts)
     self.next_image_id = image_id + 1
   end
 
-  self.pending_uploads[#self.pending_uploads + 1] = sequence
+  self:_push_pending(sequence, shm_name)
   self.total_uploaded = self.total_uploaded + 1
   self.last_image_id = image_id
   self:_track_shm_name(shm_name)
@@ -472,7 +628,7 @@ function ImageManager:update_rgba(image_id, ptr_or_str, width, height, opts)
     return nil, err
   end
 
-  self.pending_uploads[#self.pending_uploads + 1] = sequence
+  self:_push_pending(sequence, shm_name)
   self:_track_shm_name(shm_name)
   if existing then
     existing.width = w
@@ -494,6 +650,29 @@ function ImageManager:update_rgba(image_id, ptr_or_str, width, height, opts)
   return id
 end
 
+local function filter_placements(list, id, by_pid)
+  local write = 0
+  for i = 1, #list do
+    local placement = list[i]
+    if placement.image_id ~= id then
+      write = write + 1
+      if write ~= i then list[write] = placement end
+    end
+  end
+  for i = #list, write + 1, -1 do
+    list[i] = nil
+  end
+  for k in pairs(by_pid) do
+    by_pid[k] = nil
+  end
+  for i = 1, #list do
+    local placement = list[i]
+    if by_pid[placement.placement_id] == nil then
+      by_pid[placement.placement_id] = placement
+    end
+  end
+end
+
 function ImageManager:free_image(image_id)
   local id = to_int(image_id, -1)
   if id < 0 then
@@ -503,24 +682,12 @@ function ImageManager:free_image(image_id)
   if not sequence then
     return nil, err
   end
-  self.pending_uploads[#self.pending_uploads + 1] = sequence
+  self:_push_pending(sequence, nil)
   self.images[id] = nil
 
-  local function filter(list)
-    local write = 0
-    for i = 1, #list do
-      local placement = list[i]
-      if placement.image_id ~= id then
-        write = write + 1
-        if write ~= i then list[write] = placement end
-      end
-    end
-    for i = #list, write + 1, -1 do
-      list[i] = nil
-    end
-  end
-  filter(self.prev_placements)
-  filter(self.curr_placements)
+  filter_placements(self.prev_placements, id, self.prev_by_pid)
+  filter_placements(self.curr_placements, id, self.curr_by_pid)
+  self._auto_claim_cursor = {}
   return true
 end
 
@@ -539,25 +706,28 @@ function ImageManager:place(image_id, x, y, cols, rows, opts)
   local placement_id = opts.placement_id or opts.pid
   if placement_id ~= nil then
     placement_id = to_int(placement_id, 0)
-    for i = 1, #self.prev_placements do
-      local prev = self.prev_placements[i]
-      if prev.placement_id == placement_id then
-        prev._claimed = true
-      end
+    local prev = self.prev_by_pid[placement_id]
+    if prev then
+      prev._claimed = true
     end
     if placement_id >= self.next_placement_id then
       self.next_placement_id = placement_id + 1
     end
   else
-    for i = 1, #self.prev_placements do
-      local prev = self.prev_placements[i]
+    local prev_list = self.prev_placements
+    local prev_count = #prev_list
+    local start_idx = self._auto_claim_cursor[id] or 1
+    for i = start_idx, prev_count do
+      local prev = prev_list[i]
       if not prev._claimed and prev.image_id == id then
         placement_id = prev.placement_id
         prev._claimed = true
+        self._auto_claim_cursor[id] = i + 1
         break
       end
     end
     if placement_id == nil then
+      self._auto_claim_cursor[id] = prev_count + 1
       placement_id = self.next_placement_id
       self.next_placement_id = placement_id + 1
     end
@@ -586,6 +756,9 @@ function ImageManager:place(image_id, x, y, cols, rows, opts)
   placement.z = z
   placement._claimed = true
   self.curr_placements[#self.curr_placements + 1] = placement
+  if self.curr_by_pid[placement_id] == nil then
+    self.curr_by_pid[placement_id] = placement
+  end
   return placement
 end
 
@@ -597,65 +770,87 @@ end
 function ImageManager:diff_and_emit(out_buf)
   local protocol = self.protocol
   local tmux_mode = self.tmux_mode
-  local chunks = nil
+  local chunks = self._chunks
+  local chunk_count = 0
 
   local pending = self.pending_uploads
-  if #pending > 0 then
-    local pending_count = #pending
+  local pending_shms = self._pending_upload_shms
+  local pending_shm = self._pending_shm
+  local pending_count = #pending
+  if pending_count > 0 then
     for i = 1, pending_count do
-      chunks = push_chunk(chunks, pending[i])
+      local seq = pending[i]
+      if seq then
+        chunk_count = chunk_count + 1
+        chunks[chunk_count] = seq
+      end
       pending[i] = nil
+      local shm_name = pending_shms[i]
+      pending_shms[i] = nil
+      if shm_name then
+        local rc = (pending_shm[shm_name] or 0) - 1
+        if rc <= 0 then
+          pending_shm[shm_name] = nil
+        else
+          pending_shm[shm_name] = rc
+        end
+      end
     end
   end
 
   local prev = self.prev_placements
   local curr = self.curr_placements
+  local prev_by_pid = self.prev_by_pid
+  local curr_by_pid = self.curr_by_pid
+  local place_opts = self._place_opts
 
   if self.invalidated then
     for i = 1, #prev do
       local old = prev[i]
-      chunks = push_chunk(chunks, protocol.delete_placement(
-        old.image_id, old.placement_id, tmux_mode
-      ))
+      local seq = protocol.delete_placement(old.image_id, old.placement_id, tmux_mode)
+      if seq then
+        chunk_count = chunk_count + 1
+        chunks[chunk_count] = seq
+      end
     end
     for i = 1, #curr do
       local new = curr[i]
-      chunks = push_chunk(chunks, protocol.place({
-        image_id = new.image_id,
-        placement_id = new.placement_id,
-        x = new.x,
-        y = new.y,
-        cols = new.cols,
-        rows = new.rows,
-        z = new.z,
-        tmux_mode = tmux_mode,
-      }))
+      place_opts.z = new.z
+      place_opts.tmux_mode = tmux_mode
+      local seq = protocol.place(
+        new.image_id, new.placement_id, new.x, new.y, new.cols, new.rows, place_opts
+      )
+      if seq then
+        chunk_count = chunk_count + 1
+        chunks[chunk_count] = seq
+      end
     end
     self.invalidated = false
   else
     for i = 1, #prev do
       local old = prev[i]
-      local current = find_by_pid(curr, old.placement_id)
+      local current = curr_by_pid[old.placement_id]
       if not current or not placements_equal(old, current) then
-        chunks = push_chunk(chunks, protocol.delete_placement(
-          old.image_id, old.placement_id, tmux_mode
-        ))
+        local seq = protocol.delete_placement(old.image_id, old.placement_id, tmux_mode)
+        if seq then
+          chunk_count = chunk_count + 1
+          chunks[chunk_count] = seq
+        end
       end
     end
     for i = 1, #curr do
       local new = curr[i]
-      local old = find_by_pid(prev, new.placement_id)
+      local old = prev_by_pid[new.placement_id]
       if not old or not placements_equal(old, new) then
-        chunks = push_chunk(chunks, protocol.place({
-          image_id = new.image_id,
-          placement_id = new.placement_id,
-          x = new.x,
-          y = new.y,
-          cols = new.cols,
-          rows = new.rows,
-          z = new.z,
-          tmux_mode = tmux_mode,
-        }))
+        place_opts.z = new.z
+        place_opts.tmux_mode = tmux_mode
+        local seq = protocol.place(
+          new.image_id, new.placement_id, new.x, new.y, new.cols, new.rows, place_opts
+        )
+        if seq then
+          chunk_count = chunk_count + 1
+          chunks[chunk_count] = seq
+        end
       end
     end
   end
@@ -664,11 +859,19 @@ function ImageManager:diff_and_emit(out_buf)
   self.prev_placements = self.curr_placements
   self.curr_placements = old_prev
 
+  local old_prev_map = self.prev_by_pid
+  self.prev_by_pid = self.curr_by_pid
+  self.curr_by_pid = old_prev_map
+
   local cleared = self.curr_placements
+  local cleared_map = self.curr_by_pid
+  local cursor = self._auto_claim_cursor
   for i = #cleared, 1, -1 do
     local placement = cleared[i]
     cleared[i] = nil
     if placement then
+      cleared_map[placement.placement_id] = nil
+      cursor[placement.image_id] = nil
       local pool_count = self.placement_pool_count + 1
       self.placement_pool[pool_count] = placement
       self.placement_pool_count = pool_count
@@ -676,15 +879,23 @@ function ImageManager:diff_and_emit(out_buf)
   end
   local active = self.prev_placements
   for i = 1, #active do
-    active[i]._claimed = false
+    local placement = active[i]
+    placement._claimed = false
+    cursor[placement.image_id] = nil
   end
 
-  return emit_chunks(out_buf, chunks)
+  local emitted, emit_err = emit_chunks(out_buf, chunks, chunk_count, self)
+  for i = 1, chunk_count do
+    chunks[i] = nil
+  end
+  self:_trim_shm_ring()
+  return emitted, emit_err
 end
 
 function ImageManager:unlink_shm()
   local ring = self._shm_ring
-  for i = 1, SHM_RING_CAPACITY do
+  local cap = self._shm_ring_cap or SHM_RING_CAPACITY
+  for i = 1, cap do
     local name = ring[i]
     if type(name) == "string" and #name > 0 then
       pcall(posix.shm_unlink, name)
@@ -693,32 +904,46 @@ function ImageManager:unlink_shm()
   end
   self._shm_ring_head = 1
   self._shm_ring_count = 0
+  self._shm_ring_cap = SHM_RING_CAPACITY
+  self._pending_shm = {}
   return true
 end
 
 function ImageManager:cleanup(out_buf)
   local sequence = self.protocol.delete_all(self.tmux_mode)
-  local chunks = { sequence }
+  local chunks = self._chunks
+  chunks[1] = sequence
 
   local pending = self.pending_uploads
+  local pending_shms = self._pending_upload_shms
   for i = #pending, 1, -1 do
     pending[i] = nil
+    pending_shms[i] = nil
   end
+  self._pending_shm = {}
+
   local prev = self.prev_placements
+  local prev_map = self.prev_by_pid
+  local cursor = self._auto_claim_cursor
   for i = #prev, 1, -1 do
     local placement = prev[i]
     prev[i] = nil
     if placement then
+      prev_map[placement.placement_id] = nil
+      cursor[placement.image_id] = nil
       local pool_count = self.placement_pool_count + 1
       self.placement_pool[pool_count] = placement
       self.placement_pool_count = pool_count
     end
   end
   local curr = self.curr_placements
+  local curr_map = self.curr_by_pid
   for i = #curr, 1, -1 do
     local placement = curr[i]
     curr[i] = nil
     if placement then
+      curr_map[placement.placement_id] = nil
+      cursor[placement.image_id] = nil
       local pool_count = self.placement_pool_count + 1
       self.placement_pool[pool_count] = placement
       self.placement_pool_count = pool_count
@@ -727,7 +952,9 @@ function ImageManager:cleanup(out_buf)
   self.invalidated = false
   self.images = {}
 
-  return emit_chunks(out_buf, chunks)
+  local emitted, emit_err = emit_chunks(out_buf, chunks, 1, self)
+  chunks[1] = nil
+  return emitted, emit_err
 end
 
 return ImageManager

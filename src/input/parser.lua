@@ -10,8 +10,12 @@ local STATE_ESC = 1
 local STATE_CSI = 2
 local STATE_SS3 = 3
 local STATE_UTF8 = 4
+local STATE_OSC = 5
+local STATE_STRING = 6
+local STATE_CSI_IGNORE = 7
 
 local MAX_ACC = 64
+local MAX_STRING_LEN = 4096
 
 local ASCII = {}
 for i = 0, 127 do
@@ -31,36 +35,60 @@ Parser.STATE_ESC = STATE_ESC
 Parser.STATE_CSI = STATE_CSI
 Parser.STATE_SS3 = STATE_SS3
 Parser.STATE_UTF8 = STATE_UTF8
+Parser.STATE_OSC = STATE_OSC
+Parser.STATE_STRING = STATE_STRING
+Parser.STATE_CSI_IGNORE = STATE_CSI_IGNORE
 Parser.MAX_ACC = MAX_ACC
+Parser.MAX_STRING_LEN = MAX_STRING_LEN
 
-local function push_key(target, key, ctrl, alt, shift, codepoint, char, super, event_type)
+local function alloc_event(self)
+  local idx = self._pool_idx + 1
+  self._pool_idx = idx
+  local ev = self._pool[idx]
+  if not ev then
+    ev = {}
+    self._pool[idx] = ev
+  end
+  return ev
+end
+
+local function push_key(self, target, key, ctrl, alt, shift, codepoint, char, super, event_type)
+  local ev = alloc_event(self)
+  ev.type = "key"
+  ev.key = key
+  ev.char = char
+  ev.ctrl = ctrl == true
+  ev.alt = alt == true
+  ev.shift = shift == true
+  ev.super = super == true
+  ev.event_type = event_type or "press"
+  ev.codepoint = codepoint
+  ev.kind = nil
+  ev.button = nil
+  ev.x = nil
+  ev.y = nil
   local index = #target + 1
-  target[index] = {
-    type = "key",
-    key = key,
-    char = char,
-    ctrl = ctrl == true,
-    alt = alt == true,
-    shift = shift == true,
-    super = super == true,
-    event_type = event_type or "press",
-    codepoint = codepoint,
-  }
+  target[index] = ev
   return index
 end
 
-local function push_mouse(target, kind, button, x, y, shift, alt, ctrl)
+local function push_mouse(self, target, kind, button, x, y, shift, alt, ctrl)
+  local ev = alloc_event(self)
+  ev.type = "mouse"
+  ev.kind = kind
+  ev.button = button
+  ev.x = x
+  ev.y = y
+  ev.shift = shift == true
+  ev.alt = alt == true
+  ev.ctrl = ctrl == true
+  ev.key = nil
+  ev.char = nil
+  ev.super = nil
+  ev.event_type = nil
+  ev.codepoint = nil
   local index = #target + 1
-  target[index] = {
-    type = "mouse",
-    kind = kind,
-    button = button,
-    x = x,
-    y = y,
-    shift = shift == true,
-    alt = alt == true,
-    ctrl = ctrl == true,
-  }
+  target[index] = ev
   return index
 end
 
@@ -95,6 +123,8 @@ function Parser.new()
     utf8_min = 0,
     utf8_alt = false,
     utf8_shift = false,
+    string_esc = false,
+    string_len = 0,
     p0 = 0,
     p1 = 0,
     p2 = 0,
@@ -102,6 +132,8 @@ function Parser.new()
     params_invalid = false,
     event_code = 0,
     events = {},
+    _pool = {},
+    _pool_idx = 0,
   }, Parser)
   return self
 end
@@ -115,6 +147,8 @@ function Parser:reset()
   self.utf8_min = 0
   self.utf8_alt = false
   self.utf8_shift = false
+  self.string_esc = false
+  self.string_len = 0
   self.p0 = 0
   self.p1 = 0
   self.p2 = 0
@@ -411,7 +445,7 @@ function Parser:_handle_sgr_mouse(target, final, release)
     kind = "down"
   end
 
-  push_mouse(target, kind, button, x, y, shift, alt, ctrl)
+  push_mouse(self, target, kind, button, x, y, shift, alt, ctrl)
   return true
 end
 
@@ -462,7 +496,9 @@ function Parser:_handle_csi_u(target)
   if sep2 and sep2 + 1 < len then
     local tvalid, thas, t0 = parse_colon_uints(acc, sep2 + 1, len)
     if not tvalid then return end
-    if thas > 0 and t0 > 0 and t0 <= 0x10FFFF then
+    if thas > 0 and t0 >= 32 and t0 <= 0x10FFFF
+      and not (t0 >= 0x7F and t0 <= 0x9F)
+      and not (t0 >= 0xD800 and t0 <= 0xDFFF) then
       has_text = true
       text_cp = t0
     end
@@ -492,6 +528,7 @@ function Parser:_handle_csi_u(target)
   end
 
   push_key(
+    self,
     target,
     key,
     ctrl,
@@ -603,6 +640,7 @@ function Parser:_handle_csi(target)
   local shift, alt, ctrl, super = modifier_flags(mod)
   if forced_shift then shift = true end
   push_key(
+    self,
     target,
     key,
     ctrl,
@@ -639,24 +677,24 @@ function Parser:_handle_ss3(target, byte)
     key = "f4"
   end
   if key then
-    push_key(target, key, false, false, false, nil)
+    push_key(self, target, key, false, false, false, nil)
   end
 end
 
 function Parser:_handle_escape_alt(target, byte)
   if byte == 13 or byte == 10 then
-    push_key(target, KEY_ENTER, false, true, false, nil)
+    push_key(self, target, KEY_ENTER, false, true, false, nil)
   elseif byte == 9 then
-    push_key(target, KEY_TAB, false, true, false, nil)
+    push_key(self, target, KEY_TAB, false, true, false, nil)
   elseif byte == 127 or byte == 8 then
-    push_key(target, KEY_BACKSPACE, false, true, false, nil)
+    push_key(self, target, KEY_BACKSPACE, false, true, false, nil)
   elseif byte < 0x20 then
     if byte >= 1 and byte <= 26 then
-      push_key(target, ASCII[byte + 96], false, true, false, nil)
+      push_key(self, target, ASCII[byte + 96], true, true, false, nil)
     end
   elseif byte >= 0x20 and byte <= 0x7E then
     local ch = ASCII[byte]
-    push_key(target, ch, false, true, false, byte, ch, false, "press")
+    push_key(self, target, ch, false, true, false, byte, ch, false, "press")
   elseif byte >= 0x80 then
     self:_start_utf8(byte, true, false)
   end
@@ -671,18 +709,30 @@ function Parser:feed(buf_or_str, len, out_events)
     for i = #target, 1, -1 do
       target[i] = nil
     end
+    self._pool_idx = 0
   end
   local start_count = #target
+  if start_count == 0 then
+    self._pool_idx = 0
+  end
 
   local ptr = nil
   local input_len = 0
   if type(buf_or_str) == "string" then
     ptr = ffi.cast("const uint8_t *", buf_or_str)
-    input_len = len ~= nil and math.floor(tonumber(len) or 0) or #buf_or_str
+    if len ~= nil then
+      local n = tonumber(len)
+      if not n or n ~= n or n == math.huge or n == -math.huge then return 0 end
+      input_len = math.floor(n)
+    else
+      input_len = #buf_or_str
+    end
     if input_len > #buf_or_str then input_len = #buf_or_str end
   elseif type(buf_or_str) == "cdata" then
     ptr = ffi.cast("const uint8_t *", buf_or_str)
-    input_len = math.floor(tonumber(len) or 0)
+    local n = tonumber(len)
+    if not n or n ~= n or n == math.huge or n == -math.huge then return 0 end
+    input_len = math.floor(n)
   else
     return 0
   end
@@ -691,7 +741,7 @@ function Parser:feed(buf_or_str, len, out_events)
   local acc = self.acc
 
   for i = 0, input_len - 1 do
-    local byte = tonumber(ptr[i]) or 0
+    local byte = ptr[i]
     local again = true
 
     while again do
@@ -702,18 +752,18 @@ function Parser:feed(buf_or_str, len, out_events)
         if byte == 0x1B then
           self.state = STATE_ESC
         elseif byte == 13 or byte == 10 then
-          push_key(target, KEY_ENTER, false, false, false, nil)
+          push_key(self, target, KEY_ENTER, false, false, false, nil)
         elseif byte == 9 then
-          push_key(target, KEY_TAB, false, false, false, nil)
+          push_key(self, target, KEY_TAB, false, false, false, nil)
         elseif byte == 127 or byte == 8 then
-          push_key(target, KEY_BACKSPACE, false, false, false, nil)
+          push_key(self, target, KEY_BACKSPACE, false, false, false, nil)
         elseif byte < 0x20 then
           if byte >= 1 and byte <= 26 then
-            push_key(target, ASCII[byte + 96], true, false, false, nil)
+            push_key(self, target, ASCII[byte + 96], true, false, false, nil)
           end
         elseif byte <= 0x7E then
           local ch = ASCII[byte]
-          push_key(target, ch, false, false, false, byte, ch, false, "press")
+          push_key(self, target, ch, false, false, false, byte, ch, false, "press")
         else
           self:_start_utf8(byte, false, false)
         end
@@ -730,6 +780,7 @@ function Parser:feed(buf_or_str, len, out_events)
             if valid then
               local ch = encode_utf8(cp)
               push_key(
+                self,
                 target,
                 ch,
                 false,
@@ -750,7 +801,7 @@ function Parser:feed(buf_or_str, len, out_events)
 
       elseif state == STATE_ESC then
         if byte == 0x1B then
-          push_key(target, KEY_ESC, false, false, false, nil)
+          push_key(self, target, KEY_ESC, false, false, false, nil)
           self.state = STATE_ESC
         elseif byte == 91 then
           self.state = STATE_CSI
@@ -758,6 +809,14 @@ function Parser:feed(buf_or_str, len, out_events)
           self.final_byte = 0
         elseif byte == 79 then
           self.state = STATE_SS3
+        elseif byte == 93 then
+          self.state = STATE_OSC
+          self.string_esc = false
+          self.string_len = 0
+        elseif byte == 95 or byte == 80 or byte == 94 or byte == 88 then
+          self.state = STATE_STRING
+          self.string_esc = false
+          self.string_len = 0
         else
           self.state = STATE_GROUND
           self:_handle_escape_alt(target, byte)
@@ -776,8 +835,46 @@ function Parser:feed(buf_or_str, len, out_events)
           acc[self.acc_len] = byte
           self.acc_len = self.acc_len + 1
         else
+          self.state = STATE_CSI_IGNORE
+          self.acc_len = 0
+        end
+
+      elseif state == STATE_CSI_IGNORE then
+        if byte == 0x1B then
+          self.state = STATE_ESC
+          self.acc_len = 0
+        elseif byte >= 0x40 and byte <= 0x7E then
           self.state = STATE_GROUND
           self.acc_len = 0
+        end
+
+      elseif state == STATE_OSC or state == STATE_STRING then
+        if self.string_esc then
+          self.string_esc = false
+          if byte == 92 then
+            self.state = STATE_GROUND
+            self.string_len = 0
+          elseif byte == 0x1B then
+            self.string_esc = true
+          else
+            self.state = STATE_ESC
+            self.string_len = 0
+            again = true
+          end
+        elseif byte == 0x07 then
+          self.state = STATE_GROUND
+          self.string_len = 0
+        elseif byte == 0x1B then
+          self.string_esc = true
+        else
+          local next_len = self.string_len + 1
+          if next_len >= MAX_STRING_LEN then
+            self.state = STATE_GROUND
+            self.string_esc = false
+            self.string_len = 0
+          else
+            self.string_len = next_len
+          end
         end
 
       elseif state == STATE_SS3 then
@@ -799,9 +896,13 @@ function Parser:flush_pending_esc(out_events)
     for i = #target, 1, -1 do
       target[i] = nil
     end
+    self._pool_idx = 0
   end
   local start_count = #target
-  push_key(target, KEY_ESC, false, false, false, nil)
+  if start_count == 0 then
+    self._pool_idx = 0
+  end
+  push_key(self, target, KEY_ESC, false, false, false, nil)
   return #target - start_count, target
 end
 
