@@ -53,6 +53,41 @@ local RAW_LFLAG_CLEAR = bor(
   posix.ECHO, posix.ECHONL, posix.ICANON, posix.ISIG, posix.IEXTEN
 )
 
+local sigmask_refcount = 0
+local sigmask_saved = nil
+
+local function release_signalfd_holder(holder)
+  if not holder then return end
+  local fd = tonumber(holder[0])
+  if not fd or fd < 0 then return end
+  holder[0] = -1
+  pcall(posix.close, fd)
+  if sigmask_refcount > 0 then
+    sigmask_refcount = sigmask_refcount - 1
+    if sigmask_refcount == 0 and sigmask_saved ~= nil then
+      local restore_mask = sigmask_saved
+      sigmask_saved = nil
+      pcall(posix.sigprocmask, posix.SIG_SETMASK, restore_mask, nil)
+    end
+  end
+end
+
+local function tcgetattr_retry(fd, termios_p)
+  while true do
+    local ok, err, e = posix.tcgetattr(fd, termios_p)
+    if ok then return true end
+    if e ~= posix.EINTR then return nil, err, e end
+  end
+end
+
+local function tcsetattr_retry(fd, optional_actions, termios_p)
+  while true do
+    local ok, err, e = posix.tcsetattr(fd, optional_actions, termios_p)
+    if ok then return true end
+    if e ~= posix.EINTR then return nil, err, e end
+  end
+end
+
 function Terminal.new(fd_in, fd_out, opts)
   local self = setmetatable({
     fd_in = fd_in or 0,
@@ -60,11 +95,13 @@ function Terminal.new(fd_in, fd_out, opts)
     saved_termios = nil,
     is_raw = false,
     signalfd = nil,
+    _signalfd_holder = nil,
     _sigmask = nil,
     _old_sigmask = nil,
     _kqueue = nil,
     _inbuf = ffi.new("uint8_t[?]", READ_BUFFER_SIZE),
     _wait_pfd = ffi.new("struct pollfd[1]"),
+    _winsize = ffi.new("struct winsize[1]"),
     _pending_term_signal = nil,
     _renderer_cleanup = nil,
   }, Terminal)
@@ -99,8 +136,6 @@ function Terminal:_setup_signalfd()
   if self.signalfd then return true end
 
   local mask = ffi.new("sigset_t[1]")
-  local oldmask = ffi.new("sigset_t[1]")
-
   local ok, err = posix.sigemptyset(mask)
   if not ok then return nil, err end
 
@@ -111,18 +146,37 @@ function Terminal:_setup_signalfd()
   ok, err = posix.sigaddset(mask, posix.SIGTERM)
   if not ok then return nil, err end
 
-  ok, err = posix.sigprocmask(posix.SIG_BLOCK, mask, oldmask)
-  if not ok then return nil, err end
+  local oldmask = nil
+  local is_first = (sigmask_refcount == 0)
+  if is_first then
+    oldmask = ffi.new("sigset_t[1]")
+    ok, err = posix.sigprocmask(posix.SIG_BLOCK, mask, oldmask)
+    if not ok then return nil, err end
+  else
+    ok, err = posix.sigprocmask(posix.SIG_BLOCK, mask, nil)
+    if not ok then return nil, err end
+  end
 
   local sfd, sfd_err = posix.signalfd(
     -1, mask, bor(posix.SFD_NONBLOCK, posix.SFD_CLOEXEC))
   if not sfd then
-    posix.sigprocmask(posix.SIG_SETMASK, oldmask, nil)
+    if is_first then
+      posix.sigprocmask(posix.SIG_SETMASK, oldmask, nil)
+    end
     return nil, sfd_err
   end
 
+  if is_first then
+    sigmask_saved = oldmask
+  end
+  sigmask_refcount = sigmask_refcount + 1
+
+  local holder = ffi.new("int[1]", sfd)
+  ffi.gc(holder, release_signalfd_holder)
+
   self._sigmask = mask
-  self._old_sigmask = oldmask
+  self._old_sigmask = sigmask_saved
+  self._signalfd_holder = holder
   self.signalfd = sfd
   return true
 end
@@ -131,7 +185,7 @@ function Terminal:enter_raw_mode()
   if self.saved_termios then return true end
 
   local original = ffi.new("struct termios[1]")
-  local ok, err = posix.tcgetattr(self.fd_in, original)
+  local ok, err = tcgetattr_retry(self.fd_in, original)
   if not ok then return nil, err end
 
   local raw = ffi.new("struct termios[1]")
@@ -152,7 +206,7 @@ function Terminal:enter_raw_mode()
   t.c_cc[posix.VMIN] = 1
   t.c_cc[posix.VTIME] = 0
 
-  ok, err = posix.tcsetattr(self.fd_in, posix.TCSAFLUSH, raw)
+  ok, err = tcsetattr_retry(self.fd_in, posix.TCSAFLUSH, raw)
   if not ok then return nil, err end
 
   self.saved_termios = original
@@ -166,7 +220,7 @@ function Terminal:exit_raw_mode()
     return true
   end
 
-  local ok, err = posix.tcsetattr(self.fd_in, posix.TCSANOW, self.saved_termios)
+  local ok, err = tcsetattr_retry(self.fd_in, posix.TCSANOW, self.saved_termios)
   if not ok then return nil, err end
 
   self.saved_termios = nil
@@ -190,7 +244,15 @@ function Terminal:with_raw_mode(fn)
 end
 
 function Terminal:get_size()
-  local ws = ffi.new("struct winsize[1]")
+  local ws = self._winsize
+  if not ws then
+    ws = ffi.new("struct winsize[1]")
+    self._winsize = ws
+  end
+  ws[0].ws_row = 0
+  ws[0].ws_col = 0
+  ws[0].ws_xpixel = 0
+  ws[0].ws_ypixel = 0
   local ok, err = posix.ioctl(self.fd_out, posix.TIOCGWINSZ, ffi.cast("void *", ws))
   if not ok and self.fd_in ~= self.fd_out then
     ok, err = posix.ioctl(self.fd_in, posix.TIOCGWINSZ, ffi.cast("void *", ws))
@@ -329,9 +391,13 @@ function Terminal:poll_events(timeout_ms)
 end
 
 function Terminal:_poll_events_kqueue(timeout_ms)
-  local count, readable, winch, poll_err = self._kqueue:poll(timeout_ms)
+  local count, readable, winch, term_signal = self._kqueue:poll(timeout_ms)
   if count == nil then
     return nil, "kevent: " .. tostring(readable)
+  end
+  if term_signal then
+    self._pending_term_signal = term_signal
+    return "signal", term_signal
   end
   if winch then
     local rows, cols, xpixel, ypixel = self:get_size()
@@ -399,42 +465,74 @@ function Terminal:_write_ptr(ptr, len)
   return written
 end
 
+local function is_valid_write_len(len)
+  return type(len) == "number" and len == len and len >= 0 and len < math.huge
+end
+
 function Terminal:write_all(buf, len)
-  if type(buf) == "string" then
+  local btype = type(buf)
+  if btype == "string" then
     len = len or #buf
+    if not is_valid_write_len(len) then
+      return nil, "write_all length must be a non-negative finite number"
+    end
     if len > #buf then
       return nil, "write_all length exceeds buffer size"
     end
-    if len == 0 then return 0 end
-    local cbuf = ffi.new("uint8_t[?]", len)
-    ffi.copy(cbuf, buf, len)
-    return self:_write_ptr(ffi.cast("const uint8_t *", cbuf), len)
-  elseif type(buf) == "cdata" then
+  elseif btype == "cdata" then
     if len == nil then return nil, "write_all requires len for cdata buffers" end
-    if len == 0 then return 0 end
-    return self:_write_ptr(ffi.cast("const uint8_t *", buf), len)
+    if not is_valid_write_len(len) then
+      return nil, "write_all length must be a non-negative finite number"
+    end
+  else
+    return nil, "unsupported buffer type: " .. btype
   end
-  return nil, "unsupported buffer type: " .. type(buf)
+  if len == 0 then return 0 end
+  local written, write_err = self:_write_ptr(ffi.cast("const uint8_t *", buf), len)
+  -- Keep `buf` live across `_write_ptr` (no tail call) so GC cannot reclaim
+  -- string or cdata backing memory while writing through the cast pointer.
+  if buf ~= nil then return written, write_err end
+  return written, write_err
 end
 
 function Terminal:close()
   self._pending_term_signal = nil
   self._renderer_cleanup = nil
+  local exit_ok, exit_err = true, nil
   if self.saved_termios then
-    self:exit_raw_mode()
+    local call_ok, res_ok, res_err = pcall(self.exit_raw_mode, self)
+    if not call_ok then
+      exit_ok, exit_err = false, res_ok
+    elseif not res_ok then
+      exit_ok, exit_err = false, res_err
+    end
   end
   if self._kqueue then
     local backend = self._kqueue
     self._kqueue = nil
     pcall(backend.close, backend)
   end
-  if self.signalfd then
-    posix.close(self.signalfd)
+  if self._signalfd_holder then
+    release_signalfd_holder(self._signalfd_holder)
+    self._signalfd_holder = nil
     self.signalfd = nil
-  end
-  if self._old_sigmask then
-    posix.sigprocmask(posix.SIG_SETMASK, self._old_sigmask, nil)
     self._old_sigmask = nil
+  elseif self.signalfd then
+    local fd = self.signalfd
+    self.signalfd = nil
+    pcall(posix.close, fd)
+    if self._old_sigmask then
+      local oldmask = self._old_sigmask
+      self._old_sigmask = nil
+      pcall(posix.sigprocmask, posix.SIG_SETMASK, oldmask, nil)
+    end
+  elseif self._old_sigmask then
+    local oldmask = self._old_sigmask
+    self._old_sigmask = nil
+    pcall(posix.sigprocmask, posix.SIG_SETMASK, oldmask, nil)
+  end
+  if not exit_ok then
+    return nil, exit_err
   end
   return true
 end

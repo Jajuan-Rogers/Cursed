@@ -202,6 +202,8 @@ end
 local function check_kqueue_dispatch()
   local calls = {
     polls = {},
+    ignored_signals = {},
+    restored_signals = {},
   }
   local mock_kevent = {}
 
@@ -211,7 +213,12 @@ local function check_kqueue_dispatch()
   end
 
   function mock_kevent.ignore_signal(sig)
-    calls.ignored_signal = sig
+    calls.ignored_signals[#calls.ignored_signals + 1] = sig
+    return "prev_" .. tostring(sig)
+  end
+
+  function mock_kevent.restore_signal(sig, handler)
+    calls.restored_signals[#calls.restored_signals + 1] = { sig = sig, handler = handler }
   end
 
   function mock_kevent.close(fd)
@@ -225,15 +232,13 @@ local function check_kqueue_dispatch()
     if changes ~= nil then
       calls.reg_nchanges = nchanges
       calls.reg_nevents = nevents
-      local c0, c1 = changes[0], changes[1]
-      calls.reg = {
-        ident0 = tonumber(c0.ident),
-        filter0 = tonumber(c0.filter),
-        flags0 = tonumber(c0.flags),
-        ident1 = tonumber(c1.ident),
-        filter1 = tonumber(c1.filter),
-        flags1 = tonumber(c1.flags),
-      }
+      calls.reg = {}
+      for i = 0, nchanges - 1 do
+        local c = changes[i]
+        calls.reg["ident" .. i] = tonumber(c.ident)
+        calls.reg["filter" .. i] = tonumber(c.filter)
+        calls.reg["flags" .. i] = tonumber(c.flags)
+      end
       return 0
     end
     calls.polls[#calls.polls + 1] = {
@@ -271,6 +276,15 @@ local function check_kqueue_dispatch()
       events[0].fflags = 0
       events[0].data = osx.EBADF
       return 1
+    elseif step == 4 then
+      return 0
+    elseif step == 5 then
+      events[0].ident = osx.SIGTERM
+      events[0].filter = osx.EVFILT_SIGNAL
+      events[0].flags = 0
+      events[0].fflags = 0
+      events[0].data = 1
+      return 1
     end
     return 0
   end
@@ -278,39 +292,50 @@ local function check_kqueue_dispatch()
   local backend, err = osx.KqueueBackend.new(0, { kevent = mock_kevent })
   check(backend ~= nil, "mock kqueue backend failed: " .. tostring(err))
   check(calls.kqueue == 1 and calls.last_kq == 77, "kqueue() not called")
-  check(calls.ignored_signal == osx.SIGWINCH, "SIGWINCH was not ignored")
-  check(calls.reg_nchanges == 2 and calls.reg_nevents == 0,
-    "two kevent changes should be registered")
+  check(#calls.ignored_signals == 3
+    and calls.ignored_signals[1] == osx.SIGWINCH
+    and calls.ignored_signals[2] == osx.SIGINT
+    and calls.ignored_signals[3] == osx.SIGTERM,
+    "SIGWINCH, SIGINT, and SIGTERM were not ignored")
+  check(calls.reg_nchanges == 4 and calls.reg_nevents == 0,
+    "four kevent changes should be registered")
   check(calls.reg.ident0 == 0 and calls.reg.filter0 == osx.EVFILT_READ,
     "fd_in EVFILT_READ registration wrong")
   check(calls.reg.flags0 == bit.bor(osx.EV_ADD, osx.EV_ENABLE),
     "fd_in registration flags wrong")
+  local sig_flags = bit.bor(osx.EV_ADD, osx.EV_ENABLE, osx.EV_CLEAR)
   check(calls.reg.ident1 == osx.SIGWINCH
-    and calls.reg.filter1 == osx.EVFILT_SIGNAL,
+    and calls.reg.filter1 == osx.EVFILT_SIGNAL
+    and band(calls.reg.flags1, sig_flags) == sig_flags,
     "SIGWINCH EVFILT_SIGNAL registration wrong")
-  local winch_flags = bit.bor(osx.EV_ADD, osx.EV_ENABLE, osx.EV_CLEAR)
-  check(band(calls.reg.flags1, winch_flags) == winch_flags,
-    "SIGWINCH registration flags wrong")
+  check(calls.reg.ident2 == osx.SIGINT
+    and calls.reg.filter2 == osx.EVFILT_SIGNAL
+    and band(calls.reg.flags2, sig_flags) == sig_flags,
+    "SIGINT EVFILT_SIGNAL registration wrong")
+  check(calls.reg.ident3 == osx.SIGTERM
+    and calls.reg.filter3 == osx.EVFILT_SIGNAL
+    and band(calls.reg.flags3, sig_flags) == sig_flags,
+    "SIGTERM EVFILT_SIGNAL registration wrong")
 
   local saved_events = backend._events_buf
   local saved_timeout = backend._timeout_ts
 
   calls.inject_eintr = true
-  local n, readable, winch = backend:poll(1234)
-  check(n == 1 and readable == false and winch == true,
+  local n, readable, winch, term_sig = backend:poll(1234)
+  check(n == 1 and readable == false and winch == true and term_sig == nil,
     "SIGWINCH event dispatch wrong")
   check(#calls.polls == 2, "EINTR should trigger a kevent retry")
   check(calls.polls[1].events_ptr == calls.polls[2].events_ptr,
     "events buffer should be reused")
-  check(calls.polls[2].nevents == 2, "kevent should poll two events")
+  check(calls.polls[2].nevents == 4, "kevent should poll four events")
   check(calls.polls[2].timeout_sec == 1
     and calls.polls[2].timeout_nsec == 234000000,
     "timeout timespec conversion wrong")
   check(backend._events_buf == saved_events and backend._timeout_ts == saved_timeout,
     "per-poll C array allocation detected")
 
-  n, readable, winch = backend:poll(0)
-  check(n == 1 and readable == true and winch == false,
+  n, readable, winch, term_sig = backend:poll(0)
+  check(n == 1 and readable == true and winch == false and term_sig == nil,
     "EVFILT_READ dispatch wrong")
   check(calls.polls[#calls.polls].timeout_sec == 0
     and calls.polls[#calls.polls].timeout_nsec == 0,
@@ -320,16 +345,22 @@ local function check_kqueue_dispatch()
   check(n == nil and readable ~= nil and winch == osx.EBADF,
     "EV_ERROR event should return an error")
 
-  n, readable, winch = backend:poll(-1)
-  check(n == 0 and readable == false and winch == false,
+  n, readable, winch, term_sig = backend:poll(-1)
+  check(n == 0 and readable == false and winch == false and term_sig == nil,
     "timeout without events should return 0")
   check(calls.polls[#calls.polls].timeout_ptr == nil,
     "negative timeout should pass NULL timespec")
+
+  n, readable, winch, term_sig = backend:poll(0)
+  check(n == 1 and readable == false and winch == false and term_sig == osx.SIGTERM,
+    "SIGTERM event dispatch wrong")
 
   check(backend:close() == true, "backend close")
   check(backend:close() == true, "backend second close")
   check(calls.close == 1 and calls.closed_fd == 77,
     "kqueue fd should be closed exactly once")
+  check(#calls.restored_signals == 3,
+    "signal handlers should be restored exactly once on close")
 
   -- Global injection path used by the parity test harness.
   calls.inject_eintr = false
@@ -348,9 +379,13 @@ local function check_kqueue_dispatch()
   check(failed_kq == nil and failed_err ~= nil, "kqueue failure should return error")
 
   local reg_close = 0
+  local reg_restored = {}
   local failed_reg, reg_err = osx.KqueueBackend.new(0, {
     kqueue = function() return 88 end,
-    ignore_signal = function() end,
+    ignore_signal = function(sig) return "orig_" .. tostring(sig) end,
+    restore_signal = function(sig, handler)
+      reg_restored[#reg_restored + 1] = { sig = sig, handler = handler }
+    end,
     kevent = function()
       ffi.errno(osx.EBADF)
       return -1
@@ -359,17 +394,18 @@ local function check_kqueue_dispatch()
   })
   check(failed_reg == nil and reg_err ~= nil, "kevent register failure should fail")
   check(reg_close == 1, "failed registration should close kqueue fd")
+  check(#reg_restored == 3, "failed registration should restore signal handlers")
 
   -- Exercise Terminal's macOS poll_events path using the injected backend.
   local fake_backend = {
-    events = { { 1, false, true }, { 0, false, false } },
+    events = { { 1, false, true, nil }, { 0, false, false, nil }, { 1, false, false, osx.SIGINT } },
     index = 0,
     closed = 0,
   }
   function fake_backend:poll(timeout_ms)
     self.index = self.index + 1
-    local event = self.events[self.index] or { 0, false, false }
-    return event[1], event[2], event[3]
+    local event = self.events[self.index] or { 0, false, false, nil }
+    return event[1], event[2], event[3], event[4]
   end
   function fake_backend:close()
     self.closed = self.closed + 1
@@ -384,6 +420,11 @@ local function check_kqueue_dispatch()
     "terminal kqueue resize dispatch wrong")
   ev = term:poll_events(10)
   check(ev == nil, "terminal kqueue timeout should return nil")
+  local sig_ev, sig_num = term:poll_events(10)
+  check(sig_ev == "signal" and sig_num == osx.SIGINT,
+    "terminal kqueue SIGINT dispatch wrong")
+  check(term._pending_term_signal == osx.SIGINT,
+    "terminal kqueue should set _pending_term_signal")
   term:close()
   check(fake_backend.closed == 1, "terminal close should close kqueue backend")
 end

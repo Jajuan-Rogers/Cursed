@@ -1,5 +1,6 @@
 CC ?= cc
 UNAME_S := $(shell uname -s)
+FFMPEG_PKGS := libavformat libavcodec libavutil libswscale
 
 ifeq ($(UNAME_S),Darwin)
   HOMEBREW_PREFIX ?= $(shell if [ -d /opt/homebrew ]; then echo /opt/homebrew; else echo /usr/local; fi)
@@ -10,18 +11,24 @@ ifeq ($(UNAME_S),Darwin)
 else
   PKG_CONFIG ?= pkg-config
   SHIM_TARGET := libmedia_shim.so
-  SHIM_CFLAGS := -O3 -Wall -Wextra -Werror -shared -fPIC
+  SHIM_CFLAGS := -O3 -Wall -Wextra -Werror -shared -fPIC -Wl,-soname,libmedia_shim.so
 endif
-
-FFMPEG_CFLAGS := $(shell $(PKG_CONFIG) --cflags libavformat libavcodec libavutil libswscale)
-FFMPEG_LIBS := $(shell $(PKG_CONFIG) --libs libavformat libavcodec libavutil libswscale)
 
 all: shim
 
 shim: $(SHIM_TARGET)
 
 $(SHIM_TARGET): csrc/media_shim.c
-	$(CC) $(SHIM_CFLAGS) $(FFMPEG_CFLAGS) -o $@ $< $(FFMPEG_LIBS)
+	@command -v "$(PKG_CONFIG)" >/dev/null 2>&1 || { \
+		echo "error: pkg-config not found ($(PKG_CONFIG)); install pkg-config and FFmpeg dev libraries" >&2; \
+		exit 1; \
+	}
+	@$(PKG_CONFIG) --exists $(FFMPEG_PKGS) || { \
+		echo "error: missing FFmpeg pkg-config packages ($(FFMPEG_PKGS))" >&2; \
+		$(PKG_CONFIG) --print-errors $(FFMPEG_PKGS) >&2 || true; \
+		exit 1; \
+	}
+	$(CC) $(SHIM_CFLAGS) $$($(PKG_CONFIG) --cflags $(FFMPEG_PKGS)) -o $@ $< $$($(PKG_CONFIG) --libs $(FFMPEG_PKGS))
 
 clean:
 	rm -f libmedia_shim.so libmedia_shim.dylib

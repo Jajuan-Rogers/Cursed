@@ -137,19 +137,10 @@ local function ftruncate(fd, length)
 end
 
 local MAP_FAILED = ffi.cast("void *", -1)
-local mmap_lengths = {}
+local active_mmaps = {}
 
 local function mmap_key(ptr)
-  return tonumber(ffi.cast("unsigned long", ptr))
-end
-
-local function mmap_finalizer(ptr)
-  local key = mmap_key(ptr)
-  local length = mmap_lengths[key]
-  if length then
-    mmap_lengths[key] = nil
-    C.munmap(ptr, length)
-  end
+  return tostring(ffi.cast("void *", ptr))
 end
 
 local function mmap(addr, length, prot, flags, fd, offset)
@@ -158,13 +149,36 @@ local function mmap(addr, length, prot, flags, fd, offset)
     local e = ffi.errno()
     return nil, strerror(e), e
   end
-  mmap_lengths[mmap_key(ptr)] = length
-  return ffi.gc(ptr, mmap_finalizer)
+  local key = mmap_key(ptr)
+  local rec = { active = true, len = length, key = key }
+  local prev = active_mmaps[key]
+  if prev then
+    prev.active = false
+  end
+  active_mmaps[key] = rec
+  return ffi.gc(ptr, function(p)
+    if not rec.active then return end
+    rec.active = false
+    if active_mmaps[rec.key] == rec then
+      active_mmaps[rec.key] = nil
+    end
+    C.munmap(p, rec.len)
+  end)
 end
 
 local function munmap(addr, length)
-  if C.munmap(addr, length) == -1 then return fail_errno() end
-  mmap_lengths[mmap_key(addr)] = nil
+  if addr == nil then
+    local e = constants.EINVAL or 22
+    return nil, strerror(e), e
+  end
+  local vptr = ffi.cast("void *", addr)
+  if C.munmap(vptr, length) == -1 then return fail_errno() end
+  local key = mmap_key(vptr)
+  local rec = active_mmaps[key]
+  if rec then
+    rec.active = false
+    active_mmaps[key] = nil
+  end
   pcall(ffi.gc, addr, nil)
   return true
 end

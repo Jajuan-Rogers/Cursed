@@ -270,9 +270,23 @@ local function default_close(fd)
   return ffi.C.close(fd)
 end
 
+local SIG_IGN = ffi.cast("void *", 1)
+local SIG_ERR = ffi.cast("void *", -1)
+local TRACKED_SIGNALS = {
+  constants.SIGWINCH,
+  constants.SIGINT,
+  constants.SIGTERM,
+}
+
 local function default_ignore_signal(sig)
   if not IS_OSX then return nil end
-  return ffi.C.signal(sig, ffi.cast("void *", 1))
+  return ffi.C.signal(sig, SIG_IGN)
+end
+
+local function default_restore_signal(sig, handler)
+  if not IS_OSX then return nil end
+  if handler == nil then return nil end
+  return ffi.C.signal(sig, handler)
 end
 
 local default_ops = {
@@ -280,6 +294,7 @@ local default_ops = {
   kevent = default_kevent,
   close = default_close,
   ignore_signal = default_ignore_signal,
+  restore_signal = default_restore_signal,
 }
 
 local injected_ops = nil
@@ -300,13 +315,31 @@ local function normalize_ops(opts)
   local kevent_fn = src.kevent
   if type(kevent_fn) ~= "function" then kevent_fn = opts.kevent end
   if type(kevent_fn) ~= "function" then kevent_fn = default_ops.kevent end
+  local ignore_fn = src.ignore_signal or opts.ignore_signal
+    or default_ops.ignore_signal
+  local restore_fn = src.restore_signal or opts.restore_signal
+  if restore_fn == nil and ignore_fn == default_ops.ignore_signal then
+    restore_fn = default_ops.restore_signal
+  end
   return {
     kqueue = src.kqueue or opts.kqueue or default_ops.kqueue,
     kevent = kevent_fn,
     close = src.close or opts.close or default_ops.close,
-    ignore_signal = src.ignore_signal or opts.ignore_signal
-      or default_ops.ignore_signal,
+    ignore_signal = ignore_fn,
+    restore_signal = restore_fn,
   }
+end
+
+local function restore_signals_once(restore_fn, state)
+  if not state or state.restored then return end
+  state.restored = true
+  local saved = state.saved
+  state.saved = nil
+  if not restore_fn or not saved then return end
+  for i = #saved, 1, -1 do
+    local entry = saved[i]
+    pcall(restore_fn, entry.sig, entry.handler)
+  end
 end
 
 local KqueueBackend = {}
@@ -325,11 +358,33 @@ function KqueueBackend.new(fd_in, opts)
     return nil, "kqueue failed (errno " .. tostring(e) .. ")", e
   end
 
+  local sig_state = { saved = {}, restored = false }
   if ops.ignore_signal then
-    ops.ignore_signal(constants.SIGWINCH)
+    for i = 1, #TRACKED_SIGNALS do
+      local sig = TRACKED_SIGNALS[i]
+      local ok_sig, prev = pcall(ops.ignore_signal, sig)
+      if not ok_sig then
+        restore_signals_once(ops.restore_signal, sig_state)
+        pcall(ops.close, kq)
+        return nil, "ignore_signal failed for signal " .. tostring(sig)
+          .. ": " .. tostring(prev)
+      end
+      if type(prev) == "cdata" and prev == SIG_ERR then
+        local e = ffi.errno()
+        restore_signals_once(ops.restore_signal, sig_state)
+        pcall(ops.close, kq)
+        return nil, "signal ignore failed for signal " .. tostring(sig)
+          .. " (errno " .. tostring(e) .. ")", e
+      end
+      if prev ~= nil then
+        local saved = sig_state.saved
+        saved[#saved + 1] = { sig = sig, handler = prev }
+      end
+    end
   end
 
-  local changes = ffi.new("struct kevent[2]")
+  local nchanges = 1 + #TRACKED_SIGNALS
+  local changes = ffi.new("struct kevent[" .. tostring(nchanges) .. "]")
   local c0 = changes[0]
   c0.ident = ffi.cast("uintptr_t", fd_in)
   c0.filter = constants.EVFILT_READ
@@ -338,30 +393,37 @@ function KqueueBackend.new(fd_in, opts)
   c0.data = 0
   c0.udata = nil
 
-  local c1 = changes[1]
-  c1.ident = ffi.cast("uintptr_t", constants.SIGWINCH)
-  c1.filter = constants.EVFILT_SIGNAL
-  c1.flags = bor(constants.EV_ADD, constants.EV_ENABLE, constants.EV_CLEAR)
-  c1.fflags = 0
-  c1.data = 0
-  c1.udata = nil
+  local sig_flags = bor(constants.EV_ADD, constants.EV_ENABLE, constants.EV_CLEAR)
+  for i = 1, #TRACKED_SIGNALS do
+    local c = changes[i]
+    c.ident = ffi.cast("uintptr_t", TRACKED_SIGNALS[i])
+    c.filter = constants.EVFILT_SIGNAL
+    c.flags = sig_flags
+    c.fflags = 0
+    c.data = 0
+    c.udata = nil
+  end
 
-  local rc = tonumber(ops.kevent(kq, changes, 2, nil, 0, nil))
+  local rc = tonumber(ops.kevent(kq, changes, nchanges, nil, 0, nil))
   if rc == nil or rc == -1 then
     local e = ffi.errno()
+    restore_signals_once(ops.restore_signal, sig_state)
     pcall(ops.close, kq)
     return nil, "kevent register failed (errno " .. tostring(e) .. ")", e
   end
 
   local holder = ffi.new("int[1]", kq)
   local close_fn = ops.close
+  local restore_fn = ops.restore_signal
   local self = setmetatable({
     _ops = ops,
     _kq = kq,
     _holder = holder,
+    _sig_state = sig_state,
     _fd_in = fd_in,
     _changes_buf = changes,
-    _events_buf = ffi.new("struct kevent[2]"),
+    _events_buf = ffi.new("struct kevent[" .. tostring(nchanges) .. "]"),
+    _nevents = nchanges,
     _timeout_ts = ffi.new(TIMESPEC_CTYPE .. "[1]"),
     _closed = false,
   }, KqueueBackend)
@@ -372,6 +434,7 @@ function KqueueBackend.new(fd_in, opts)
       h[0] = -1
       pcall(close_fn, fd)
     end
+    restore_signals_once(restore_fn, sig_state)
   end)
 
   return self
@@ -398,9 +461,10 @@ function KqueueBackend:poll(timeout_ms)
 
   local n = 0
   local events = self._events_buf
+  local nevents = self._nevents or 4
   while true do
     local rc = tonumber(self._ops.kevent(
-      self._kq, nil, 0, events, 2, timeout_ptr
+      self._kq, nil, 0, events, nevents, timeout_ptr
     ))
     if rc == nil then return nil, "kevent returned nil" end
     if rc == -1 then
@@ -416,6 +480,7 @@ function KqueueBackend:poll(timeout_ms)
 
   local readable = false
   local winch = false
+  local term_signal = nil
   for i = 0, n - 1 do
     local ev = events[i]
     local flags = tonumber(ev.flags) or 0
@@ -428,13 +493,15 @@ function KqueueBackend:poll(timeout_ms)
       readable = true
     elseif filter == constants.EVFILT_SIGNAL then
       local ident = tonumber(ev.ident)
-      if ident == constants.SIGWINCH then
+      if ident == constants.SIGINT or ident == constants.SIGTERM then
+        if term_signal == nil then term_signal = ident end
+      elseif ident == constants.SIGWINCH then
         winch = true
       end
     end
   end
 
-  return n, readable, winch
+  return n, readable, winch, term_signal
 end
 
 function KqueueBackend:close()
@@ -447,6 +514,7 @@ function KqueueBackend:close()
   if kq and kq >= 0 then
     pcall(self._ops.close, kq)
   end
+  restore_signals_once(self._ops.restore_signal, self._sig_state)
   return true
 end
 
