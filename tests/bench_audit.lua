@@ -1,0 +1,736 @@
+local function find_root()
+  local script = (arg and arg[0]) or "tests/bench_audit.lua"
+  local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
+  for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
+    local f = io.open(candidate .. "/src/init.lua", "r")
+    if f then
+      f:close()
+      return candidate
+    end
+  end
+  return "."
+end
+
+local root = find_root()
+package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+
+local ffi = require("ffi")
+local jit = require("jit")
+local jitu = require("jit.util")
+local vmdef = require("jit.vmdef")
+local posix = require("src.ffi.posix")
+local tui = require("src.init")
+
+local function check(condition, message)
+  if not condition then error(message or "audit assertion failed", 2) end
+end
+
+local trace_starts = 0
+local trace_stops = 0
+local total_aborts = 0
+local nyi_seen = {}
+local nyi_list = {}
+local abort_seen = {}
+local abort_list = {}
+
+local function location_of(func, pc)
+  local ok, info = pcall(jitu.funcinfo, func, pc)
+  if ok and info then
+    if info.loc then return info.loc end
+    if info.ffid and vmdef.ffnames then
+      return vmdef.ffnames[info.ffid] or "C"
+    end
+  end
+  return "?"
+end
+
+local function format_abort_reason(otr, oex)
+  if type(otr) == "number" then
+    local template = vmdef.traceerr and vmdef.traceerr[otr]
+    if template == nil then return "trace error " .. tostring(otr) end
+    local info = oex
+    if template == "NYI: bytecode %s" and type(info) == "number" then
+      local oidx = 6 * info
+      info = string.sub(vmdef.bcnames, oidx + 1, oidx + 6)
+    elseif type(info) == "function" then
+      info = location_of(info, 0)
+    end
+    local ok, formatted = pcall(string.format, template, info)
+    if ok then return formatted end
+    return template .. " (" .. tostring(info) .. ")"
+  end
+  return tostring(otr)
+end
+
+local function on_trace(what, tr, func, pc, otr, oex)
+  if what == "start" then
+    trace_starts = trace_starts + 1
+  elseif what == "stop" then
+    trace_stops = trace_stops + 1
+  elseif what == "abort" then
+    total_aborts = total_aborts + 1
+    local reason = format_abort_reason(otr, oex)
+    local loc = location_of(func, pc)
+    local key = reason .. " @ " .. loc
+    if reason:find("NYI", 1, true) ~= nil
+      or reason:find("not yet implemented", 1, true) ~= nil then
+      if not nyi_seen[key] then
+        nyi_seen[key] = true
+        nyi_list[#nyi_list + 1] = key
+      end
+    else
+      if not abort_seen[key] then
+        abort_seen[key] = true
+        abort_list[#abort_list + 1] = key
+      end
+    end
+  end
+end
+
+jit.attach(on_trace, "trace")
+
+local function reset_events()
+  trace_starts = 0
+  trace_stops = 0
+  total_aborts = 0
+  nyi_seen = {}
+  nyi_list = {}
+  abort_seen = {}
+  abort_list = {}
+end
+
+local function run_workload(name, warmup, frames, fn, post_warmup)
+  reset_events()
+  if type(jit.flush) == "function" then pcall(jit.flush) end
+  for _ = 1, warmup do fn() end
+  if type(jit.flush) == "function" then pcall(jit.flush) end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  post_warmup = tonumber(post_warmup) or 0
+  for _ = 1, post_warmup do fn() end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  local gc_before = collectgarbage("count")
+  local start = posix.monotonic_sec()
+  for _ = 1, frames do fn() end
+  local elapsed = posix.monotonic_sec() - start
+  collectgarbage("collect")
+  collectgarbage("collect")
+  if type(jit.flush) == "function" then pcall(jit.flush) end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  local gc_after = collectgarbage("count")
+  local gc_delta = gc_after - gc_before
+  if gc_delta < 0 then gc_delta = 0 end
+  local avg_us = elapsed * 1000000 / frames
+  local fps = frames / elapsed
+  print(string.format(
+    "[AUDIT] %s: frames=%d time=%.4fs avg=%.2fus/frame fps=%.1f gc_delta=%.1fKB traces=%d/%d aborts=%d nyi=%d",
+    name, frames, elapsed, avg_us, fps, gc_delta,
+    trace_starts, trace_stops, total_aborts, #nyi_list
+  ))
+  if #nyi_list > 0 then
+    for i = 1, #nyi_list do
+      print("  [NYI] " .. nyi_list[i])
+    end
+  end
+  if #abort_list > 0 and os.getenv("CURSED_BENCH_VERBOSE") then
+    for i = 1, #abort_list do
+      print("  [ABORT] " .. abort_list[i])
+    end
+  end
+  check(#nyi_list == 0, name .. ": hot path has NYI trace aborts")
+  check(gc_delta < 128, name .. ": GC delta too large: " .. tostring(gc_delta) .. "KB")
+end
+
+local function discard_write(ptr, len)
+  return len
+end
+
+local function make_full_stack_workload()
+  local renderer = tui.Renderer.new(80, 24, discard_write)
+  local size = { cols = 80, rows = 24, xpixel = 640, ypixel = 384 }
+  local root_constraints = {
+    tui.Constraint.percentage(34),
+    tui.Constraint.fill(1),
+  }
+  local root_opts = { spacing = 1 }
+  local left_constraints = {
+    tui.Constraint.length(1),
+    tui.Constraint.fill(1),
+    tui.Constraint.length(4),
+  }
+  local left_opts = { spacing = 0 }
+  local right_constraints = {
+    tui.Constraint.fill(1),
+    tui.Constraint.length(3),
+    tui.Constraint.length(4),
+    tui.Constraint.length(5),
+  }
+  local right_opts = { spacing = 0 }
+  local root_rects = {}
+  local left_rects = {}
+  local right_rects = {}
+
+  local tabs = tui.Tabs.new({
+    titles = { "Media", "Charts", "Input" },
+    selected = 1,
+    highlight_style = { fg = tui.Color.rgb(255, 255, 255), bg = tui.Color.rgb(40, 80, 160) },
+  })
+  local list = tui.List.new({
+    items = { { text = "Video" }, { text = "Image" }, { text = "Charts" }, { text = "Input" } },
+    highlight_symbol = "> ",
+    block = tui.Block.new({ title = "Views" }),
+  })
+  local paragraph = tui.Paragraph.new({
+    text = "Immediate-mode dashboard audit\n"
+      .. "All widgets render without per-frame allocation",
+    wrap = true,
+    style = { fg = tui.Color.rgb(220, 230, 240), bg = tui.Color.rgb(20, 24, 32) },
+    block = tui.Block.new({ title = "Notes" }),
+  })
+  local table_rows = {
+    { "FPS", "60.0" },
+    { "Frame", "210us" },
+    { "GC", "0KB" },
+    { "Blitter", "sextant" },
+  }
+  local table_widget = tui.Table.new({
+    header = { "Metric", "Value" },
+    rows = table_rows,
+    widths = { tui.Constraint.length(10), tui.Constraint.fill(1) },
+    header_style = { fg = tui.Color.rgb(180, 220, 255) },
+    style = { fg = tui.Color.rgb(230, 235, 245), bg = tui.Color.rgb(24, 28, 40) },
+    block = tui.Block.new({ title = "Stats" }),
+  })
+  local table_state = tui.TableState.new({ selected = 1 })
+  local gauge = tui.Gauge.new({
+    ratio = 0.35,
+    label = "Playback",
+    gauge_style = { fg = tui.Color.rgb(90, 230, 150), bg = tui.Color.rgb(24, 70, 48) },
+    block = tui.Block.new({ title = "Progress" }),
+  })
+  local spark_data = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
+  local sparkline = tui.Sparkline.new({ data = spark_data, max = 10, direction = "rtl" })
+  local bar_values = { 3, 6, 2, 8, 5 }
+  local bars = {}
+  for i = 1, #bar_values do
+    bars[i] = { label = "B" .. i, value = bar_values[i] }
+  end
+  local bar_chart = tui.BarChart.new({
+    bars = bars,
+    max = 10,
+    bar_width = 1,
+    bar_gap = 1,
+  })
+  local canvas = tui.Canvas.new({
+    x_bounds = { 0, 10 },
+    y_bounds = { -1, 1 },
+  })
+  local canvas_rect = { x = 1, y = 1, width = 10, height = 4 }
+  local frame_index = 0
+  local canvas_paint = function(ctx)
+    local phase = frame_index * 0.1
+    local prev_y = nil
+    for i = 0, 20 do
+      local x = i * 0.5
+      local y = math.sin(phase + x)
+      if prev_y ~= nil then
+        ctx:line(x - 0.5, prev_y, x, y, tui.Color.rgb(80, 220, 255))
+      end
+      prev_y = y
+    end
+    local cx = 5 + math.cos(phase) * 2
+    local cy = 0.5 + math.sin(phase) * 0.5
+    ctx:circle(cx, cy, 0.7, tui.Color.rgb(255, 180, 80))
+    ctx:label(0, 0.9, "sine", tui.Color.rgb(220, 255, 220))
+  end
+
+  local function draw_frame(frame)
+    frame_index = frame_index + 1
+    tabs.selected = (frame_index % 3) + 1
+    table_state.selected = (frame_index % 4) + 1
+    local s = frame_index % 10
+    for i = 1, #spark_data do
+      spark_data[i] = ((i + s) % 10) + 1
+    end
+    for i = 1, #bars do
+      bars[i].value = ((frame_index + i * 2) % 10) + 1
+    end
+    gauge.ratio = 0.2 + (frame_index % 60) / 100
+
+    tui.Layout.split(frame.area, "horizontal", root_constraints, root_opts, root_rects)
+    local left = root_rects[1]
+    local right = root_rects[2]
+    tui.Layout.split(left, "vertical", left_constraints, left_opts, left_rects)
+    tui.Layout.split(right, "vertical", right_constraints, right_opts, right_rects)
+
+    frame:render_widget(tabs, left_rects[1])
+    frame:render_widget(list, left_rects[2])
+    frame:render_widget(paragraph, left_rects[3])
+    frame:render_stateful_widget(table_widget, right_rects[1], table_state)
+    frame:render_widget(gauge, right_rects[2])
+    frame:render_widget(sparkline, tui.Rect.new(right_rects[3].x, right_rects[3].y,
+      right_rects[3].width, 1))
+    frame:render_widget(bar_chart, tui.Rect.new(right_rects[3].x, right_rects[3].y + 1,
+      right_rects[3].width, 3))
+    canvas_rect.x = right_rects[4].x
+    canvas_rect.y = right_rects[4].y
+    canvas_rect.width = right_rects[4].width
+    canvas_rect.height = right_rects[4].height
+    if canvas_rect.width > 0 and canvas_rect.height > 0 then
+      canvas:render(frame, canvas_rect, canvas_paint)
+    end
+  end
+
+  return function()
+    renderer:draw(size, draw_frame)
+  end
+end
+
+local function make_blitter_workload(mode)
+  local w, h = 640, 360
+  local rgba = ffi.new("uint8_t[?]", w * h * 4)
+  for i = 0, w * h - 1 do
+    local off = i * 4
+    rgba[off] = i % 256
+    rgba[off + 1] = (i * 3) % 256
+    rgba[off + 2] = (i * 7) % 256
+    rgba[off + 3] = 255
+  end
+  local buffer = tui.Buffer.new(120, 40)
+  local rect = tui.Rect.new(1, 1, 120, 40)
+  local opts = { fit = "stretch" }
+  local blit = tui.Blitter[mode]
+  return function()
+    blit(buffer, rect, rgba, w, h, opts)
+  end
+end
+
+local function make_canvas_workload()
+  local renderer = tui.Renderer.new(80, 24, discard_write)
+  local size = { cols = 80, rows = 24, xpixel = 640, ypixel = 384 }
+  local canvas = tui.Canvas.new({ x_bounds = { 0, 20 }, y_bounds = { -2, 2 } })
+  local rect = tui.Rect.new(1, 1, 80, 24)
+  local xs = {}
+  local ys = {}
+  for i = 1, 40 do
+    xs[i] = (i - 1) * 0.5
+    ys[i] = math.sin(i * 0.15)
+  end
+  local tick = 0
+  local function paint(ctx)
+    tick = tick + 1
+    local phase = tick * 0.05
+    for i = 1, #xs do
+      ys[i] = math.sin(i * 0.15 + phase)
+    end
+    ctx:polyline(xs, ys, #xs, tui.Color.rgb(80, 220, 255))
+    ctx:rect(1, -1, 18, 2, tui.Color.rgb(120, 255, 120))
+    ctx:circle(10 + math.cos(phase) * 3, math.sin(phase), 0.8,
+      tui.Color.rgb(255, 160, 80))
+    ctx:label(0, 1.8, "canvas audit", tui.Color.rgb(255, 255, 255))
+  end
+  local function draw(frame)
+    canvas:render(frame, rect, paint)
+  end
+  return function()
+    renderer:draw(size, draw)
+  end
+end
+
+local function shm_snapshot()
+  local set = {}
+  local pipe = io.popen("ls -1 /dev/shm 2>/dev/null")
+  if pipe then
+    for line in pipe:lines() do
+      if line:match("^lt_%d+_%d+$") then set[line] = true end
+    end
+    pipe:close()
+  end
+  return set
+end
+
+local function cleanup_new_shm(before)
+  local pipe = io.popen("ls -1 /dev/shm 2>/dev/null")
+  if pipe then
+    for line in pipe:lines() do
+      if line:match("^lt_%d+_%d+$") and not before[line] then
+        pcall(posix.shm_unlink, "/" .. line)
+      end
+    end
+    pipe:close()
+  end
+end
+
+local function make_kgp_workload()
+  local before = shm_snapshot()
+  local manager = tui.ImageManager.new({ tmux_mode = false })
+  local w, h = 16, 8
+  local rgba = ffi.new("uint8_t[?]", w * h * 4)
+  for i = 0, w * h * 4 - 1 do rgba[i] = (i * 7) % 256 end
+  local image_id = assert(manager:upload_rgba(rgba, w, h))
+  assert(manager:place(image_id, 1, 1, 16, 8, {}))
+  local sink = { write = function(self, chunk) return #chunk end }
+  manager:diff_and_emit(sink)
+  local frame = 0
+  local function step()
+    frame = frame + 1
+    if frame % 30 == 0 then
+      manager:update_rgba(image_id, rgba, w, h)
+    end
+    manager:diff_and_emit(sink)
+  end
+  return step, function()
+    manager:cleanup(sink)
+    cleanup_new_shm(before)
+  end
+end
+
+local function make_parser_workload()
+  local parser = tui.Parser.new()
+  local events = {}
+  local input = "\x1b[97;1:2u\x1b[1;2:3A\x1b[<0;10;5M\x1b[27u"
+  return function()
+    for i = #events, 1, -1 do events[i] = nil end
+    parser:feed(input, nil, events)
+  end
+end
+
+local bench_cleanups = {}
+
+local function make_markup_workload()
+  local spans = {}
+  local sample = "[bold red]Hello[/] [italic #ff8800 on #111111]world[/] "
+    .. "[rgb(10,200,30)]numbers 123[/] [color(208)]ansi[/] [[literal]]"
+  return function()
+    local n = tui.Markup.parse(sample, spans)
+    if n < 1 then error("markup parse returned no spans") end
+  end
+end
+
+local function make_raster_workload(backend)
+  local frame_buffer = tui.Buffer.new(24, 10)
+  local cell_px = { w = 4, h = 4 }
+  local frame = tui.Frame.new({
+    buffer = frame_buffer,
+    area = tui.Rect.new(1, 1, 24, 10),
+    cell_px = cell_px,
+    blitter = backend == "kgp" and "kgp" or "sextant",
+  })
+  local rect = tui.Rect.new(1, 1, 8, 4)
+  local canvas = tui.RasterCanvas.new()
+  local manager, sink
+  if backend == "kgp" then
+    manager = tui.ImageManager.new({
+      tmux_mode = false, use_shm = false, direct = true,
+    })
+    frame.image_manager = manager
+    sink = { write = function(self, chunk) return #chunk end }
+    bench_cleanups[#bench_cleanups + 1] = function()
+      pcall(manager.cleanup, manager, sink)
+      if manager.unlink_shm then pcall(manager.unlink_shm, manager) end
+    end
+  end
+  local count = 1000
+  local xs = {}
+  local waves = { {}, {}, {} }
+  for i = 1, count do
+    xs[i] = (i - 1) * 31 / (count - 1)
+    local s = math.sin(i * 0.09)
+    waves[1][i] = 12 + s * 8
+    waves[2][i] = 12 + math.sin(i * 0.13 + 1.4) * 7
+    waves[3][i] = 12 + math.cos(i * 0.07 - 0.8) * 9
+  end
+  local blit_opts = { blitter = backend == "kgp" and "kgp" or "sextant" }
+  return function()
+    if backend == "kgp" then
+      canvas:resize(32, 16)
+    else
+      canvas:resize(16, 12)
+    end
+    canvas:clear(0, 0, 0, 255)
+    local y1, y2, y3 = waves[1], waves[2], waves[3]
+    for i = 2, count do
+      local x0, x1 = xs[i - 1], xs[i]
+      canvas:aa_line(x0, y1[i - 1], x1, y1[i], 80, 220, 255, 255)
+      canvas:aa_line(x0, y2[i - 1], x1, y2[i], 255, 170, 80, 255)
+      canvas:aa_line(x0, y3[i - 1], x1, y3[i], 130, 255, 150, 255)
+    end
+    canvas:blit_to_frame(frame, rect, blit_opts)
+    if manager then
+      manager:diff_and_emit(sink)
+    end
+  end
+end
+
+local function make_chart_workload(backend)
+  local ffi = require("ffi")
+  local frame_buffer = tui.Buffer.new(24, 10)
+  local cell_px = { w = 2, h = 4 }
+  local frame = tui.Frame.new({
+    buffer = frame_buffer,
+    area = tui.Rect.new(1, 1, 24, 10),
+    cell_px = cell_px,
+    blitter = backend == "pixel" and "kgp" or "sextant",
+  })
+  local manager, sink
+  if backend == "pixel" then
+    manager = tui.ImageManager.new({
+      tmux_mode = false, use_shm = false, direct = true,
+    })
+    frame.image_manager = manager
+    sink = { write = function(self, chunk) return #chunk end }
+    bench_cleanups[#bench_cleanups + 1] = function()
+      pcall(manager.cleanup, manager, sink)
+      if manager.unlink_shm then pcall(manager.unlink_shm, manager) end
+    end
+  end
+  local n = 1000
+  local xs = ffi.new("double[?]", n)
+  local ys1 = ffi.new("double[?]", n)
+  local ys2 = ffi.new("double[?]", n)
+  local ys3 = ffi.new("double[?]", n)
+  for i = 0, n - 1 do
+    local t = i * 8 / (n - 1)
+    xs[i] = t
+    ys1[i] = math.sin(t) + math.cos(t * 2.1) * 0.2
+    ys2[i] = math.cos(t * 1.3) * 0.6
+    ys3[i] = math.sin(t * 0.7 + 1.0) * 0.5
+  end
+  local chart = tui.Chart.new({
+    backend = backend,
+    x_bounds = { 0, 8 },
+    y_bounds = { -1.4, 1.4 },
+  })
+  chart:line(xs, ys1, { count = n, name = "line", color = "cyan" })
+  chart:area(xs, ys2, { count = n, name = "area", color = "orange" })
+  chart:scatter(xs, ys3, { count = n, name = "scatter", marker = "dot",
+    size = 1, color = "spring_green" })
+  local rect = tui.Rect.new(1, 1, 24, 10)
+  local update_index = 0
+  return function()
+    update_index = update_index + 1
+    local idx = update_index % n
+    ys1[idx] = math.sin(idx * 0.01 + update_index * 0.001) * 0.9
+    ys2[idx] = math.cos(idx * 0.01) * 0.5
+    ys3[idx] = math.sin(idx * 0.02) * 0.4
+    chart:update_series(1, xs, ys1, n)
+    chart:update_series(2, xs, ys2, n)
+    chart:update_series(3, xs, ys3, n)
+    chart:render(frame, rect)
+    if manager then manager:diff_and_emit(sink) end
+  end
+end
+
+local function make_heatmap_workload()
+  local ffi = require("ffi")
+  local frame_buffer = tui.Buffer.new(24, 10)
+  local frame = tui.Frame.new({
+    buffer = frame_buffer,
+    area = tui.Rect.new(1, 1, 24, 10),
+    cell_px = { w = 2, h = 4 },
+    blitter = "sextant",
+  })
+  local cols, rows = 32, 32
+  local grid = ffi.new("double[?]", cols * rows)
+  for r = 0, rows - 1 do
+    for c = 0, cols - 1 do
+      grid[r * cols + c] = (math.sin(c * 0.25) + math.cos(r * 0.21) + 2) / 4
+    end
+  end
+  local chart = tui.Chart.new({ backend = "sextant" })
+  chart:heatmap(grid, { rows = rows, cols = cols, min = 0, max = 1,
+    colormap = "viridis" })
+  local rect = tui.Rect.new(1, 1, 24, 10)
+  local tick = 0
+  return function()
+    tick = tick + 1
+    grid[tick % (cols * rows)] = (math.sin(tick * 0.01) + 1) * 0.5
+    chart:update_series(1, nil, grid, cols * rows)
+    chart:render(frame, rect)
+  end
+end
+
+local function make_lerp_rgb_workload()
+  local c1 = tui.Color.rgb(255, 32, 64)
+  local c2 = tui.Color.rgb(32, 192, 255)
+  local i = 0
+  return function()
+    i = (i + 1) % 1000
+    return tui.Color.lerp_rgb(c1, c2, i / 999)
+  end
+end
+
+local function make_lerp_oklab_workload()
+  local c1 = tui.Color.rgb(255, 32, 64)
+  local c2 = tui.Color.rgb(32, 192, 255)
+  local i = 0
+  return function()
+    i = (i + 1) % 1000
+    return tui.Color.lerp_oklab(c1, c2, i / 999)
+  end
+end
+
+local function make_gradient_sample_workload()
+  local grad = tui.Color.gradient({
+    tui.Color.rgb(255, 0, 0),
+    { 0.33, tui.Color.rgb(255, 220, 0) },
+    { 0.66, tui.Color.rgb(0, 255, 128) },
+    tui.Color.rgb(0, 0, 255),
+  }, 256)
+  local i = 0
+  return function()
+    i = (i + 1) % 1000
+    return grad:sample(i / 999)
+  end
+end
+
+local function make_spring_step_workload()
+  local spring = tui.Spring.new(0, { stiffness = 180, damping = 24 })
+  spring:set_target(1)
+  local target = 1
+  local i = 0
+  return function()
+    i = i + 1
+    if i % 30 == 0 then
+      target = -target
+      spring:set_target(target)
+    end
+    return spring:step(1 / 60)
+  end
+end
+
+local workloads = {}
+workloads[#workloads + 1] = {
+  name = "full_stack_render",
+  warmup = 1200,
+  frames = 5000,
+  fn = make_full_stack_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "layout_and_canvas",
+  warmup = 1000,
+  frames = 5000,
+  fn = make_canvas_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "blitter_halfblock",
+  warmup = 200,
+  frames = 5000,
+  fn = make_blitter_workload("halfblock"),
+}
+workloads[#workloads + 1] = {
+  name = "blitter_sextant",
+  warmup = 200,
+  frames = 5000,
+  fn = make_blitter_workload("sextant"),
+}
+workloads[#workloads + 1] = {
+  name = "parser_feed",
+  warmup = 1000,
+  frames = 5000,
+  fn = make_parser_workload(),
+}
+
+workloads[#workloads + 1] = {
+  name = "markup_parse",
+  warmup = 500,
+  frames = 5000,
+  fn = make_markup_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "raster_canvas_sextant",
+  warmup = 50,
+  frames = 500,
+  fn = make_raster_workload("sextant"),
+}
+workloads[#workloads + 1] = {
+  name = "raster_canvas_kgp",
+  warmup = 20,
+  frames = 200,
+  fn = make_raster_workload("kgp"),
+}
+workloads[#workloads + 1] = {
+  name = "chart_pixel",
+  warmup = 100,
+  frames = 2000,
+  fn = make_chart_workload("pixel"),
+}
+workloads[#workloads + 1] = {
+  name = "chart_braille",
+  warmup = 200,
+  frames = 2000,
+  fn = make_chart_workload("braille"),
+}
+workloads[#workloads + 1] = {
+  name = "chart_sextant",
+  warmup = 200,
+  frames = 2000,
+  fn = make_chart_workload("sextant"),
+}
+workloads[#workloads + 1] = {
+  name = "chart_ascii",
+  warmup = 200,
+  frames = 2000,
+  fn = make_chart_workload("ascii"),
+}
+workloads[#workloads + 1] = {
+  name = "chart_heatmap",
+  warmup = 200,
+  frames = 2000,
+  fn = make_heatmap_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "color_lerp_rgb",
+  warmup = 1000,
+  frames = 100000,
+  fn = make_lerp_rgb_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "color_lerp_oklab",
+  warmup = 1000,
+  frames = 100000,
+  fn = make_lerp_oklab_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "gradient_sample",
+  warmup = 1000,
+  frames = 100000,
+  fn = make_gradient_sample_workload(),
+}
+workloads[#workloads + 1] = {
+  name = "spring_step",
+  warmup = 1000,
+  frames = 100000,
+  fn = make_spring_step_workload(),
+}
+
+local kgp_fn, kgp_cleanup = make_kgp_workload()
+workloads[#workloads + 1] = {
+  name = "kgp_shm_diff",
+  warmup = 10000,
+  frames = 5000,
+  post_warmup = 3000,
+  fn = kgp_fn,
+}
+
+local audit_ok, audit_err = xpcall(function()
+  for i = 1, #workloads do
+    local w = workloads[i]
+    run_workload(w.name, w.warmup, w.frames, w.fn, w.post_warmup)
+  end
+end, debug.traceback)
+
+kgp_cleanup()
+for i = 1, #bench_cleanups do
+  pcall(bench_cleanups[i])
+end
+if type(jit.attach) == "function" then
+  pcall(jit.attach, on_trace)
+end
+if not audit_ok then
+  error(audit_err, 0)
+end
+print("[PASS] tests/bench_audit.lua")
+return true

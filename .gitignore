@@ -38,3 +38,10 @@ luac.out
 *.i*86
 *.x86_64
 *.hex
+
+# Native media shim build artifacts
+libmedia_shim.so
+libmedia_shim.dylib
+
+# ABI probe binary
+dump_abi

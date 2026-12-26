@@ -1,0 +1,538 @@
+local ffi = require("ffi")
+local bit = require("bit")
+local band = bit.band
+local bor = bit.bor
+local lshift = bit.lshift
+local rshift = bit.rshift
+
+local function load_widget(file)
+  local info = debug.getinfo(1, "S")
+  local source = info.source:sub(1, 1) == "@" and info.source:sub(2) or info.source
+  local dir = source:match("^(.*)[/\\][^/\\]+$")
+  if dir then
+    local loader, err = loadfile(dir .. "/" .. file)
+    if loader then return loader() end
+    error(err, 0)
+  end
+  return require("src.widgets." .. file:gsub("%.lua$", ""))
+end
+
+local Common = load_widget("common.lua")
+local Block = load_widget("block.lua")
+
+local GLYPHS = ffi.new("uint8_t[256][3]")
+for mask = 0, 255 do
+  local cp = 0x2800 + mask
+  local row = GLYPHS[mask]
+  row[0] = bor(0xE0, rshift(cp, 12))
+  row[1] = bor(0x80, band(rshift(cp, 6), 0x3F))
+  row[2] = bor(0x80, band(cp, 0x3F))
+end
+
+local DOT_BITS = { 0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80 }
+
+local PAINTER = {}
+PAINTER.__index = PAINTER
+
+function PAINTER:_plot(sx, sy, fg)
+  local sub_w = self._sub_w
+  local sub_h = self._sub_h
+  if sx < 0 or sx >= sub_w or sy < 0 or sy >= sub_h then
+    return false
+  end
+  local cell_x = rshift(sx, 1)
+  local cell_y = rshift(sy, 2)
+  local local_x = band(sx, 1)
+  local local_y = band(sy, 3)
+  local dot = DOT_BITS[local_x * 4 + local_y + 1]
+  local idx = cell_y * self._cols + cell_x
+  local bits = self._bits
+  bits[idx] = bor(bits[idx], dot)
+  if fg ~= nil then
+    self._colors[idx] = fg
+  end
+  return true
+end
+
+function PAINTER:_map_x(x)
+  local span = self._xmax - self._xmin
+  if span <= 0 then return 0 end
+  local v = (x - self._xmin) * self._scale_x
+  return math.floor(v + 0.5)
+end
+
+function PAINTER:_map_y(y)
+  local span = self._ymax - self._ymin
+  if span <= 0 then return 0 end
+  local v = (self._ymax - y) * self._scale_y
+  return math.floor(v + 0.5)
+end
+
+local function clip_segment(x1, y1, x2, y2, max_x, max_y)
+  local dx = x2 - x1
+  local dy = y2 - y1
+  local t0, t1 = 0.0, 1.0
+
+  if dx == 0 then
+    if x1 < 0 or x1 > max_x then return nil end
+  else
+    local ta = (0 - x1) / dx
+    local tb = (max_x - x1) / dx
+    if ta > tb then
+      local tmp = ta
+      ta = tb
+      tb = tmp
+    end
+    if ta > t0 then t0 = ta end
+    if tb < t1 then t1 = tb end
+    if t0 > t1 then return nil end
+  end
+
+  if dy == 0 then
+    if y1 < 0 or y1 > max_y then return nil end
+  else
+    local ta = (0 - y1) / dy
+    local tb = (max_y - y1) / dy
+    if ta > tb then
+      local tmp = ta
+      ta = tb
+      tb = tmp
+    end
+    if ta > t0 then t0 = ta end
+    if tb < t1 then t1 = tb end
+    if t0 > t1 then return nil end
+  end
+
+  local cx1 = math.floor(x1 + dx * t0 + 0.5)
+  local cy1 = math.floor(y1 + dy * t0 + 0.5)
+  local cx2 = math.floor(x1 + dx * t1 + 0.5)
+  local cy2 = math.floor(y1 + dy * t1 + 0.5)
+  if cx1 < 0 then cx1 = 0 elseif cx1 > max_x then cx1 = max_x end
+  if cy1 < 0 then cy1 = 0 elseif cy1 > max_y then cy1 = max_y end
+  if cx2 < 0 then cx2 = 0 elseif cx2 > max_x then cx2 = max_x end
+  if cy2 < 0 then cy2 = 0 elseif cy2 > max_y then cy2 = max_y end
+  return cx1, cy1, cx2, cy2
+end
+
+function PAINTER:point(x, y, fg)
+  if self._sub_w <= 0 or self._sub_h <= 0 then return false end
+  local px = tonumber(x)
+  local py = tonumber(y)
+  if not px or not py or px ~= px or py ~= py then return false end
+  if px < self._xmin or px > self._xmax then return false end
+  if py < self._ymin or py > self._ymax then return false end
+  local sx = self:_map_x(px)
+  local sy = self:_map_y(py)
+  if sx < 0 then sx = 0 elseif sx >= self._sub_w then sx = self._sub_w - 1 end
+  if sy < 0 then sy = 0 elseif sy >= self._sub_h then sy = self._sub_h - 1 end
+  return self:_plot(sx, sy, fg)
+end
+
+function PAINTER:line(x1, y1, x2, y2, fg)
+  if self._sub_w <= 0 or self._sub_h <= 0 then return false end
+  local px1 = tonumber(x1)
+  local py1 = tonumber(y1)
+  local px2 = tonumber(x2)
+  local py2 = tonumber(y2)
+  if not px1 or not py1 or not px2 or not py2 then return false end
+  if px1 ~= px1 or py1 ~= py1 or px2 ~= px2 or py2 ~= py2 then
+    return false
+  end
+  local sx1 = self:_map_x(px1)
+  local sy1 = self:_map_y(py1)
+  local sx2 = self:_map_x(px2)
+  local sy2 = self:_map_y(py2)
+  local cx1, cy1, cx2, cy2 = clip_segment(
+    sx1, sy1, sx2, sy2, self._sub_w - 1, self._sub_h - 1
+  )
+  if not cx1 then return false end
+
+  local dx = math.abs(cx2 - cx1)
+  local sx = cx1 < cx2 and 1 or -1
+  local dy = -math.abs(cy2 - cy1)
+  local sy = cy1 < cy2 and 1 or -1
+  local err = dx + dy
+
+  while true do
+    self:_plot(cx1, cy1, fg)
+    if cx1 == cx2 and cy1 == cy2 then break end
+    local e2 = 2 * err
+    if e2 >= dy then
+      err = err + dy
+      cx1 = cx1 + sx
+    end
+    if e2 <= dx then
+      err = err + dx
+      cy1 = cy1 + sy
+    end
+  end
+  return true
+end
+
+function PAINTER:rect(x, y, w, h, fg)
+  local px = tonumber(x)
+  local py = tonumber(y)
+  local pw = tonumber(w)
+  local ph = tonumber(h)
+  if not px or not py or not pw or not ph then return false end
+  if px ~= px or py ~= py or pw ~= pw or ph ~= ph then return false end
+  if pw < 0 then px = px + pw; pw = -pw end
+  if ph < 0 then py = py + ph; ph = -ph end
+  local x2 = px + pw
+  local y2 = py + ph
+  self:line(px, py, x2, py, fg)
+  self:line(x2, py, x2, y2, fg)
+  self:line(x2, y2, px, y2, fg)
+  self:line(px, y2, px, py, fg)
+  return true
+end
+
+function PAINTER:circle(cx, cy, r, fg)
+  if self._sub_w <= 0 or self._sub_h <= 0 then return false end
+  local pcx = tonumber(cx)
+  local pcy = tonumber(cy)
+  local pr = tonumber(r)
+  if not pcx or not pcy or not pr then return false end
+  if pcx ~= pcx or pcy ~= pcy or pr ~= pr then return false end
+  if pr < 0 then pr = 0 end
+
+  local ccx = self:_map_x(pcx)
+  local ccy = self:_map_y(pcy)
+  local radius
+  local sx = self._scale_x
+  local sy = self._scale_y
+  if sx <= 0 or sy <= 0 then
+    radius = 0
+  else
+    local rx = pr * sx
+    local ry = pr * sy
+    local mr = rx < ry and rx or ry
+    radius = math.floor(mr + 0.5)
+  end
+  if radius < 0 then radius = 0 end
+  if radius > 65536 then return false end
+
+  local x = radius
+  local y = 0
+  local err = 0
+  while x >= y do
+    self:_plot(ccx + x, ccy + y, fg)
+    self:_plot(ccx + y, ccy + x, fg)
+    self:_plot(ccx - y, ccy + x, fg)
+    self:_plot(ccx - x, ccy + y, fg)
+    self:_plot(ccx - x, ccy - y, fg)
+    self:_plot(ccx - y, ccy - x, fg)
+    self:_plot(ccx + y, ccy - x, fg)
+    self:_plot(ccx + x, ccy - y, fg)
+    y = y + 1
+    if err <= 0 then
+      err = err + 2 * y + 1
+    else
+      x = x - 1
+      err = err + 2 * (y - x) + 1
+    end
+  end
+  return true
+end
+
+function PAINTER:polyline(xs, ys, count, fg)
+  if type(xs) ~= "table" or type(ys) ~= "table" then return false end
+  local n = tonumber(count)
+  if n == nil then
+    local nx = #xs
+    local ny = #ys
+    n = nx < ny and nx or ny
+  end
+  n = math.floor(n)
+  if n < 1 then return false end
+  if n == 1 then
+    return self:point(xs[1], ys[1], fg)
+  end
+  local max_x = #xs
+  local max_y = #ys
+  for i = 1, n - 1 do
+    if i + 1 <= max_x and i + 1 <= max_y then
+      self:line(xs[i], ys[i], xs[i + 1], ys[i + 1], fg)
+    end
+  end
+  return true
+end
+
+function PAINTER:label(x, y, text, fg, bg, attrs)
+  if type(text) ~= "string" or #text == 0 then return false end
+  if self._sub_w <= 0 or self._sub_h <= 0 then return false end
+  local px = tonumber(x)
+  local py = tonumber(y)
+  if not px or not py or px ~= px or py ~= py then return false end
+  if px < self._xmin or px > self._xmax then return false end
+  if py < self._ymin or py > self._ymax then return false end
+  local sx = self:_map_x(px)
+  local sy = self:_map_y(py)
+  if sx < 0 then sx = 0 elseif sx >= self._sub_w then sx = self._sub_w - 1 end
+  if sy < 0 then sy = 0 elseif sy >= self._sub_h then sy = self._sub_h - 1 end
+  local cell_x = rshift(sx, 1)
+  local cell_y = rshift(sy, 2)
+  if cell_x < 0 or cell_x >= self._cols or cell_y < 0 or cell_y >= self._rows then
+    return false
+  end
+  local canvas = self._canvas
+  local index = canvas._label_count + 1
+  canvas._label_count = index
+  local record = canvas._labels[index]
+  if not record then
+    record = {}
+    canvas._labels[index] = record
+  end
+  record.cell_x = cell_x
+  record.cell_y = cell_y
+  record.text = text
+  record.fg = fg
+  record.bg = bg
+  record.attrs = attrs
+  return true
+end
+
+local CANVAS = {}
+CANVAS.__index = CANVAS
+
+local function as_block(value)
+  if value == nil then return nil end
+  if type(value) == "table" and type(value.render) == "function" then
+    return value
+  end
+  if type(value) == "table" or type(value) == "string" then
+    return Block.new(value)
+  end
+  return nil
+end
+
+local function normalize_bounds(bounds, default_min, default_max)
+  local min_v, max_v = default_min, default_max
+  if type(bounds) == "table" then
+    local a = tonumber(bounds.min or bounds[1])
+    local b = tonumber(bounds.max or bounds[2])
+    if a and b and a == a and b == b then
+      min_v, max_v = a, b
+    end
+  end
+  if min_v == max_v then
+    max_v = min_v + 1
+  elseif min_v > max_v then
+    local tmp = min_v
+    min_v = max_v
+    max_v = tmp
+  end
+  return min_v, max_v
+end
+
+function CANVAS.new(a, b)
+  local opts
+  if type(a) == "function" then
+    opts = { paint = a }
+  elseif type(a) == "table" then
+    opts = a
+  else
+    opts = type(b) == "table" and b or {}
+  end
+
+  local xmin, xmax = normalize_bounds(
+    opts.x_bounds or opts.xbounds or opts.x, 0, 1
+  )
+  local ymin, ymax = normalize_bounds(
+    opts.y_bounds or opts.ybounds or opts.y, 0, 1
+  )
+
+  local ctx = setmetatable({
+    _canvas = nil,
+    _buffer = nil,
+    _cols = 0,
+    _rows = 0,
+    _sub_w = 0,
+    _sub_h = 0,
+    _bits = nil,
+    _colors = nil,
+    _xmin = xmin,
+    _xmax = xmax,
+    _ymin = ymin,
+    _ymax = ymax,
+    _scale_x = 0,
+    _scale_y = 0,
+  }, PAINTER)
+
+  local paint_fn = opts.paint
+  if type(paint_fn) ~= "function" then
+    paint_fn = opts.draw_fn or opts.on_paint
+  end
+
+  local self = setmetatable({
+    x_bounds = opts.x_bounds or { xmin, xmax },
+    y_bounds = opts.y_bounds or { ymin, ymax },
+    _xmin = xmin,
+    _xmax = xmax,
+    _ymin = ymin,
+    _ymax = ymax,
+    style = opts.style,
+    block = as_block(opts.block),
+    _paint_fn = paint_fn,
+    _ctx = ctx,
+    _bits = ffi.new("uint8_t[?]", 1),
+    _colors = ffi.new("uint32_t[?]", 1),
+    _cap_cells = 1,
+    _cols = 0,
+    _rows = 0,
+    _labels = {},
+    _label_count = 0,
+    _inner_rect = { x = 0, y = 0, width = 0, height = 0 },
+  }, CANVAS)
+  ctx._canvas = self
+  return self
+end
+
+CANVAS.Canvas = CANVAS
+
+function CANVAS:set_paint(fn)
+  if type(fn) ~= "function" then
+    return nil, "paint callback must be a function"
+  end
+  self._paint_fn = fn
+  return self
+end
+
+function CANVAS:paint(fn)
+  if fn == nil then return self._paint_fn end
+  if type(fn) ~= "function" then
+    return nil, "paint callback must be a function"
+  end
+  self._paint_fn = fn
+  return self
+end
+
+function CANVAS:render(frame, rect, paint_fn)
+  if not frame or not frame.buffer or type(rect) ~= "table" then return false end
+  local buffer = frame.buffer
+  local inner = rect
+  if self.block then
+    self.block:render(frame, rect)
+    inner = self.block:inner(rect, self._inner_rect)
+  end
+
+  local ix = Common.to_int(inner.x, 1)
+  local iy = Common.to_int(inner.y, 1)
+  local iw = Common.non_negative(inner.width)
+  local ih = Common.non_negative(inner.height)
+  if iw <= 0 or ih <= 0 then return false end
+
+  local needed = iw * ih
+  if needed > self._cap_cells then
+    local new_cap = self._cap_cells
+    while new_cap < needed do new_cap = new_cap * 2 end
+    if new_cap < 64 then new_cap = 64 end
+    self._bits = ffi.new("uint8_t[?]", new_cap)
+    self._colors = ffi.new("uint32_t[?]", new_cap)
+    self._cap_cells = new_cap
+  end
+
+  local bits = self._bits
+  local colors = self._colors
+  ffi.fill(bits, needed, 0)
+  ffi.fill(colors, needed * 4, 0)
+  self._cols = iw
+  self._rows = ih
+  self._label_count = 0
+
+  local ctx = self._ctx
+  local sub_w = iw * 2
+  local sub_h = ih * 4
+  local xspan = self._xmax - self._xmin
+  local yspan = self._ymax - self._ymin
+  ctx._canvas = self
+  ctx._buffer = buffer
+  ctx._cols = iw
+  ctx._rows = ih
+  ctx._sub_w = sub_w
+  ctx._sub_h = sub_h
+  ctx._bits = bits
+  ctx._colors = colors
+  ctx._xmin = self._xmin
+  ctx._xmax = self._xmax
+  ctx._ymin = self._ymin
+  ctx._ymax = self._ymax
+  if sub_w > 1 and xspan > 0 then
+    ctx._scale_x = (sub_w - 1) / xspan
+  else
+    ctx._scale_x = 0
+  end
+  if sub_h > 1 and yspan > 0 then
+    ctx._scale_y = (sub_h - 1) / yspan
+  else
+    ctx._scale_y = 0
+  end
+
+  local fn = paint_fn
+  if type(fn) ~= "function" then fn = self._paint_fn end
+  if type(fn) ~= "function" then fn = rawget(self, "paint") end
+  if type(fn) == "function" then
+    fn(ctx)
+  end
+
+  local base_fg, base_bg, base_attrs = Common.style_parts(self.style)
+  local glyphs = GLYPHS
+  local cells = buffer.cells
+  local bw = buffer.width
+  local bh = buffer.height
+  local index = 0
+
+  for cy = 0, ih - 1 do
+    local by = iy + cy
+    if by >= 1 and by <= bh then
+      local cell_base = (by - 1) * bw
+      for cx = 0, iw - 1 do
+        local bx = ix + cx
+        if bx >= 1 and bx <= bw then
+          local mask = bits[index]
+          local glyph = glyphs[mask]
+          local c = cells[cell_base + bx - 1]
+          c.ch[0] = glyph[0]
+          c.ch[1] = glyph[1]
+          c.ch[2] = glyph[2]
+          c.ch_len = 3
+          c.width = 1
+          c.attrs = base_attrs
+          local color = colors[index]
+          if color ~= 0 then
+            c.fg = color
+          else
+            c.fg = base_fg
+          end
+          c.bg = base_bg
+        end
+        index = index + 1
+      end
+    else
+      index = index + iw
+    end
+  end
+
+  local labels = self._labels
+  for i = 1, self._label_count do
+    local record = labels[i]
+    if record and record.text then
+      local bx = ix + record.cell_x
+      local by = iy + record.cell_y
+      local max_width = iw - record.cell_x
+      if max_width > 0 and by >= 1 and by <= bh then
+        local fg = record.fg
+        if fg == nil then fg = base_fg end
+        local bg = record.bg
+        if bg == nil then bg = base_bg end
+        local attrs = record.attrs
+        if attrs == nil then attrs = base_attrs end
+        buffer:set_string(bx, by, record.text, fg, bg, attrs, max_width)
+      end
+    end
+  end
+
+  return true
+end
+
+return CANVAS

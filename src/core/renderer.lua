@@ -1,0 +1,850 @@
+local ffi = require("ffi")
+local bit = require("bit")
+local band, bor, bnot, rshift = bit.band, bit.bor, bit.bnot, bit.rshift
+
+local function load_local(short_name, filename)
+  local full_name = "src.core." .. short_name
+  local alt_name = "core." .. short_name
+  for _, name in ipairs({ full_name, alt_name }) do
+    local loaded = package.loaded[name]
+    if loaded and loaded ~= true then return loaded end
+  end
+
+  local info = debug.getinfo(1, "S")
+  local source = info.source:sub(1, 1) == "@" and info.source:sub(2) or info.source
+  local dir = source:match("^(.*)[/\\][^/\\]+$")
+  if dir then
+    local loader, load_err = loadfile(dir .. "/" .. filename)
+    if loader then
+      local mod = loader()
+      package.loaded[full_name] = mod
+      package.loaded[alt_name] = mod
+      return mod
+    end
+    error(load_err, 0)
+  end
+
+  return require(full_name)
+end
+
+local function load_relative(full_name, alt_name, relative_path)
+  for _, name in ipairs({ full_name, alt_name }) do
+    local loaded = package.loaded[name]
+    if loaded and loaded ~= true then return loaded end
+  end
+  local info = debug.getinfo(1, "S")
+  local source = info.source:sub(1, 1) == "@" and info.source:sub(2) or info.source
+  local dir = source:match("^(.*)[/\\][^/\\]+$")
+  if dir then
+    local loader, load_err = loadfile(dir .. "/" .. relative_path)
+    if loader then
+      local mod = loader()
+      package.loaded[full_name] = mod
+      package.loaded[alt_name] = mod
+      return mod
+    end
+    error(load_err, 0)
+  end
+  return require(full_name)
+end
+
+local cell = load_local("cell", "cell.lua")
+local Buffer = load_local("buffer", "buffer.lua")
+local Rect = load_relative("src.layout.rect", "layout.rect", "../layout/rect.lua")
+local Frame = load_relative("src.core.frame", "core.frame", "frame.lua")
+local Color = cell.Color
+local Style = cell.Style
+local CELL_SIZE = cell.CELL_SIZE
+
+local SYNC_BEGIN = "\x1b[?2026h"
+local SYNC_END = "\x1b[?2026l"
+local ALT_SCREEN_ENTER = "\x1b[?1049h"
+local ALT_SCREEN_EXIT = "\x1b[?1049l"
+local CURSOR_HIDE = "\x1b[?25l"
+local CURSOR_SHOW = "\x1b[?25h"
+local MOUSE_ENABLE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+local MOUSE_DISABLE = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+local KITTY_KEYBOARD_ENABLE_PREFIX = "\x1b[>"
+local KITTY_KEYBOARD_ENABLE_SUFFIX = "u"
+local KITTY_KEYBOARD_DISABLE = "\x1b[<u"
+
+local ATTR_SIMPLE = {
+  { Style.ITALIC, 3, 23 },
+  { Style.UNDERLINE, 4, 24 },
+  { Style.BLINK, 5, 25 },
+  { Style.REVERSE, 7, 27 },
+  { Style.STRIKETHROUGH, 9, 29 },
+}
+
+local function ensure_cap(self, pos, extra)
+  local needed = pos + extra
+  if needed <= self.out_cap then return end
+  local cap = self.out_cap
+  while cap < needed do
+    cap = cap * 2
+  end
+  local new_buf = ffi.new("uint8_t[?]", cap)
+  ffi.copy(new_buf, self.out_buf, pos)
+  self.out_buf = new_buf
+  self.out_cap = cap
+end
+
+local function append_byte(self, pos, byte)
+  ensure_cap(self, pos, 1)
+  self.out_buf[pos] = byte
+  return pos + 1
+end
+
+local function append_literal(self, pos, text)
+  local len = #text
+  ensure_cap(self, pos, len)
+  ffi.copy(self.out_buf + pos, text, len)
+  return pos + len
+end
+
+local function append_uint(self, pos, value)
+  value = math.floor(tonumber(value) or 0)
+  if value < 0 then
+    pos = append_byte(self, pos, 45)
+    value = -value
+  end
+  if value == 0 then
+    return append_byte(self, pos, 48)
+  end
+
+  ensure_cap(self, pos, 12)
+  local out = self.out_buf
+  local start = pos
+  while value > 0 do
+    local digit = value % 10
+    out[pos] = 48 + digit
+    pos = pos + 1
+    value = math.floor(value / 10)
+  end
+
+  local i, j = start, pos - 1
+  while i < j do
+    local tmp = out[i]
+    out[i] = out[j]
+    out[j] = tmp
+    i = i + 1
+    j = j - 1
+  end
+  return pos
+end
+
+local function append_cursor_move(self, pos, row, col)
+  pos = append_literal(self, pos, "\x1b[")
+  pos = append_uint(self, pos, row)
+  pos = append_byte(self, pos, 59)
+  pos = append_uint(self, pos, col)
+  pos = append_byte(self, pos, 72)
+  return pos
+end
+
+local function append_attr_param(self, pos, first, code)
+  if not first then
+    pos = append_byte(self, pos, 59)
+  end
+  pos = append_uint(self, pos, code)
+  return pos, false
+end
+
+local function append_color_sgr(self, pos, first, is_fg, color)
+  if not first then
+    pos = append_byte(self, pos, 59)
+  end
+  first = false
+
+  if color == 0 then
+    pos = append_literal(self, pos, is_fg and "39" or "49")
+  elseif band(color, Color.FLAG_RGB) ~= 0 then
+    pos = append_literal(self, pos, is_fg and "38;2;" or "48;2;")
+    pos = append_uint(self, pos, band(rshift(color, 16), 0xFF))
+    pos = append_byte(self, pos, 59)
+    pos = append_uint(self, pos, band(rshift(color, 8), 0xFF))
+    pos = append_byte(self, pos, 59)
+    pos = append_uint(self, pos, band(color, 0xFF))
+  elseif band(color, Color.FLAG_256) ~= 0 then
+    pos = append_literal(self, pos, is_fg and "38;5;" or "48;5;")
+    pos = append_uint(self, pos, band(color, 0xFF))
+  else
+    pos = append_literal(self, pos, is_fg and "39" or "49")
+  end
+  return pos, first
+end
+
+local function append_attrs_sgr(self, pos, first, old_attrs, new_attrs)
+  old_attrs = band(old_attrs or 0, 0xFFFF)
+  new_attrs = band(new_attrs or 0, 0xFFFF)
+  local turned_on = band(new_attrs, bnot(old_attrs))
+  local turned_off = band(old_attrs, bnot(new_attrs))
+  local bold_dim = bor(Style.BOLD, Style.DIM)
+  local bold_dim_off = band(turned_off, bold_dim) ~= 0
+
+  if bold_dim_off then
+    pos, first = append_attr_param(self, pos, first, 22)
+  end
+  if band(new_attrs, Style.BOLD) ~= 0
+    and (band(turned_on, Style.BOLD) ~= 0 or bold_dim_off) then
+    pos, first = append_attr_param(self, pos, first, 1)
+  end
+  if band(new_attrs, Style.DIM) ~= 0
+    and (band(turned_on, Style.DIM) ~= 0 or bold_dim_off) then
+    pos, first = append_attr_param(self, pos, first, 2)
+  end
+
+  for i = 1, #ATTR_SIMPLE do
+    local entry = ATTR_SIMPLE[i]
+    local flag = entry[1]
+    if band(turned_off, flag) ~= 0 then
+      pos, first = append_attr_param(self, pos, first, entry[3])
+    end
+    if band(turned_on, flag) ~= 0 then
+      pos, first = append_attr_param(self, pos, first, entry[2])
+    end
+  end
+
+  return pos, first
+end
+
+local function cells_equal(a, b)
+  if a.width ~= b.width
+    or a.ch_len ~= b.ch_len
+    or a.fg ~= b.fg
+    or a.bg ~= b.bg
+    or a.attrs ~= b.attrs then
+    return false
+  end
+  local ch_len = a.ch_len
+  for i = 0, ch_len - 1 do
+    if a.ch[i] ~= b.ch[i] then
+      return false
+    end
+  end
+  return true
+end
+
+local Renderer = {}
+Renderer.__index = Renderer
+
+Renderer.SYNC_BEGIN = SYNC_BEGIN
+Renderer.SYNC_END = SYNC_END
+Renderer.ALT_SCREEN_ENTER = ALT_SCREEN_ENTER
+Renderer.ALT_SCREEN_EXIT = ALT_SCREEN_EXIT
+Renderer.CURSOR_HIDE = CURSOR_HIDE
+Renderer.CURSOR_SHOW = CURSOR_SHOW
+Renderer.MOUSE_ENABLE = MOUSE_ENABLE
+Renderer.MOUSE_DISABLE = MOUSE_DISABLE
+Renderer.KITTY_KEYBOARD_DISABLE = KITTY_KEYBOARD_DISABLE
+Renderer.KITTY_KEYBOARD_ENABLE_PREFIX = KITTY_KEYBOARD_ENABLE_PREFIX
+Renderer.KITTY_KEYBOARD_ENABLE_SUFFIX = KITTY_KEYBOARD_ENABLE_SUFFIX
+
+local function to_int(value, default)
+  local number = tonumber(value)
+  if not number then return default or 0 end
+  return math.floor(number)
+end
+
+local function bind_terminal_cleanup(renderer, terminal)
+  if type(terminal) == "table" then
+    terminal._renderer_cleanup = function()
+      return renderer:teardown()
+    end
+  end
+end
+
+function Renderer.new(a, b, c, d)
+  local width, height, write_fn, terminal, image_manager, caps, blitter
+
+  if type(a) == "table" and a.write_all then
+    terminal = a
+    width, height = b, c
+    if width == nil or height == nil then
+      local rows, cols, err = terminal:get_size()
+      if not rows then
+        error("Renderer.new: get_size failed: " .. tostring(cols), 2)
+      end
+      if width == nil then width = cols end
+      if height == nil then height = rows end
+    end
+    if type(c) == "function" then
+      write_fn = c
+    elseif type(d) == "function" then
+      write_fn = d
+    else
+      write_fn = function(ptr, len) return terminal:write_all(ptr, len) end
+    end
+  elseif type(a) == "table" and a.width ~= nil then
+    width = a.width
+    height = a.height
+    terminal = a.terminal
+    write_fn = a.write_fn
+    image_manager = a.image_manager
+    caps = a.caps
+    blitter = a.blitter
+    if not write_fn and terminal then
+      write_fn = function(ptr, len) return terminal:write_all(ptr, len) end
+    end
+  elseif type(a) == "number" then
+    width, height = a, b
+    if type(c) == "function" then
+      write_fn = c
+    elseif type(c) == "table" and c.write_all then
+      terminal = c
+      if type(d) == "function" then
+        write_fn = d
+      else
+        write_fn = function(ptr, len) return terminal:write_all(ptr, len) end
+      end
+    elseif type(d) == "function" then
+      write_fn = d
+    end
+  end
+
+  width = to_int(width, -1)
+  height = to_int(height, -1)
+  assert(width >= 0 and height >= 0,
+    "Renderer.new requires width and height (or a terminal with a known size)")
+
+  local cap = math.max(256, width * height * 8 + 64)
+  local self = setmetatable({
+    width = width,
+    height = height,
+    terminal = terminal,
+    write_fn = write_fn,
+    prev = Buffer.new(width, height),
+    curr = Buffer.new(width, height),
+    out_buf = ffi.new("uint8_t[?]", cap),
+    out_cap = cap,
+    out_len = 0,
+    cur_x = -1,
+    cur_y = -1,
+    cur_fg = 0,
+    cur_bg = 0,
+    cur_attrs = 0,
+    force_full = true,
+    image_manager = image_manager,
+    mouse_enabled = false,
+    caps = type(caps) == "table" and caps or nil,
+    blitter = "kgp",
+    kitty_keyboard_enabled = false,
+    kitty_keyboard_flags = nil,
+  }, Renderer)
+
+  local active_blitter = blitter
+  if active_blitter == nil or active_blitter == "auto" then
+    if self.caps and self.caps.blitter then
+      active_blitter = self.caps.blitter
+    else
+      active_blitter = "kgp"
+    end
+  end
+  if active_blitter ~= "kgp" and active_blitter ~= "sextant"
+    and active_blitter ~= "halfblock" then
+    active_blitter = "kgp"
+  end
+  self.blitter = active_blitter
+  if self.image_manager and type(self.image_manager) == "table" then
+    self.image_manager.blitter = active_blitter
+  end
+
+  local frame = Frame.new({
+    buffer = self.curr,
+    image_manager = self.image_manager,
+    area = Rect.new(1, 1, width, height),
+    cell_px = { w = 8, h = 16 },
+    caps = self.caps,
+    blitter = active_blitter,
+  })
+  self.frame = frame
+  self.frame.buffer = self.curr
+  self.frame.image_manager = self.image_manager
+  self.frame.caps = self.caps
+  self.frame.blitter = active_blitter
+  if self.terminal then
+    bind_terminal_cleanup(self, self.terminal)
+  end
+
+  if self.caps and self.caps.kitty_keyboard == true
+    and (self.write_fn or self.terminal) then
+    self:enable_kitty_keyboard(3)
+  end
+
+  return self
+end
+
+local function make_terminal_writer(terminal)
+  return function(ptr, len)
+    return terminal:write_all(ptr, len)
+  end
+end
+
+local function require_terminal_module()
+  local ok, mod = pcall(require, "src.ffi.terminal")
+  if ok then return mod end
+  return require("ffi.terminal")
+end
+
+local function ensure_write_fn(self)
+  local write_fn = self.write_fn
+  if write_fn then return write_fn end
+  local terminal = self.terminal
+  if terminal then
+    write_fn = make_terminal_writer(terminal)
+    self.write_fn = write_fn
+    return write_fn
+  end
+
+  local Terminal = require_terminal_module()
+  local term, err = Terminal.new()
+  if not term then return nil, err end
+  self.terminal = term
+  bind_terminal_cleanup(self, term)
+  write_fn = make_terminal_writer(term)
+  self.write_fn = write_fn
+  return write_fn
+end
+
+function Renderer:set_write_fn(write_fn)
+  self.write_fn = write_fn
+  return true
+end
+
+function Renderer:set_terminal(terminal)
+  self.terminal = terminal
+  bind_terminal_cleanup(self, terminal)
+  self.write_fn = function(ptr, len) return terminal:write_all(ptr, len) end
+  return true
+end
+
+function Renderer:set_image_manager(manager)
+  self.image_manager = manager
+  if self.frame then
+    self.frame.image_manager = manager
+  end
+  if manager and type(manager) == "table" and self.blitter then
+    manager.blitter = self.blitter
+  end
+  return true
+end
+
+function Renderer:set_caps(caps)
+  if type(caps) ~= "table" then
+    return nil, "caps must be a table"
+  end
+  self.caps = caps
+  if self.frame then
+    self.frame.caps = caps
+  end
+  local ok, err = self:set_blitter(caps.blitter or "auto")
+  if not ok then return nil, err end
+  if caps.kitty_keyboard == true and not self.kitty_keyboard_enabled
+    and (self.write_fn or self.terminal) then
+    local pos, kerr = self:enable_kitty_keyboard(3)
+    if not pos then return nil, kerr end
+  end
+  return true
+end
+
+function Renderer:set_blitter(mode)
+  local active
+  if mode == nil or mode == "auto" then
+    if self.caps and self.caps.blitter and self.caps.blitter ~= "auto" then
+      active = self.caps.blitter
+    else
+      active = "kgp"
+    end
+  elseif mode == "kgp" or mode == "sextant" or mode == "halfblock" then
+    active = mode
+  else
+    return nil, "invalid blitter mode: " .. tostring(mode)
+  end
+
+  self.blitter = active
+  if self.frame then
+    self.frame.blitter = active
+    self.frame.caps = self.caps
+  end
+  if self.image_manager and type(self.image_manager) == "table" then
+    self.image_manager.blitter = active
+  end
+  return true
+end
+
+function Renderer:invalidate()
+  self.force_full = true
+  self.cur_x = -1
+  self.cur_y = -1
+  if self.image_manager and self.image_manager.invalidate then
+    self.image_manager:invalidate()
+  end
+  return true
+end
+
+function Renderer:resize(new_w, new_h)
+  local width = to_int(new_w, 0)
+  local height = to_int(new_h, 0)
+  assert(width >= 0 and height >= 0, "Renderer:resize requires non-negative dimensions")
+
+  self.width = width
+  self.height = height
+  self.prev:resize(width, height)
+  self.curr:resize(width, height)
+  if self.frame then
+    local area = self.frame.area
+    if type(area) == "table" then
+      area.x = 1
+      area.y = 1
+      area.width = width
+      area.height = height
+    end
+  end
+  self:invalidate()
+  return true
+end
+
+local function emit_now(self, text)
+  local write_fn, writer_err = ensure_write_fn(self)
+  if not write_fn then return nil, writer_err end
+  local pos = append_literal(self, 0, text)
+  self.out_len = pos
+  local result, err = write_fn(self.out_buf, pos)
+  if result == nil and err ~= nil then
+    return nil, err
+  end
+  return pos
+end
+
+function Renderer:enter_alt_screen()
+  local pos, err = emit_now(self, ALT_SCREEN_ENTER)
+  if not pos then return nil, err end
+  self.cur_x = -1
+  self.cur_y = -1
+  self.force_full = true
+  return pos
+end
+
+function Renderer:exit_alt_screen()
+  if self.kitty_keyboard_enabled then
+    local ok, err = self:disable_kitty_keyboard()
+    if not ok then return nil, err end
+  end
+  if self.mouse_enabled then
+    local ok, err = self:disable_mouse()
+    if not ok then return nil, err end
+  end
+  local pos, err = emit_now(self, ALT_SCREEN_EXIT)
+  if not pos then return nil, err end
+  self.cur_x = -1
+  self.cur_y = -1
+  return pos
+end
+
+function Renderer:hide_cursor()
+  local pos, err = emit_now(self, CURSOR_HIDE)
+  if not pos then return nil, err end
+  return pos
+end
+
+function Renderer:show_cursor()
+  local pos, err = emit_now(self, CURSOR_SHOW)
+  if not pos then return nil, err end
+  return pos
+end
+
+function Renderer:enable_mouse()
+  local pos, err = emit_now(self, MOUSE_ENABLE)
+  if not pos then return nil, err end
+  self.mouse_enabled = true
+  return pos
+end
+
+function Renderer:disable_mouse()
+  local pos, err = emit_now(self, MOUSE_DISABLE)
+  if not pos then return nil, err end
+  self.mouse_enabled = false
+  return pos
+end
+
+function Renderer:enable_kitty_keyboard(flags)
+  local number = tonumber(flags)
+  if number == nil then number = 3 end
+  number = math.floor(number)
+  if number < 0 then number = 0 end
+  local sequence = KITTY_KEYBOARD_ENABLE_PREFIX
+    .. tostring(number)
+    .. KITTY_KEYBOARD_ENABLE_SUFFIX
+  local pos, err = emit_now(self, sequence)
+  if not pos then return nil, err end
+  self.kitty_keyboard_enabled = true
+  self.kitty_keyboard_flags = number
+  return pos
+end
+
+function Renderer:disable_kitty_keyboard()
+  local pos, err = emit_now(self, KITTY_KEYBOARD_DISABLE)
+  self.kitty_keyboard_enabled = false
+  self.kitty_keyboard_flags = nil
+  if not pos then return nil, err end
+  return pos
+end
+
+local function update_frame_size(self, cols, rows, xpixel, ypixel)
+  local frame = self.frame
+  if not frame then
+    frame = Frame.new({
+      buffer = self.curr,
+      image_manager = self.image_manager,
+      area = Rect.new(1, 1, cols, rows),
+      cell_px = { w = 8, h = 16 },
+      caps = self.caps,
+      blitter = self.blitter,
+    })
+    self.frame = frame
+  end
+
+  frame.buffer = self.curr
+  frame.image_manager = self.image_manager
+  frame.caps = self.caps
+  frame.blitter = self.blitter
+  if self.image_manager and type(self.image_manager) == "table" then
+    self.image_manager.blitter = self.blitter
+  end
+
+  local area = frame.area
+  if type(area) ~= "table" then
+    area = Rect.new(1, 1, cols, rows)
+    frame.area = area
+  end
+  area.x = 1
+  area.y = 1
+  area.width = cols
+  area.height = rows
+
+  local cw, ch = 8, 16
+  if xpixel and xpixel > 0 and cols > 0 then
+    local v = math.floor(xpixel / cols)
+    if v > 0 then cw = v end
+  end
+  if ypixel and ypixel > 0 and rows > 0 then
+    local v = math.floor(ypixel / rows)
+    if v > 0 then ch = v end
+  end
+
+  local cell_px = frame.cell_px
+  if type(cell_px) ~= "table" then
+    cell_px = { w = cw, h = ch }
+    frame.cell_px = cell_px
+  end
+  cell_px.w = cw
+  cell_px.h = ch
+  frame.cell_w = cw
+  frame.cell_h = ch
+end
+
+function Renderer:draw(terminal_or_size, draw_fn)
+  if type(terminal_or_size) == "function" and draw_fn == nil then
+    draw_fn = terminal_or_size
+    terminal_or_size = nil
+  end
+
+  local cols, rows, xpixel, ypixel
+  local size = terminal_or_size
+  if type(size) == "table" and type(size.get_size) == "function" then
+    local r, c, xp, yp = size:get_size()
+    if r then
+      rows, cols, xpixel, ypixel = r, c, xp, yp
+    end
+  elseif type(size) == "table" then
+    rows = tonumber(size.rows or size.height or size.h)
+    cols = tonumber(size.cols or size.width or size.w)
+    xpixel = tonumber(size.xpixel or size.xpix or size.pixel_width)
+    ypixel = tonumber(size.ypixel or size.ypix or size.pixel_height)
+    if rows == nil or cols == nil then
+      local first = tonumber(size[1])
+      local second = tonumber(size[2])
+      if first and second then
+        cols, rows = first, second
+      end
+    end
+  end
+
+  if cols == nil or rows == nil then
+    cols = self.width
+    rows = self.height
+  end
+  cols = math.max(0, math.floor(tonumber(cols) or 0))
+  rows = math.max(0, math.floor(tonumber(rows) or 0))
+
+  if cols ~= self.width or rows ~= self.height then
+    self:resize(cols, rows)
+  end
+
+  update_frame_size(self, cols, rows, xpixel, ypixel)
+  self.curr:clear()
+  if draw_fn then
+    draw_fn(self.frame)
+  end
+  return self:flush()
+end
+
+function Renderer:teardown()
+  local last_err = nil
+  if self.image_manager and type(self.image_manager.cleanup) == "function" then
+    local sequence, cleanup_err = self.image_manager:cleanup()
+    if sequence and #sequence > 0 then
+      local framed = SYNC_BEGIN .. sequence .. SYNC_END
+      local pos, err = emit_now(self, framed)
+      if not pos then last_err = err end
+    elseif cleanup_err then
+      last_err = cleanup_err
+    end
+  end
+  if self.kitty_keyboard_enabled then
+    local pos, err = self:disable_kitty_keyboard()
+    if not pos then last_err = err end
+  end
+  if self.mouse_enabled then
+    local pos, err = self:disable_mouse()
+    if not pos then last_err = err end
+  end
+  local pos1, err1 = self:show_cursor()
+  if not pos1 then last_err = err1 end
+  local pos2, err2 = self:exit_alt_screen()
+  if not pos2 then last_err = err2 end
+  if last_err then return nil, last_err end
+  return true
+end
+
+function Renderer:flush()
+  local write_fn, writer_err = ensure_write_fn(self)
+  if not write_fn then return nil, writer_err end
+
+  local curr, prev = self.curr, self.prev
+  if curr.width ~= self.width or curr.height ~= self.height then
+    self.width = curr.width
+    self.height = curr.height
+    prev:resize(self.width, self.height)
+    self.force_full = true
+    self.cur_x = -1
+    self.cur_y = -1
+  end
+
+  local width, height = self.width, self.height
+  local force = self.force_full
+  local curr_cells = curr.cells
+  local prev_cells = prev.cells
+  local pos = 0
+  local active = false
+
+  local cur_x, cur_y = self.cur_x, self.cur_y
+  local cur_fg, cur_bg, cur_attrs = self.cur_fg, self.cur_bg, self.cur_attrs
+
+  for y = 0, height - 1 do
+    local row_base = y * width
+    for x = 0, width - 1 do
+      local idx = row_base + x
+      local c = curr_cells[idx]
+      local cell_width = tonumber(c.width) or 0
+
+      if cell_width ~= 0 then
+        local changed = force or not cells_equal(c, prev_cells[idx])
+        if changed then
+          if not active then
+            pos = append_literal(self, pos, SYNC_BEGIN)
+            active = true
+          end
+
+          local cx = x + 1
+          local cy = y + 1
+          if cur_x ~= cx or cur_y ~= cy then
+            pos = append_cursor_move(self, pos, cy, cx)
+            cur_x = cx
+            cur_y = cy
+          end
+
+          local fg = tonumber(c.fg) or 0
+          local bg = tonumber(c.bg) or 0
+          local attrs = tonumber(c.attrs) or 0
+
+          if fg ~= cur_fg or bg ~= cur_bg or attrs ~= cur_attrs then
+            pos = append_literal(self, pos, "\x1b[")
+            local first = true
+            if fg ~= cur_fg then
+              pos, first = append_color_sgr(self, pos, first, true, fg)
+            end
+            if bg ~= cur_bg then
+              pos, first = append_color_sgr(self, pos, first, false, bg)
+            end
+            if attrs ~= cur_attrs then
+              pos, first = append_attrs_sgr(self, pos, first, cur_attrs, attrs)
+            end
+            pos = append_byte(self, pos, 109)
+            cur_fg, cur_bg, cur_attrs = fg, bg, attrs
+          end
+
+          local ch_len = tonumber(c.ch_len) or 0
+          if ch_len > 0 then
+            ensure_cap(self, pos, ch_len)
+            local out_buf = self.out_buf
+            for j = 0, ch_len - 1 do
+              out_buf[pos + j] = c.ch[j]
+            end
+            pos = pos + ch_len
+          else
+            pos = append_byte(self, pos, 32)
+          end
+
+          cur_x = cx + (cell_width > 0 and cell_width or 1)
+          cur_y = cy
+        end
+      end
+    end
+  end
+
+  local manager = self.image_manager
+  if manager and type(manager.diff_and_emit) == "function" then
+    local kgp = manager:diff_and_emit()
+    if type(kgp) == "string" and #kgp > 0 then
+      if not active then
+        pos = append_literal(self, pos, SYNC_BEGIN)
+        active = true
+      end
+      ensure_cap(self, pos, #kgp)
+      ffi.copy(self.out_buf + pos, kgp, #kgp)
+      pos = pos + #kgp
+      cur_x = -1
+      cur_y = -1
+    end
+  end
+
+  self.cur_x = cur_x
+  self.cur_y = cur_y
+  self.cur_fg = cur_fg
+  self.cur_bg = cur_bg
+  self.cur_attrs = cur_attrs
+
+  if not active then
+    self.out_len = 0
+    return 0
+  end
+
+  pos = append_literal(self, pos, SYNC_END)
+  self.out_len = pos
+
+  local result, write_err = write_fn(self.out_buf, pos)
+  if result == nil and write_err ~= nil then
+    return nil, write_err
+  end
+
+  if width > 0 and height > 0 then
+    ffi.copy(prev_cells, curr_cells, width * height * CELL_SIZE)
+  end
+  self.force_full = false
+  return pos
+end
+
+Renderer.render = Renderer.flush
+
+return Renderer

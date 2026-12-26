@@ -1,0 +1,236 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: ${{ matrix.os }} (${{ matrix.expected_shim }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            expected_shim: libmedia_shim.so
+          - os: macos-latest
+            expected_shim: libmedia_shim.dylib
+    env:
+      EXPECTED_SHIM: ${{ matrix.expected_shim }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner diagnostics
+        shell: bash
+        run: |
+          echo "Runner OS: $RUNNER_OS"
+          uname -a
+          uname -m
+          nproc 2>/dev/null || sysctl -n hw.ncpu
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            sw_vers || true
+          fi
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo -E apt-get update
+          sudo -E apt-get install -y \
+            luajit \
+            build-essential \
+            pkg-config \
+            ffmpeg \
+            libavformat-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswscale-dev \
+            python3
+
+      - name: Log Linux toolchain versions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          luajit -v 2>&1 | tee /tmp/luajit-version.txt
+          grep -q "LuaJIT 2.1" /tmp/luajit-version.txt
+          cc --version | head -n 1
+          ffmpeg -version | head -n 1
+          pkg-config --modversion libavformat libavcodec libavutil libswscale
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          brew install luajit ffmpeg pkg-config
+
+      - name: Configure macOS pkg-config and PATH
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pc_path="/opt/homebrew/lib/pkgconfig:/usr/local/lib/pkgconfig"
+          if [ -n "${PKG_CONFIG_PATH:-}" ]; then
+            pc_path="$pc_path:$PKG_CONFIG_PATH"
+          fi
+          echo "PKG_CONFIG_PATH=$pc_path" >> "$GITHUB_ENV"
+          if [ -d /opt/homebrew/bin ]; then
+            echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Log macOS toolchain versions
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          luajit -v 2>&1 | tee /tmp/luajit-version.txt
+          grep -q "LuaJIT 2.1" /tmp/luajit-version.txt
+          cc --version | head -n 1
+          ffmpeg -version | head -n 1
+          pkg-config --modversion libavformat libavcodec libavutil libswscale
+
+      - name: Build libmedia shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          make shim
+          test -f "$EXPECTED_SHIM"
+          ls -l "$EXPECTED_SHIM"
+
+      - name: Verify shim exports media_* symbols
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux)
+              nm -D --defined-only "$EXPECTED_SHIM" | tee /tmp/media-shim-symbols.txt
+              ;;
+            macOS)
+              nm -gU "$EXPECTED_SHIM" | tee /tmp/media-shim-symbols.txt
+              ;;
+            *)
+              echo "Unsupported runner OS: $RUNNER_OS" >&2
+              exit 1
+              ;;
+          esac
+          grep -q "media_" /tmp/media-shim-symbols.txt
+          echo "Verified exported media_* symbols in $EXPECTED_SHIM"
+
+      - name: Compile and run ABI probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          abi_src=""
+          if [ -f tools/dump_abi.c ]; then
+            abi_src="tools/dump_abi.c"
+          elif [ -f dump_abi.c ]; then
+            abi_src="dump_abi.c"
+          fi
+          if [ -z "$abi_src" ]; then
+            echo "No ABI probe source found; skipping."
+            exit 0
+          fi
+          cc -O2 -Wall -Wextra -o /tmp/dump_abi "$abi_src"
+          /tmp/dump_abi | tee /tmp/dump_abi.txt
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            grep -q "^OS: Linux$" /tmp/dump_abi.txt
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            grep -q "^OS: OSX$" /tmp/dump_abi.txt
+            if ! grep -q "^ARCH: arm64$" /tmp/dump_abi.txt; then
+              echo "Expected Apple Silicon arm64 runner, got: $(uname -m)" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Snapshot /dev/shm before tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > /tmp/shm_before.txt
+          if [ -d /dev/shm ]; then
+            find /dev/shm -maxdepth 1 \( -type f -o -type l \) \
+              \( -name 'lt_*' -o -name 'luatui_*' \) -printf '%f\n' 2>/dev/null \
+              | sort > /tmp/shm_before.txt || true
+          fi
+          echo "Pre-existing shared memory segments:"
+          cat /tmp/shm_before.txt
+
+      - name: Run LuaJIT test suite
+        shell: bash
+        env:
+          TERM: xterm-256color
+        run: |
+          set -euo pipefail
+          luajit tests/run.lua
+
+      - name: Run JIT trace and GC audit
+        shell: bash
+        env:
+          CI: 'true'
+          TERM: xterm-256color
+        run: |
+          set -euo pipefail
+          luajit tests/bench_audit.lua
+
+      - name: Check example script syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          for file in examples/*.lua; do
+            [ -f "$file" ] || continue
+            FILE="$file" luajit -e 'local path = assert(os.getenv("FILE")); assert(loadfile(path)); print("syntax ok: " .. path)'
+            found=$((found + 1))
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "No example scripts found" >&2
+            exit 1
+          fi
+          echo "Checked $found example scripts"
+
+      - name: Check for leaked shared memory segments
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > /tmp/shm_after.txt
+          if [ -d /dev/shm ]; then
+            find /dev/shm -maxdepth 1 \( -type f -o -type l \) \
+              \( -name 'lt_*' -o -name 'luatui_*' \) -printf '%f\n' 2>/dev/null \
+              | sort > /tmp/shm_after.txt || true
+          fi
+          echo "Shared memory segments after tests:"
+          cat /tmp/shm_after.txt
+          stray="$(comm -13 /tmp/shm_before.txt /tmp/shm_after.txt || true)"
+          if [ -n "$stray" ]; then
+            echo "::error::Shared memory leak detected; stray segments remain:"
+            printf '%s\n' "$stray" | while IFS= read -r name; do
+              if [ -n "$name" ]; then
+                echo "/dev/shm/$name"
+              fi
+            done
+            exit 1
+          fi
+          echo "No leaked shared memory segments."

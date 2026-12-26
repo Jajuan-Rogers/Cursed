@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+import errno
+import fcntl
+import os
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TIOCSWINSZ = getattr(termios, "TIOCSWINSZ", 0x80087467 if sys.platform == "darwin" else 0x5414)
+TIOCGWINSZ = getattr(termios, "TIOCGWINSZ", 0x40087468 if sys.platform == "darwin" else 0x5413)
+
+CHILD_LUA = r"""
+local root = assert(os.getenv("CURSED_ROOT"), "CURSED_ROOT is not set")
+package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+
+local Terminal = require("src.ffi.terminal")
+local term, term_err = Terminal.new(0, 1)
+if not term then
+  os.stderr:write("TERMINAL_INIT_ERROR " .. tostring(term_err) .. "\n")
+  os.exit(2)
+end
+
+local function out(s)
+  local ok, err = term:write_all(s, #s)
+  if not ok then
+    os.stderr:write("WRITE_ERROR " .. tostring(err) .. "\n")
+    os.exit(3)
+  end
+end
+
+local function size_line(tag)
+  local rows, cols, xpixel, ypixel = term:get_size()
+  if not rows then
+    out(tag .. "_ERROR " .. tostring(cols) .. "\n")
+    os.exit(4)
+  end
+  out(string.format("%s %d %d %d %d\n", tag, rows, cols, xpixel, ypixel))
+end
+
+local ok, err = term:enter_raw_mode()
+if not ok then
+  out("RAW_ERROR " .. tostring(err) .. "\n")
+  os.exit(5)
+end
+
+out("RAW\n")
+size_line("SIZE")
+
+local running = true
+while running do
+  local ev, a, b, c, d = term:poll_events(500)
+  if ev == "resize" and type(a) == "number" then
+    out(string.format("RESIZE %d %d %d %d\n", a, b, c or 0, d or 0))
+  elseif type(ev) == "string" then
+    if ev:find("q", 1, true) then
+      running = false
+    elseif ev:find("s", 1, true) then
+      size_line("SIZE")
+    end
+  elseif ev == nil and a ~= nil then
+    out("ERR " .. tostring(a) .. "\n")
+    running = false
+  end
+end
+
+local exited, exit_err = term:exit_raw_mode()
+if not exited then
+  io.stderr:write("EXIT_ERROR " .. tostring(exit_err) .. "\n")
+  os.exit(6)
+end
+
+out("RESTORED\n")
+term:close()
+os.exit(0)
+"""
+
+
+class PtyReader:
+    def __init__(self, fd):
+        self.fd = fd
+        self.buf = bytearray()
+
+    def read_until(self, marker, proc, timeout):
+        deadline = time.monotonic() + timeout
+        while marker not in self.buf:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"timeout waiting for {marker!r}; buffer={bytes(self.buf)!r}; "
+                    f"child_status={proc.poll()}"
+                )
+            ready, _, _ = select.select([self.fd], [], [], min(remaining, 0.1))
+            if ready:
+                try:
+                    chunk = os.read(self.fd, 4096)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        chunk = b""
+                    else:
+                        raise
+                if not chunk:
+                    status = proc.poll()
+                    if status is not None:
+                        raise AssertionError(
+                            f"child exited with {status} before {marker!r}; "
+                            f"buffer={bytes(self.buf)!r}"
+                        )
+                    continue
+                self.buf.extend(chunk)
+            else:
+                status = proc.poll()
+                if status is not None and not self.buf:
+                    raise AssertionError(
+                        f"child exited with {status} before {marker!r}"
+                    )
+        end = self.buf.index(marker) + len(marker)
+        data = bytes(self.buf[:end])
+        del self.buf[:end]
+        return data
+
+    def read_matching_line(self, prefix, proc, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"timeout waiting for line starting {prefix!r}; "
+                    f"buffer={bytes(self.buf)!r}"
+                )
+            line = self.read_until(b"\n", proc, remaining)
+            if line.startswith(prefix):
+                return line
+
+
+def set_winsize(fd, rows, cols, xpixel=0, ypixel=0):
+    fcntl.ioctl(
+        fd,
+        TIOCSWINSZ,
+        struct.pack("HHHH", rows, cols, xpixel, ypixel),
+    )
+
+
+def get_winsize(fd):
+    raw = fcntl.ioctl(fd, TIOCGWINSZ, b"\x00" * 8)
+    return struct.unpack("HHHH", raw)
+
+
+def cc_number(value):
+    if isinstance(value, bytes):
+        return value[0]
+    return int(value)
+
+
+def parse_dims(line, prefix):
+    parts = line.strip().split()
+    if len(parts) != 5 or parts[0] != prefix.encode():
+        raise AssertionError(f"unexpected {prefix} line: {line!r}")
+    return tuple(int(part) for part in parts[1:])
+
+
+def run_test():
+    master_fd, slave_fd = pty.openpty()
+    script_path = None
+    proc = None
+    try:
+        set_winsize(slave_fd, 24, 80, 800, 600)
+        orig_attrs = termios.tcgetattr(slave_fd)
+
+        fd, script_path = tempfile.mkstemp(
+            prefix="cursed_pty_child_", suffix=".lua", text=True
+        )
+        with os.fdopen(fd, "w") as script:
+            script.write(CHILD_LUA)
+
+        env = dict(os.environ)
+        env["CURSED_ROOT"] = str(ROOT)
+        proc = subprocess.Popen(
+            ["luajit", script_path],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            cwd=str(ROOT),
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+
+        reader = PtyReader(master_fd)
+
+        raw_marker = reader.read_until(b"RAW\n", proc, 10)
+        if b"ERROR" in raw_marker:
+            raise AssertionError(f"child startup failed: {raw_marker!r}")
+
+        raw_attrs = termios.tcgetattr(slave_fd)
+        if raw_attrs == orig_attrs:
+            raise AssertionError("enter_raw_mode did not change termios")
+        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = raw_attrs
+        raw_iflag_clear = (
+            termios.IGNBRK
+            | termios.BRKINT
+            | termios.PARMRK
+            | termios.ISTRIP
+            | termios.INLCR
+            | termios.IGNCR
+            | termios.ICRNL
+            | termios.IXON
+        )
+        if iflag & raw_iflag_clear:
+            raise AssertionError(f"raw mode left iflag bits set: {iflag:#x}")
+        if lflag & (termios.ECHO | termios.ICANON | termios.ISIG | termios.IEXTEN):
+            raise AssertionError(f"raw mode left lflag bits set: {lflag:#x}")
+        if oflag & termios.OPOST:
+            raise AssertionError(f"raw mode left OPOST set: {oflag:#x}")
+        if cflag & termios.CSIZE != termios.CS8 or cflag & termios.PARENB:
+            raise AssertionError(f"raw mode cflag is not CS8/PARENB-clear: {cflag:#x}")
+        if cc_number(cc[termios.VMIN]) != 1:
+            raise AssertionError(
+                f"raw mode VMIN is {cc_number(cc[termios.VMIN])}, expected 1"
+            )
+        if cc_number(cc[termios.VTIME]) != 0:
+            raise AssertionError(
+                f"raw mode VTIME is {cc_number(cc[termios.VTIME])}, expected 0"
+            )
+
+        size_line = reader.read_matching_line(b"SIZE ", proc, 5)
+        size_dims = parse_dims(size_line, "SIZE")
+        if size_dims != (24, 80, 800, 600):
+            raise AssertionError(
+                f"get_size() = {size_dims}, expected initial winsize (24, 80, 800, 600)"
+            )
+        expected_kernel = get_winsize(slave_fd)
+        if size_dims != expected_kernel:
+            raise AssertionError(
+                f"get_size() = {size_dims}, TIOCGWINSZ = {expected_kernel}"
+            )
+
+        new_size = (42, 132, 1320, 840)
+        set_winsize(slave_fd, *new_size)
+        if get_winsize(slave_fd) != new_size:
+            raise AssertionError("TIOCSWINSZ did not update PTY size")
+
+        os.kill(proc.pid, signal.SIGWINCH)
+        resize_line = reader.read_matching_line(b"RESIZE ", proc, 5)
+        resize_dims = parse_dims(resize_line, "RESIZE")
+        if resize_dims != new_size:
+            raise AssertionError(
+                f"poll_events resize = {resize_dims}, expected {new_size}"
+            )
+
+        os.write(master_fd, b"q")
+        restored_marker = reader.read_until(b"RESTORED", proc, 5)
+        if b"ERROR" in restored_marker:
+            raise AssertionError(f"child restore failed: {restored_marker!r}")
+
+        proc.wait(timeout=5)
+        if proc.returncode != 0:
+            raise AssertionError(f"child exited with {proc.returncode}")
+        proc = None
+
+        restored_attrs = termios.tcgetattr(slave_fd)
+        if restored_attrs != orig_attrs:
+            raise AssertionError(
+                "exit_raw_mode did not restore original termios\n"
+                f"expected: {orig_attrs!r}\nactual:   {restored_attrs!r}"
+            )
+    finally:
+        if proc is not None:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        if script_path is not None:
+            try:
+                os.unlink(script_path)
+            except FileNotFoundError:
+                pass
+        os.close(slave_fd)
+        os.close(master_fd)
+
+
+def main():
+    run_test()
+    print("[PASS] test_pty_term.py")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

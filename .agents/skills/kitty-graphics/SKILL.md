@@ -28,7 +28,7 @@ All KGP commands use APC sequences:
    - Example: `\x1b_Ga=T,f=32,s=<w>,v=<h>,i=<id>,m=1;<chunk1>\x1b\\` ... `\x1b_Gm=0;<last_chunk>\x1b\\`
 
 2. **POSIX Shared Memory (`t=s`) — preferred for high-FPS / large images:**
-   - Create a unique name starting with `/` (e.g., `/luatui_kgp_<pid>_<seq>`).
+   - Create a unique name starting with `/` (e.g., `/lt_<pid>_<seq>`).
    - `shm_open(name, O_CREAT | O_RDWR | O_EXCL, 0600)` -> `ftruncate(fd, size)` -> `mmap` -> write pixels -> `munmap` + `close(fd)`.
    - Base64-encode **only the shared memory name** as the payload.
    - Example: `\x1b_Ga=T,f=32,t=s,s=<w>,v=<h>,S=<byte_size>,i=<id>,q=2;<base64(name)>\x1b\\`
