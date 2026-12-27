@@ -259,19 +259,24 @@ def run_test():
         restored_marker = reader.read_until(b"RESTORED", proc, 5)
         if b"ERROR" in restored_marker:
             raise AssertionError(f"child restore failed: {restored_marker!r}")
+        # Darwin can't finish the exit while terminal output is unread.
+        reader.read_until(b"\n", proc, 5)
 
         proc.wait(timeout=5)
         if proc.returncode != 0:
             raise AssertionError(f"child exited with {proc.returncode}")
         proc = None
 
-        restored_attrs = termios.tcgetattr(slave_fd)
+        # Darwin revokes the slave when its session leader exits.
+        restored_attrs = termios.tcgetattr(master_fd)
         if restored_attrs != orig_attrs:
             raise AssertionError(
                 "exit_raw_mode did not restore original termios\n"
                 f"expected: {orig_attrs!r}\nactual:   {restored_attrs!r}"
             )
     finally:
+        # Closing the master first releases a child blocked on unread output.
+        os.close(master_fd)
         if proc is not None:
             proc.kill()
             try:
@@ -284,7 +289,6 @@ def run_test():
             except FileNotFoundError:
                 pass
         os.close(slave_fd)
-        os.close(master_fd)
 
 
 def main():

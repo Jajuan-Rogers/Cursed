@@ -1110,7 +1110,9 @@ local function test_phase5_benchmark()
     frame:render_widget(paragraph, vertical_rects[3])
   end
 
-  for _ = 1, 100 do
+  -- Compiled traces are GC memory (up to ~65 KB here), so the JIT has to settle
+  -- before the measurement or its late traces look like a leak.
+  for _ = 1, 10000 do
     renderer:draw(bench_size, draw_fn)
   end
   collectgarbage("collect")

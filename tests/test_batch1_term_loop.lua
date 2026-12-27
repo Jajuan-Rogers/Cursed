@@ -90,6 +90,12 @@ local function interpreter()
 end
 
 -- PTY harness -----------------------------------------------------------------
+--
+-- Children are session leaders on their PTY. When one exits, Darwin waits for
+-- the terminal's output to drain (not even SIGKILL interrupts that) and then
+-- revokes the slave. So nothing may wait for an exit while output is unread and
+-- the master is open, and termios is read through the master, which reports the
+-- same settings and survives the revoke.
 
 local function open_pty(rows, cols)
   local master = C.posix_openpt(bit.bor(posix.O_RDWR, IS_OSX and 0x20000 or 0x100))
@@ -136,7 +142,7 @@ local function spawn(code, rows, cols)
   f:close()
 
   local master, slave = open_pty(rows or 24, cols or 80)
-  local before = termios_bytes(slave)
+  local before = termios_bytes(master)
   local exe = interpreter()
   local argv = ffi.new("const char *[3]", { exe, script, nil })
   local argv_ptr = ffi.cast("char *const *", argv)
@@ -184,12 +190,13 @@ end
 function Child:output() return table.concat(self.out) end
 function Child:result() return read_file(self.result_path) end
 
-function Child:wait_for(what, predicate, ms)
+-- With drain == false the PTY stays unread.
+function Child:wait_for(what, predicate, ms, drain)
   local deadline = now() + (ms or 5000) / 1000
   while not predicate() do
     check(now() < deadline, "timed out waiting for " .. what
       .. "; result=" .. escaped(self:result()) .. " tail=" .. escaped(self:output():sub(-200)))
-    self:pump(5)
+    if drain == false then sleep_ms(5) else self:pump(5) end
   end
 end
 
@@ -205,10 +212,10 @@ end
 
 function Child:kill(sig) check(C.kill(self.pid, sig) == 0, "kill failed") end
 
-function Child:reap(blocking)
+function Child:reap()
   if self.status then return true end
   local status = ffi.new("int[1]")
-  local pid = C.waitpid(self.pid, status, blocking and 0 or 1)
+  local pid = C.waitpid(self.pid, status, 1) -- WNOHANG
   if pid == self.pid then self.status = status[0] end
   return self.status ~= nil
 end
@@ -231,13 +238,18 @@ function Child:term_signal() return bit.band(self.status, 0x7F) end
 function Child:close()
   if self.closed then return end
   self.closed = true
-  if not self:reap() then
-    C.kill(self.pid, SIGKILL)
-    self:reap(true)
-  end
+  local running = not self:reap()
+  if running then C.kill(self.pid, SIGKILL) end
+  -- Closing the master discards unread output, which lets the child exit.
   if self.master then posix.close(self.master) end
   posix.close(self.slave)
+  local deadline = now() + 5
+  while running and now() < deadline do
+    running = not self:reap()
+    if running then sleep_ms(5) end
+  end
   for i = 1, #self.paths do os.remove(self.paths[i]) end
+  check(not running, "child " .. self.pid .. " survived SIGKILL")
 end
 
 -- An app that logs keys, counts poll_events calls and reports how run() ended.
@@ -528,7 +540,7 @@ for name, sig in pairs({ SIGHUP = SIGHUP, SIGQUIT = SIGQUIT, SIGTERM = SIGTERM, 
     check(child:result():find("end false signal " .. sig, 1, true) ~= nil,
       "run result: " .. escaped(child:result()))
     check(child:output():find("\27[?1049l", 1, true) ~= nil, "alternate screen left")
-    check(termios_bytes(child.slave) == child.before, "termios restored")
+    check(termios_bytes(child.master) == child.before, "termios restored")
   end
 end
 
@@ -561,10 +573,19 @@ end
     end
     sleep_ms(500)
     child:kill(sig)
-    child:wait_exit(1500, false)
+    if IS_OSX then
+      -- run() must return with the terminal still stalled; the exit itself
+      -- can't complete until the output is read.
+      child:wait_for("run() to return", function()
+        return child:result():find("end ", 1, true) ~= nil
+      end, 1500, false)
+      child:wait_exit(1500)
+    else
+      child:wait_exit(1500, false)
+    end
     check(child:result():find("end false signal " .. sig, 1, true) ~= nil,
       "run result: " .. escaped(child:result()))
-    check(termios_bytes(child.slave) == child.before, "termios restored")
+    check(termios_bytes(child.master) == child.before, "termios restored")
     local flags = assert(posix.fcntl(child.slave, posix.F_GETFL))
     check(bit.band(flags, posix.O_NONBLOCK) == 0, "O_NONBLOCK must not leak")
   end
@@ -629,6 +650,7 @@ table.sort(names)
 local failures = {}
 for i = 1, #names do
   local ok, err = xpcall(tests[names[i]], debug.traceback)
+  if not ok then io.stderr:write("[FAIL] ", names[i], "\n") end
   for j = #children, 1, -1 do
     children[j]:close()
     children[j] = nil
