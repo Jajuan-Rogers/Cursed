@@ -353,7 +353,7 @@ end
 function ImageManager:_unlink_segment(name)
   self._shm_total_bytes = self._shm_total_bytes - (self._shm_bytes[name] or 0)
   self._shm_bytes[name] = nil
-  pcall(posix.shm_unlink, name)
+  posix.shm_unlink(name)
 end
 
 -- Makes room for a segment by unlinking the oldest flushed ones. Fails if the
