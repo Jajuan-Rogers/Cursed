@@ -344,8 +344,9 @@ function Renderer.new(a, b, c, d)
     renderer = self,
     pos = 0,
     active = false,
-    append_literal = function(sink, text)
-      local len = #text
+    -- flush() calls the manager's commit() or rollback() after the write.
+    defer_commit = true,
+    append_bytes = function(sink, ptr, len)
       if len <= 0 then return sink.pos end
       local r = sink.renderer
       local p = sink.pos
@@ -354,9 +355,12 @@ function Renderer.new(a, b, c, d)
         sink.active = true
       end
       ensure_cap(r, p, len)
-      ffi.copy(r.out_buf + p, text, len)
+      ffi.copy(r.out_buf + p, ptr, len)
       sink.pos = p + len
       return sink.pos
+    end,
+    append_literal = function(sink, text)
+      return sink:append_bytes(text, #text)
     end,
   }
 
@@ -728,6 +732,8 @@ function Renderer:draw(terminal_or_size, draw_fn)
 
   update_frame_size(self, cols, rows, xpixel, ypixel)
   self.curr:clear()
+  local manager = self.image_manager
+  if manager and manager.begin_frame then manager:begin_frame() end
   if draw_fn then
     draw_fn(self.frame)
   end
@@ -839,6 +845,11 @@ function Renderer:flush()
   local prev_u32 = ffi.cast("const uint32_t *", prev_cells)
   local pos = 0
   local active = false
+  if self._output_desync then
+    -- A failed write may have stopped inside an escape sequence, which would
+    -- swallow the start of this frame.
+    pos = append_literal(self, pos, STRING_TERMINATOR)
+  end
 
   local cur_x, cur_y = self.cur_x, self.cur_y
   local cur_fg, cur_bg, cur_attrs = self.cur_fg, self.cur_bg, self.cur_attrs
@@ -994,6 +1005,8 @@ function Renderer:flush()
   end
 
   local manager = self.image_manager
+  local deferred = manager and type(manager.commit) == "function"
+    and type(manager.rollback) == "function"
   if manager and type(manager.diff_and_emit) == "function" then
     local kgp_sink = self._kgp_sink
     kgp_sink.pos = pos
@@ -1018,6 +1031,7 @@ function Renderer:flush()
   end
 
   if not active then
+    if deferred then manager:commit() end
     self.out_len = 0
     return 0
   end
@@ -1025,8 +1039,9 @@ function Renderer:flush()
   pos = append_literal(self, pos, SYNC_END)
   self.out_len = pos
 
-  local result, write_err = write_fn(self.out_buf, pos)
+  local result, write_err, write_errno = write_fn(self.out_buf, pos)
   if result == false or (result == nil and write_err ~= nil) then
+    if deferred then manager:rollback() end
     self._output_desync = true
     self.cur_x = -1
     self.cur_y = -1
@@ -1034,9 +1049,11 @@ function Renderer:flush()
     self.cur_bg = -1
     self.cur_attrs = -1
     self.force_full = true
-    return nil, write_err or "write failed"
+    return nil, write_err or "write failed", write_errno
   end
 
+  if deferred then manager:commit() end
+  self._output_desync = false
   self.cur_x = cur_x
   self.cur_y = cur_y
   self.cur_fg = cur_fg

@@ -330,8 +330,19 @@ local function test_media_load_image()
   check(bad_id == nil and type(bad_err) == "string", "load_image error path")
 end
 
+-- Reads a segment through shm_open: /dev/shm only exists on Linux.
+local function read_shm(name, len)
+  local fd = assert(posix.shm_open(name, posix.O_RDONLY, 0))
+  local ptr, err = posix.mmap(nil, len, posix.PROT_READ, posix.MAP_SHARED, fd, 0)
+  posix.close(fd)
+  assert(ptr, err)
+  local contents = ffi.string(ptr, len)
+  assert(posix.munmap(ptr, len))
+  return contents
+end
+
 local function test_shm_update_and_free()
-  local manager = ImageManager.new({ tmux_mode = false })
+  local manager = ImageManager.new({ mode = "shm", tmux_mode = false })
   local rgba1 = ffi.new("uint8_t[?]", 16)
   local rgba2 = ffi.new("uint8_t[?]", 16)
   local bytes1 = {}
@@ -354,9 +365,7 @@ local function test_shm_update_and_free()
   local upload_names = extract_shm_names(upload_stream)
   check(#upload_names == 1, "upload should create one shm segment")
   local upload_name = upload_names[1]
-  local f = assert(io.open("/dev/shm" .. upload_name, "rb"))
-  check(f:read("*a") == bytes1, "initial shm content")
-  f:close()
+  check(read_shm(upload_name, #bytes1) == bytes1, "initial shm content")
 
   local updated_id, update_err = manager:update_rgba(1, rgba2, 2, 2)
   check(updated_id == 1, "update_rgba failed: " .. tostring(update_err))
@@ -378,9 +387,7 @@ local function test_shm_update_and_free()
 
   local update_name = base64.decode(update_payload)
   check(update_name:match("^/lt_%d+_%d+$") ~= nil, "update shm name")
-  local uf = assert(io.open("/dev/shm" .. update_name, "rb"))
-  check(uf:read("*a") == bytes2, "updated shm content exact bytes")
-  uf:close()
+  check(read_shm(update_name, #bytes2) == bytes2, "updated shm content exact bytes")
 
   check(manager:free_image(1) == true, "free_image")
   local free_stream = manager:diff_and_emit()
@@ -413,7 +420,7 @@ local function test_video_player_pacing()
   check(player.frames_updated == 1, "frames_updated increments")
   local update_stream = manager:diff_and_emit()
   check(update_stream:find("a=f", 1, true) ~= nil, "tick update uses a=f")
-  check(count_plain(update_stream, "a=f") == 1, "one update transmitted per tick")
+  check(count_plain(update_stream, "a=f,f=32") == 1, "one update transmitted per tick")
 
   local t1 = 1 / 15
   local timeout_next = player:next_timeout_ms(t1)
@@ -447,7 +454,7 @@ local function test_video_player_pacing()
     player.dropped_frames <= dropped_before + 3, "frame drop cap max_frame_skip")
 
   local drop_stream = manager:diff_and_emit()
-  check(count_plain(drop_stream, "a=f") == 1, "drop tick transmits exactly one update")
+  check(count_plain(drop_stream, "a=f,f=32") == 1, "drop tick transmits exactly one update")
   check(drop_stream:find("a=f", 1, true) ~= nil, "dropped tick update command")
 
   local image_id = player.image_id

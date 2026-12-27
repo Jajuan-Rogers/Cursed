@@ -175,6 +175,20 @@ function RunContext:set_video(player)
   return player
 end
 
+-- EIO, EBADF, EPIPE. The terminal writer only reports the message.
+local CLOSED_OUTPUT_ERRNOS = { 5, 9, 32 }
+
+local function is_output_closed(err, errno)
+  if err == "output closed" then return true end
+  for i = 1, #CLOSED_OUTPUT_ERRNOS do
+    local e = CLOSED_OUTPUT_ERRNOS[i]
+    if errno == e or tostring(err):find(posix.strerror(e), 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
 local function collect_caps(opts, term, renderer)
   local caps = opts.caps
   if opts.detect_capabilities ~= false and caps == nil then
@@ -322,6 +336,7 @@ local function TUI_run(opts, app)
         logger = logger,
       }, RunContext)
 
+      local output_err = nil
       local run_ok, run_err = xpcall(function()
         if not renderer then
           renderer = Renderer.new({
@@ -426,7 +441,12 @@ local function TUI_run(opts, app)
           local draw_fn = app.draw or app.render
           if type(draw_fn) ~= "function" then return end
           active_draw_fn = draw_fn
-          renderer:draw(draw_target, draw_wrapper)
+          local drawn, draw_err, draw_errno = renderer:draw(draw_target, draw_wrapper)
+          if not drawn and draw_err ~= nil and is_output_closed(draw_err, draw_errno) then
+            output_err = draw_err
+            ctx.running = false
+            return
+          end
           if renderer.frame then
             ctx.frame = renderer.frame
             if renderer.frame.area then
@@ -594,6 +614,9 @@ local function TUI_run(opts, app)
 
       if not run_ok then
         error(run_err, 0)
+      end
+      if output_err ~= nil then
+        return nil, output_err
       end
       if cleanup_err ~= nil then
         return nil, cleanup_err

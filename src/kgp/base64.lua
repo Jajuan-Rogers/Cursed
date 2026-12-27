@@ -63,22 +63,14 @@ local function source_pointer(src)
   return nil, nil
 end
 
-function M.encode_into(src, src_len, dst)
-  local ptr, implicit_len = source_pointer(src)
-  if not ptr then
-    return nil, "base64.encode_into expects a Lua string or cdata pointer"
-  end
-  if dst == nil then
-    return nil, "base64.encode_into requires a destination buffer"
-  end
-
-  local len, len_err = validate_source_len(src_len, implicit_len, "base64.encode_into")
-  if not len then return nil, len_err end
-
-  local out = ffi.cast("uint8_t *", dst)
-  local i = 0
-  local o = 0
-  local full = len - (len % 3)
+-- Encodes ptr[src_pos .. src_pos + len) to out[dst_pos ..) and returns the end
+-- position in `out`. Taking offsets rather than pointers avoids boxing a cdata
+-- pointer per call. The caller provides uint8_t pointers and enough room.
+function M.encode_at(ptr, src_pos, len, out, dst_pos)
+  local i = src_pos
+  local o = dst_pos
+  local stop = src_pos + len
+  local full = stop - (len % 3)
 
   while i < full do
     local b0 = ptr[i]
@@ -94,7 +86,7 @@ function M.encode_into(src, src_len, dst)
     o = o + 4
   end
 
-  local rem = len - i
+  local rem = stop - i
   if rem == 1 then
     local b0 = ptr[i]
     out[o] = ENCODE_LUT[rshift(b0, 2)]
@@ -113,6 +105,22 @@ function M.encode_into(src, src_len, dst)
   end
 
   return o
+end
+
+function M.encode_into(src, src_len, dst)
+  local ptr, implicit_len = source_pointer(src)
+  if not ptr then
+    return nil, "base64.encode_into expects a Lua string or cdata pointer"
+  end
+  if dst == nil then
+    return nil, "base64.encode_into requires a destination buffer"
+  end
+
+  local len, len_err = validate_source_len(src_len, implicit_len, "base64.encode_into")
+  if not len then return nil, len_err end
+
+  local out = ffi.cast("uint8_t *", dst)
+  return M.encode_at(ptr, 0, len, out, 0)
 end
 
 function M.encode(src, len)

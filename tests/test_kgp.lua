@@ -181,6 +181,17 @@ local function test_direct_chunking()
   check(base64.decode(png_payload) == png, "PNG payload round-trip")
 end
 
+-- Reads a segment through shm_open: /dev/shm only exists on Linux.
+local function read_shm(name, len)
+  local fd = assert(posix.shm_open(name, posix.O_RDONLY, 0))
+  local ptr, err = posix.mmap(nil, len, posix.PROT_READ, posix.MAP_SHARED, fd, 0)
+  posix.close(fd)
+  assert(ptr, err)
+  local contents = ffi.string(ptr, len)
+  assert(posix.munmap(ptr, len))
+  return contents
+end
+
 local function test_shm_transmission()
   local rgba = ffi.new("uint8_t[?]", 64)
   local chars = {}
@@ -191,7 +202,7 @@ local function test_shm_transmission()
   end
   local expected = table.concat(chars)
 
-  local manager = ImageManager.new({ tmux_mode = false })
+  local manager = ImageManager.new({ mode = "shm", tmux_mode = false })
   local shm_name
   local ok, err = xpcall(function()
     local image_id, upload_err = manager:upload_rgba(rgba, 4, 4)
@@ -219,10 +230,7 @@ local function test_shm_transmission()
       "shm name pattern: " .. tostring(shm_name))
     check(#shm_name <= 24, "shm name must be compact: " .. tostring(shm_name))
 
-    local file = assert(io.open("/dev/shm" .. shm_name, "rb"))
-    local contents = file:read("*a")
-    file:close()
-    check(contents == expected, "shm segment contains exact RGBA bytes")
+    check(read_shm(shm_name, #expected) == expected, "shm segment contains exact RGBA bytes")
 
     local cleanup_seq = manager:cleanup()
     check(cleanup_seq == "\x1b_Ga=d,d=A,q=2;\x1b\\", "manager cleanup sequence")
@@ -236,8 +244,7 @@ local function test_shm_transmission()
   end
   if not ok then error(err, 0) end
 
-  local missing = io.open("/dev/shm" .. shm_name, "rb")
-  check(missing == nil, "shm segment should be unlinked after cleanup")
+  check(posix.shm_open(shm_name, posix.O_RDONLY, 0) == nil, "shm segment should be unlinked after cleanup")
 end
 
 local function test_placement_diffing()

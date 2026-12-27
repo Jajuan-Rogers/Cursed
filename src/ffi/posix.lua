@@ -136,34 +136,54 @@ local function ftruncate(fd, length)
   return true
 end
 
+local posix_fallocate = nil
+if platform.name == "linux" then
+  pcall(ffi.cdef, "int posix_fallocate(int fd, off_t offset, off_t len);")
+  local EINTR = constants.EINTR
+
+  -- Unlike the other calls this returns the error number and leaves errno alone.
+  posix_fallocate = function(fd, offset, length)
+    local e
+    repeat
+      e = C.posix_fallocate(fd, offset, length)
+    until e ~= EINTR
+    if e ~= 0 then return nil, strerror(e), e end
+    return true
+  end
+end
+
 local MAP_FAILED = ffi.cast("void *", -1)
-local active_mmaps = {}
+
+-- Live mappings, keyed by page number: mapped addresses are page aligned, so
+-- the key is an exact double even for 57-bit addresses.
+local mmap_len = {}
+-- The pointer object each mapping was returned as. When an address is reused,
+-- this tells the finalizer of a stale pointer that the mapping isn't its own.
+local mmap_owner = setmetatable({}, { __mode = "v" })
 
 local function mmap_key(ptr)
-  return tostring(ffi.cast("void *", ptr))
+  return tonumber(ffi.cast("uintptr_t", ptr) / 4096)
+end
+
+local function finalize_mmap(ptr)
+  local key = mmap_key(ptr)
+  local len = mmap_len[key]
+  if len == nil then return end
+  local owner = mmap_owner[key]
+  if owner ~= nil and not rawequal(owner, ptr) then return end
+  mmap_len[key] = nil
+  mmap_owner[key] = nil
+  C.munmap(ptr, len)
 end
 
 local function mmap(addr, length, prot, flags, fd, offset)
   local ptr = C.mmap(addr, length, prot, flags, fd, offset or 0)
-  if ptr == MAP_FAILED then
-    local e = ffi.errno()
-    return nil, strerror(e), e
-  end
+  if ptr == MAP_FAILED then return fail_errno() end
   local key = mmap_key(ptr)
-  local rec = { active = true, len = length, key = key }
-  local prev = active_mmaps[key]
-  if prev then
-    prev.active = false
-  end
-  active_mmaps[key] = rec
-  return ffi.gc(ptr, function(p)
-    if not rec.active then return end
-    rec.active = false
-    if active_mmaps[rec.key] == rec then
-      active_mmaps[rec.key] = nil
-    end
-    C.munmap(p, rec.len)
-  end)
+  ffi.gc(ptr, finalize_mmap)
+  mmap_len[key] = length
+  mmap_owner[key] = ptr
+  return ptr
 end
 
 local function munmap(addr, length)
@@ -174,11 +194,8 @@ local function munmap(addr, length)
   local vptr = ffi.cast("void *", addr)
   if C.munmap(vptr, length) == -1 then return fail_errno() end
   local key = mmap_key(vptr)
-  local rec = active_mmaps[key]
-  if rec then
-    rec.active = false
-    active_mmaps[key] = nil
-  end
+  mmap_len[key] = nil
+  mmap_owner[key] = nil
   pcall(ffi.gc, addr, nil)
   return true
 end
@@ -257,6 +274,7 @@ local M = {
   shm_open = shm_open,
   shm_unlink = shm_unlink,
   ftruncate = ftruncate,
+  posix_fallocate = posix_fallocate,
   mmap = mmap,
   munmap = munmap,
   close = close,

@@ -27,6 +27,7 @@ end
 
 local base64 = load_relative("src.kgp.base64", "kgp.base64", "base64.lua")
 local posix = load_relative("src.ffi.posix", "ffi.posix", "../ffi/posix.lua")
+local OutBuf = load_relative("src.core.outbuf", "core.outbuf", "../core/outbuf.lua")
 
 local Protocol = {}
 
@@ -162,13 +163,6 @@ local function apc_str(pos, text)
   if len <= 0 then return pos end
   local buf = ensure_apc(pos + len)
   ffi.copy(buf + pos, text, len)
-  return pos + len
-end
-
-local function apc_bytes(pos, ptr, len)
-  if len <= 0 then return pos end
-  local buf = ensure_apc(pos + len)
-  ffi.copy(buf + pos, ptr, len)
   return pos + len
 end
 
@@ -409,7 +403,58 @@ local function resolve_data(data, width, height, opts, fmt)
   return nil, nil, "unsupported image data type: " .. type(data)
 end
 
-function Protocol.transmit_direct(data, width, height, opts)
+-- Options for a=f transfers, shared by both transports: `edit_frame` is the
+-- 1-based frame to write to (without it the terminal appends a new animation
+-- frame); `replace` overwrites the pixels instead of alpha blending onto them.
+
+local function continuation_template(is_frame, use_tmux)
+  local esc = use_tmux and "\x1b\x1b" or "\x1b"
+  local head = (use_tmux and Protocol.TMUX_PREFIX or "") .. esc .. "_G"
+    .. (is_frame and "a=f," or "") .. "m="
+  local text = head .. "0;"
+  local bytes = ffi.new("uint8_t[?]", #text)
+  ffi.copy(bytes, text, #text)
+  return { bytes = bytes, len = #text, more_at = #head }
+end
+
+local CONTINUATION = {
+  [false] = { [false] = continuation_template(false, false),
+              [true] = continuation_template(false, true) },
+  [true] = { [false] = continuation_template(true, false),
+             [true] = continuation_template(true, true) },
+}
+
+local FIRST_CHUNK_OVERHEAD = 256
+local CHUNK_OVERHEAD = 32
+
+local function append_first_header(out, action, fmt, id, w, h, more, use_tmux, opts)
+  if use_tmux then out:append_literal(Protocol.TMUX_PREFIX .. "\x1b") end
+  out:append_literal(Protocol.APC_START)
+  out:append_literal("a=")
+  out:append_literal(action)
+  out:append_literal(",f=")
+  out:append_uint(fmt)
+  out:append_literal(",s=")
+  out:append_uint(w)
+  out:append_literal(",v=")
+  out:append_uint(h)
+  out:append_literal(",i=")
+  out:append_uint(id)
+  if action == "f" then
+    if opts.edit_frame ~= nil then
+      out:append_literal(",r=")
+      out:append_uint(opts.edit_frame)
+    end
+    if opts.replace then out:append_literal(",X=1") end
+  end
+  out:append_literal(more and ",t=d,q=2,m=1;" or ",t=d,q=2,m=0;")
+end
+
+-- Writes chunks to `out`, an OutBuf. Everything after the first header is
+-- written byte-wise at integer offsets so that a multi-megabyte image doesn't
+-- allocate a Lua object per chunk. With `sequences`, each chunk is also
+-- returned as a string and `out` is rewound in between.
+local function write_direct(out, sequences, data, width, height, opts)
   data, width, height, opts = normalize_args(data, width, height, opts)
 
   local action, action_err = resolve_action(opts.action)
@@ -425,60 +470,131 @@ function Protocol.transmit_direct(data, width, height, opts)
   if enc_len > 2147483647 then
     return nil, "encoded image size exceeds maximum"
   end
-  local enc_buf = ffi.new("uint8_t[?]", enc_len > 0 and enc_len or 1)
-  if enc_len > 0 then
-    local written, encode_err = base64.encode_into(ptr, byte_len, enc_buf)
-    if not written then return nil, encode_err end
-  end
 
   local chunk_raw = tonumber(opts.chunk_size)
   local chunk_size = finite(chunk_raw) and math.floor(chunk_raw) or Protocol.MAX_CHUNK_BYTES
   if chunk_size > Protocol.MAX_CHUNK_BYTES then chunk_size = Protocol.MAX_CHUNK_BYTES end
   if chunk_size < 4 then chunk_size = 4 end
-  chunk_size = chunk_size - (chunk_size % 4)
-  if chunk_size < 4 then chunk_size = 4 end
+  local raw_size = math.floor(chunk_size / 4) * 3
+  local chunk_count = byte_len == 0 and 1 or math.ceil(byte_len / raw_size)
 
-  local chunk_count = enc_len == 0 and 1 or math.ceil(enc_len / chunk_size)
-  local tmux_mode = opts.tmux_mode
-  local sequences = {}
+  local start = out.pos
+  local needed = enc_len + FIRST_CHUNK_OVERHEAD + chunk_count * CHUNK_OVERHEAD
+  if sequences then needed = Protocol.MAX_CHUNK_BYTES + FIRST_CHUNK_OVERHEAD end
+  local room, room_err = pcall(out.ensure, out, needed)
+  if not room then return nil, tostring(room_err) end
+
+  local use_tmux = Protocol.should_use_tmux(opts.tmux_mode)
+  local template = CONTINUATION[action == "f"][use_tmux]
+  local head, head_len, more_at = template.bytes, template.len, template.more_at
+  local buf = ffi.cast("uint8_t *", out.buf)
 
   for i = 0, chunk_count - 1 do
-    local offset = i * chunk_size
-    local chunk_len = enc_len - offset
-    if chunk_len < 0 then chunk_len = 0 end
-    if chunk_len > chunk_size then chunk_len = chunk_size end
+    local raw_pos = i * raw_size
+    local raw_len = byte_len - raw_pos
+    if raw_len > raw_size then raw_len = raw_size end
+    local more = i < chunk_count - 1
 
-    local is_last = (i == chunk_count - 1)
-    local m = is_last and 0 or 1
-    local pos = apc_str(0, Protocol.APC_START)
+    local pos
     if i == 0 then
-      pos = apc_str(pos, "a=")
-      pos = apc_str(pos, action)
-      pos = apc_str(pos, ",f=")
-      pos = apc_int(pos, fmt)
-      pos = apc_str(pos, ",s=")
-      pos = apc_int(pos, use_w)
-      pos = apc_str(pos, ",v=")
-      pos = apc_int(pos, use_h)
-      pos = apc_str(pos, ",i=")
-      pos = apc_int(pos, id)
-      pos = apc_str(pos, ",t=d,q=2,m=")
-      pos = apc_int(pos, m)
+      append_first_header(out, action, fmt, id, use_w, use_h, more, use_tmux, opts)
+      pos = out.pos
     else
-      pos = apc_str(pos, "m=")
-      pos = apc_int(pos, m)
+      pos = out.pos
+      for k = 0, head_len - 1 do buf[pos + k] = head[k] end
+      if more then buf[pos + more_at] = 49 end
+      pos = pos + head_len
     end
-    pos = apc_byte(pos, 59)
-    if chunk_len > 0 then
-      pos = apc_bytes(pos, enc_buf + offset, chunk_len)
-    end
-    pos = apc_str(pos, Protocol.APC_END)
-    sequences[i + 1] = finalize_apc_buf(pos, tmux_mode)
-  end
 
+    pos = base64.encode_at(ptr, raw_pos, raw_len, buf, pos)
+
+    if use_tmux then
+      buf[pos] = 27
+      pos = pos + 1
+    end
+    buf[pos] = 27
+    buf[pos + 1] = 92
+    pos = pos + 2
+    if use_tmux then
+      buf[pos] = 27
+      buf[pos + 1] = 92
+      pos = pos + 2
+    end
+
+    if sequences then
+      sequences[i + 1] = ffi.string(buf + start, pos - start)
+      pos = start
+    end
+    out.pos = pos
+    out.len = pos
+  end
+  return out.pos - start
+end
+
+-- Appends the chunked t=d transfer to `out` (an OutBuf) without creating Lua
+-- strings. Returns the number of bytes written; on error nothing is written.
+function Protocol.write_direct(out, data, width, height, opts)
+  return write_direct(out, nil, data, width, height, opts)
+end
+
+local string_out = OutBuf.new(Protocol.MAX_CHUNK_BYTES + FIRST_CHUNK_OVERHEAD)
+
+function Protocol.transmit_direct(data, width, height, opts)
+  local sequences = {}
+  string_out:reset()
+  local written, err = write_direct(string_out, sequences, data, width, height, opts)
+  if not written then return nil, err end
   return table.concat(sequences), sequences
 end
 
+-- Creates a shared memory segment holding a copy of `len` bytes from `ptr` and
+-- returns its name. On failure nothing is left behind.
+function Protocol.create_shm(ptr, len)
+  local pid = posix.getpid()
+  local flags = bor(posix.O_CREAT, posix.O_RDWR, posix.O_EXCL)
+  local fd, name, last_err, last_errno
+
+  for _ = 1, 16 do
+    shm_seq = shm_seq + 1
+    name = format_shm_name(pid, shm_seq)
+    fd, last_err, last_errno = posix.shm_open(name, flags, 384)
+    if fd then break end
+    if last_errno ~= posix.EEXIST then return nil, last_err, last_errno end
+  end
+  if not fd then
+    return nil, last_err or "failed to create shared memory segment", last_errno
+  end
+
+  local ok, err, errno = posix.ftruncate(fd, len)
+  if ok and posix.posix_fallocate then
+    -- ftruncate leaves the segment sparse, so on a full /dev/shm the copy
+    -- below would die with SIGBUS. Reserving the pages fails cleanly instead.
+    ok, err, errno = posix.posix_fallocate(fd, 0, len)
+  end
+  if ok then
+    local mapped
+    mapped, err, errno = posix.mmap(
+      nil, len, bor(posix.PROT_READ, posix.PROT_WRITE), posix.MAP_SHARED, fd, 0
+    )
+    ok = mapped ~= nil
+    if ok then
+      ffi.copy(mapped, ptr, len)
+      ok, err, errno = posix.munmap(mapped, len)
+    end
+  end
+
+  local closed, close_err, close_errno = posix.close(fd)
+  if ok and not closed then
+    ok, err, errno = nil, close_err, close_errno
+  end
+  if not ok then
+    posix.shm_unlink(name)
+    return nil, err, errno
+  end
+  return name
+end
+
+-- Returns the sequence, the segment name and the segment size.
 function Protocol.transmit_shm(data, width, height, opts)
   data, width, height, opts = normalize_args(data, width, height, opts)
 
@@ -494,65 +610,8 @@ function Protocol.transmit_shm(data, width, height, opts)
     return nil, "cannot create shared memory image with zero bytes"
   end
 
-  local pid = posix.getpid()
-  local flags = bor(posix.O_CREAT, posix.O_RDWR, posix.O_EXCL)
-  local fd, name, last_err
-
-  for _ = 1, 16 do
-    shm_seq = shm_seq + 1
-    name = format_shm_name(pid, shm_seq)
-    local opened, open_err, open_errno = posix.shm_open(name, flags, 384)
-    if opened then
-      fd = opened
-      break
-    end
-    last_err = open_err
-    if open_errno ~= posix.EEXIST then
-      return nil, open_err
-    end
-  end
-
-  if not fd then
-    return nil, last_err or "failed to create shared memory segment"
-  end
-
-  local ok, err = posix.ftruncate(fd, byte_len)
-  if not ok then
-    posix.close(fd)
-    posix.shm_unlink(name)
-    return nil, err
-  end
-
-  local mapped, map_err = posix.mmap(
-    nil, byte_len,
-    bor(posix.PROT_READ, posix.PROT_WRITE),
-    posix.MAP_SHARED,
-    fd, 0
-  )
-  if not mapped then
-    posix.close(fd)
-    posix.shm_unlink(name)
-    return nil, map_err
-  end
-
-  if type(data) == "string" then
-    ffi.copy(mapped, data, byte_len)
-  else
-    ffi.copy(mapped, data_ptr, byte_len)
-  end
-
-  local unmapped, unmap_err = posix.munmap(mapped, byte_len)
-  if not unmapped then
-    posix.close(fd)
-    posix.shm_unlink(name)
-    return nil, unmap_err
-  end
-
-  local closed, close_err = posix.close(fd)
-  if not closed then
-    posix.shm_unlink(name)
-    return nil, close_err
-  end
+  local name, shm_err, shm_errno = Protocol.create_shm(data_ptr, byte_len)
+  if not name then return nil, shm_err, shm_errno end
 
   local encoded_name, encode_err = base64.encode(name)
   if not encoded_name then
@@ -573,11 +632,18 @@ function Protocol.transmit_shm(data, width, height, opts)
   pos = apc_int(pos, use_h)
   pos = apc_str(pos, ",i=")
   pos = apc_int(pos, id)
+  if action == "f" then
+    if opts.edit_frame ~= nil then
+      pos = apc_str(pos, ",r=")
+      pos = apc_int(pos, opts.edit_frame)
+    end
+    if opts.replace then pos = apc_str(pos, ",X=1") end
+  end
   pos = apc_str(pos, ",q=2;")
   pos = apc_str(pos, encoded_name)
   pos = apc_str(pos, Protocol.APC_END)
 
-  return finalize_apc_buf(pos, opts.tmux_mode), name
+  return finalize_apc_buf(pos, opts.tmux_mode), name, byte_len
 end
 
 function Protocol.transmit(data, width, height, opts)
