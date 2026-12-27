@@ -1,45 +1,28 @@
-
----
-
-### 3. `.agents/skills/kitty-graphics/SKILL.md`
-```markdown
 ---
 name: kitty-graphics
-description: Exact protocol specification for Kitty Graphics Protocol (KGP) image transmission, shared memory, placement, and cleanup.
-triggers:
-  - kgp
-  - kitty
-  - image
-  - shm
-  - graphics
+description: Kitty Graphics Protocol (KGP) reference for image/video transmission (direct t=d vs POSIX SHM t=s), frame replacement (a=f), placement IDs, cleanup, and tmux passthrough. Load when editing KGP, SHM, video, or image rendering code.
 ---
 
 # Kitty Graphics Protocol (KGP) Reference
 
 ## Escape Sequence Format
-All KGP commands use APC sequences:
-`\x1b_G<key=value,...>;<payload>\x1b\\`
+All KGP commands use APC sequences: `\x1b_G<key=value,...>;<payload>\x1b\\`
 
 ## Transmission Modes
-1. **Direct Base64 (`t=d`) — fallback / small images:**
-   - Base64-encode raw pixel data (`f=32` for RGBA, `f=24` for RGB, or `f=100` for PNG).
-   - Split payload into **<= 4096-byte chunks** (must be multiples of 4, except the final chunk).
-   - First chunk carries metadata + `m=1`; intermediate chunks carry only `m=1`; final chunk carries `m=0`.
-   - Example: `\x1b_Ga=T,f=32,s=<w>,v=<h>,i=<id>,m=1;<chunk1>\x1b\\` ... `\x1b_Gm=0;<last_chunk>\x1b\\`
+1. **Direct Base64 (`t=d`) — default unless `caps.kgp_shm` probe succeeds:**
+   - Base64-encode raw pixel data (`f=32` RGBA, `f=24` RGB, `f=100` PNG) into reusable scratch buffers (zero per-frame Lua string churn).
+   - Chunk payload to **<= 4096 bytes** (multiples of 4 except final chunk).
+   - First chunk carries metadata + `m=1`; continuations carry `m=1` (and `a=f` for frame updates); final chunk carries `m=0`.
+2. **POSIX Shared Memory (`t=s`) — only when `caps.kgp_shm` probe confirms terminal readability:**
+   - Unique name starting with `/` (`/lt_<pid>_<seq>`).
+   - `shm_open(name, O_CREAT | O_RDWR | O_EXCL, 0600)` -> **`posix_fallocate`** (never bare `ftruncate`, to prevent `SIGBUS` when `/dev/shm` is full) -> `mmap` -> write pixels -> `munmap` + `close(fd)`. Fall back to direct mode on `ENOSPC`.
+   - Base64-encode **only the SHM name** as payload; cap active SHM ring bytes and track `ffi.gc` fallback (shared finalizer, no per-`mmap` closures).
 
-2. **POSIX Shared Memory (`t=s`) — preferred for high-FPS / large images:**
-   - Create a unique name starting with `/` (e.g., `/lt_<pid>_<seq>`).
-   - `shm_open(name, O_CREAT | O_RDWR | O_EXCL, 0600)` -> `ftruncate(fd, size)` -> `mmap` -> write pixels -> `munmap` + `close(fd)`.
-   - Base64-encode **only the shared memory name** as the payload.
-   - Example: `\x1b_Ga=T,f=32,t=s,s=<w>,v=<h>,S=<byte_size>,i=<id>,q=2;<base64(name)>\x1b\\`
-   - Kitty unlinks the shared memory object after reading it.
-
-## Placement, Z-Index & Cleanup
-- **Suppress terminal responses** in production rendering with `q=2` (suppresses both OK and error responses so they don't pollute stdin). Use `q=1` only when probing KGP support.
-- **Explicit IDs:** Always assign an image ID (`i=<uint32>`) and placement ID (`p=<uint32>`) so images can be moved or deleted cleanly on resize/redraw.
-- **Cursor positioning:** Move cursor to `(row, col)` with `\x1b[<row>;<col>H` before emitting `a=p` (or `a=T`), and specify cell bounds with `c=<cols>,r=<rows>`.
-- **Delete on resize / unmount:**
-  - Delete specific placement: `\x1b_Ga=d,d=i,i=<id>,p=<pid>,q=2;\x1b\\`
-  - Delete all images on screen: `\x1b_Ga=d,d=A,q=2;\x1b\\`
-- **Tmux passthrough:** If `$TMUX` is set, wrap the APC sequence in `\x1bPtmux;...\x1b\\` and double every `\x1b` inside the payload.
+## Frame Updates, Placement & Cleanup
+- **In-place frame replacement:** Use `a=f,r=1,X=1` (with `a=f` on continuation chunks) so animations replace frame 1 without leaking frame buffers.
+- **Suppress responses in production:** `q=2` (use `q=1` only for capability probing).
+- **Explicit IDs:** Key placements by `(image_id, placement_id)` (`i=<u32>,p=<u32>`). Position cursor with `\x1b[<row>;<col>H` and specify `c=<cols>,r=<rows>`.
+- **Commit state post-write:** Only advance KGP tracking state after the write succeeds; emit an abort on retry after partial/broken uploads.
+- **Cleanup:** Delete placement with `a=d,d=i,i=<id>,p=<pid>,q=2`; delete all with `a=d,d=A,q=2`.
+- **Tmux passthrough:** If `$TMUX` is set, wrap in `\x1bPtmux;...\x1b\\` and double every `\x1b` inside the payload.
 

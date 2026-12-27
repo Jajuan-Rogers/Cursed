@@ -1,0 +1,104 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Default primary model: Opus 5.6 at medium effort (#medium variant)
+  "model": "anthropic/claude-opus-5-6#medium",
+
+  // Cheap model for lightweight background tasks (titles, summaries, etc.)
+  "small_model": "deepseek/deepseek-flash",
+
+  // Context compaction: keep recent 15k tokens, compact at 80% full,
+  // and disable speculative background summaries so you don't pay for
+  // summaries you never end up needing.
+  "compaction": {
+    "auto": true,
+    "keep": { "tokens": 15000 },
+    "buffer": "20%",
+    "background": false
+  },
+
+  // Global permissions (ordered; last matching rule wins).
+  // Mechanically protects `main` and prevents runaway parallel luajit storms.
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "allow" },
+
+    // Protect secrets
+    { "action": "read", "resource": "*.env", "effect": "ask" },
+    { "action": "read", "resource": "*.env.*", "effect": "ask" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+
+    // Hard-block touching `main` (Cursed rule: devel only)
+    { "action": "shell", "resource": "git checkout main*", "effect": "deny" },
+    { "action": "shell", "resource": "git switch main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * main*", "effect": "deny" },
+    { "action": "shell", "resource": "git push origin main*", "effect": "deny" },
+    { "action": "shell", "resource": "git merge *main*", "effect": "deny" },
+
+    // Ask before destructive git resets or force pushes
+    { "action": "shell", "resource": "git push *--force*", "effect": "ask" },
+    { "action": "shell", "resource": "git push *-f*", "effect": "ask" },
+    { "action": "shell", "resource": "git reset --hard*", "effect": "ask" }
+  ],
+
+  // Agent routing & mechanical step caps
+  "agents": {
+    // Primary coding agent: capped at 35 steps so it cannot spiral for an hour
+    "build": {
+      "mode": "primary",
+      "steps": 35
+    },
+
+    // Planning agent: read-only analysis before big batches
+    "plan": {
+      "mode": "primary",
+      "steps": 15
+    },
+
+    // Cheap, bounded codebase search subagent
+    "explore": {
+      "mode": "subagent",
+      "model": "deepseek/deepseek-flash",
+      "steps": 12
+    },
+
+    // Dedicated read-only test/benchmark runner on DeepSeek:
+    // Cannot edit source files, runs in a fresh child context,
+    // and returns only concise pass/fail + NYI + GC delta summaries to Opus.
+    "tester": {
+      "mode": "subagent",
+      "description": "Runs Cursed builds, tests/run.lua, bench_audit.lua, ABI/version checks, and /dev/shm leak checks sequentially. Never edits source files.",
+      "model": "deepseek/deepseek-flash",
+      "steps": 10,
+      "prompt": "Run requested builds, tests, and benchmarks strictly sequentially (never fan out parallel luajit jobs with & or xargs -P). Redirect noisy output to a temp file via mktemp, preserve exit codes, clean up temp logs, and return only: command + exit status, pass/fail totals, exact failing lines / NYI count / max GC delta, and any leaked /dev/shm/lt_* entries. Do not edit source files.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" }
+      ]
+    },
+
+    // Never pay Opus rates for housekeeping or context compaction
+    "compaction": {
+      "model": "deepseek/deepseek-flash"
+    },
+    "title": {
+      "model": "deepseek/deepseek-flash"
+    },
+    "summary": {
+      "model": "deepseek/deepseek-flash"
+    }
+  },
+
+  // Hugging Face MCP: scoped to Jobs + Sandboxes only, disabled by default
+  // so it adds 0 tokens until you flip `enabled: true` for remote compute.
+  // OpenCode Code Mode is on by default, keeping MCP schemas off the native tool list.
+  "mcp": {
+    "servers": {
+      "huggingface": {
+        "type": "remote",
+        "url": "https://huggingface.co/mcp?login&mix=jobs,sandbox&gradio=none",
+        "enabled": false
+      }
+    }
+  }
+}
+
