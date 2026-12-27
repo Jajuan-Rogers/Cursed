@@ -179,7 +179,7 @@ local function test_color_math()
 
   local rc = RasterCanvas.new(256, 1)
   for i = 0, 255 do
-    rc:heatmap_tile(i, 0, 1, 1, i / 255, grad.ptr)
+    rc:heatmap_tile(i, 0, 1, 1, i / 255, grad.ptr, grad.steps)
   end
   for i = 0, 255 do
     local pr, pg, pb, pa = rc:get_pixel(i, 0)
@@ -193,7 +193,8 @@ local function test_color_math()
   local xr, xg, xb, xa = rc2:get_pixel(1, 1)
   check(xa == 255, "RasterCanvas accepts gradient object")
   local tmp = RasterCanvas.new(1, 1)
-  check(tmp:heatmap_tile(0, 0, 1, 1, 0.5, grad.ptr), "RasterCanvas LUT ptr")
+  check(tmp:heatmap_tile(0, 0, 1, 1, 0.5, grad.ptr, grad.steps),
+    "RasterCanvas LUT ptr")
   check(tonumber(tmp.buf[3]) == 255, "RasterCanvas LUT alpha")
 
   local buffer = tui.Buffer.new(40, 12)
@@ -205,7 +206,7 @@ local function test_color_math()
   })
   local chart = Chart.new({ backend = "sextant" })
   chart:heatmap({ { 0, 0.5, 1 }, { 0.25, 0.75, 0.5 } }, {
-    colormap = grad.ptr, min = 0, max = 1, rows = 2, cols = 3,
+    colormap = grad.ptr, colormap_steps = grad.steps, min = 0, max = 1, rows = 2, cols = 3,
   })
   check(chart:render(frame, tui.Rect.new(1, 1, 40, 12)) == true,
     "Chart accepts gradient LUT ptr")

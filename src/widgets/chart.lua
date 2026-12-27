@@ -128,6 +128,7 @@ local function resolve_colormap_lut(self, series)
   local spec, steps = series.colormap, series.colormap_steps
   if spec == nil then spec, steps = self.colormap, self.colormap_steps end
   local lut, count = RasterCanvas.resolve_lut(spec, steps)
+  if not lut then return nil, count end
   return ffi.cast("const uint8_t *", lut), count
 end
 
@@ -464,22 +465,34 @@ local function draw_buffer_text(buffer, x, y, text, max_w, fg, bg, attrs)
   return true
 end
 
-local function ascii_put(buffer, x, y, ascii_byte, fg, bg, attrs)
+-- `pen` holds the target buffer, plot origin and base style. Coordinates are
+-- 0-based plot cells. Passing one object instead of its fields keeps the number
+-- of live values in the per-sample loops low enough for LuaJIT to compile them.
+local function ascii_put(pen, col, row, ascii_byte, fg)
+  local buffer = pen.buffer
+  local x = pen.x0 + col
+  local y = pen.y0 + row
   if x < 1 or y < 1 or x > buffer.width or y > buffer.height then return end
-  if ascii_byte < 0 or ascii_byte > 127 then ascii_byte = 63 end
-  buffer:set_cell(x, y, CHAR_STRINGS[ascii_byte], fg, bg, attrs, 1)
+  buffer:set_cell(x, y, CHAR_STRINGS[ascii_byte], fg, pen.bg, pen.attrs, 1)
 end
 
-local function ascii_line(buffer, x0, y0, x1, y1, ascii_byte, fg, bg, attrs)
-  local x = x0
-  local y = y0
-  local dx = math.abs(x1 - x0)
-  local sx = x0 < x1 and 1 or -1
-  local dy = -math.abs(y1 - y0)
-  local sy = y0 < y1 and 1 or -1
+local function ascii_hline(pen, c0, c1, row, ascii_byte, fg)
+  for col = c0, c1 do ascii_put(pen, col, row, ascii_byte, fg) end
+end
+
+local function ascii_vline(pen, col, r0, r1, ascii_byte, fg)
+  if r0 > r1 then r0, r1 = r1, r0 end
+  for row = r0, r1 do ascii_put(pen, col, row, ascii_byte, fg) end
+end
+
+local function ascii_line(pen, x, y, x1, y1, ascii_byte, fg)
+  local dx = math.abs(x1 - x)
+  local sx = x < x1 and 1 or -1
+  local dy = -math.abs(y1 - y)
+  local sy = y < y1 and 1 or -1
   local err = dx + dy
   for _ = 1, dx - dy + 1 do
-    ascii_put(buffer, x, y, ascii_byte, fg, bg, attrs)
+    ascii_put(pen, x, y, ascii_byte, fg)
     if x == x1 and y == y1 then break end
     local e2 = 2 * err
     if e2 >= dy then
@@ -625,6 +638,7 @@ function Chart.new(a, b)
     _active_cy = nil,
     _ascii_scale_x = 0,
     _ascii_scale_y = 0,
+    _ascii_pen = { buffer = nil, x0 = 1, y0 = 1, bg = 0, attrs = 0 },
     _cursor_pixels = false,
   }, Chart)
 
@@ -1266,8 +1280,9 @@ function Chart:set_axes(enabled)
   return self
 end
 
--- `steps` is the number of RGBA entries behind a raw LUT pointer. Gradient
--- objects and cdata arrays carry their own length.
+-- `steps` is the number of RGBA entries behind a raw LUT pointer, and is required
+-- for one: render() returns nil and an error otherwise. Gradient objects and
+-- cdata arrays carry their own length.
 function Chart:set_colormap(name, steps)
   self.colormap = name or "viridis"
   self.colormap_steps = steps
@@ -2091,51 +2106,133 @@ local function render_braille_backend(self, frame, xmin, xmax, ymin, ymax, pw, p
   return canvas:render(frame, pr, self._braille_paint)
 end
 
+-- Fills _map_x/_map_y with 0-based plot columns and rows, or GAP.
+local function map_ascii_points(self, xarr, yarr, data, n, xmin, ymin, pw, ph)
+  local map_x, map_y = self._map_x, self._map_y
+  local sx, sy = self._ascii_scale_x, self._ascii_scale_y
+  for i = 1, n do
+    local x, y = point_at(xarr, yarr, data, i)
+    x, y = finite(x), finite(y)
+    if x and y then
+      map_x[i] = ascii_map(x, xmin, sx, pw)
+      map_y[i] = ph - 1 - ascii_map(y, ymin, sy, ph)
+    else
+      map_x[i] = GAP
+      map_y[i] = GAP
+    end
+  end
+end
+
+local function ascii_draw_points(self, pen, n, ascii_byte, fg)
+  local map_x, map_y = self._map_x, self._map_y
+  for i = 1, n do
+    local col, row = map_x[i], map_y[i]
+    if col == col then ascii_put(pen, col, row, ascii_byte, fg) end
+  end
+end
+
+local function ascii_draw_path(self, pen, n, ascii_byte, fg)
+  local map_x, map_y = self._map_x, self._map_y
+  local prev_c, prev_r = GAP, GAP
+  for i = 1, n do
+    local col, row = map_x[i], map_y[i]
+    if col == col then
+      if prev_c == prev_c then
+        ascii_line(pen, prev_c, prev_r, col, row, ascii_byte, fg)
+      else
+        ascii_put(pen, col, row, ascii_byte, fg)
+      end
+    end
+    prev_c, prev_r = col, row
+  end
+end
+
+local function ascii_draw_area(self, pen, n, ascii_byte, fg, base_row)
+  local map_x, map_y = self._map_x, self._map_y
+  local prev_c, prev_r = GAP, GAP
+  for i = 1, n do
+    local col, row = map_x[i], map_y[i]
+    if col == col then
+      ascii_vline(pen, col, row, base_row, 58, fg)
+      if prev_c == prev_c then
+        ascii_line(pen, prev_c, prev_r, col, row, ascii_byte, fg)
+      else
+        ascii_put(pen, col, row, ascii_byte, fg)
+      end
+    end
+    prev_c, prev_r = col, row
+  end
+end
+
+local function ascii_draw_steps(self, pen, n, ascii_byte, fg)
+  local map_x, map_y = self._map_x, self._map_y
+  local prev_c, prev_r = GAP, GAP
+  for i = 1, n do
+    local col, row = map_x[i], map_y[i]
+    if col == col then
+      if prev_c == prev_c then
+        ascii_line(pen, prev_c, prev_r, col, prev_r, ascii_byte, fg)
+        ascii_line(pen, col, prev_r, col, row, ascii_byte, fg)
+      else
+        ascii_put(pen, col, row, ascii_byte, fg)
+      end
+    end
+    prev_c, prev_r = col, row
+  end
+end
+
+local function ascii_draw_bars(self, pen, n, fg, base_row, pw)
+  local map_x, map_y = self._map_x, self._map_y
+  local half_w = n > 1 and math.max(1, math.floor(pw / n * 0.4)) or 0
+  for i = 1, n do
+    local col, row = map_x[i], map_y[i]
+    if col == col then
+      for cc = math.max(0, col - half_w), math.min(pw - 1, col + half_w) do
+        ascii_vline(pen, cc, row, base_row, 35, fg)
+      end
+    end
+  end
+end
+
 local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
-  local buffer = frame.buffer
-  local px0, py0 = self._plot_x, self._plot_y
   local span_x = xmax - xmin
   local span_y = ymax - ymin
   local sx = pw > 1 and (pw - 1) / span_x or 0
   local sy = ph > 1 and (ph - 1) / span_y or 0
   self._ascii_scale_x, self._ascii_scale_y = sx, sy
-  local base_fg, base_bg, base_attrs = Common.style_parts(self.style)
+  local _, base_bg, base_attrs = Common.style_parts(self.style)
+  local pen = self._ascii_pen
+  pen.buffer = frame.buffer
+  pen.x0, pen.y0 = self._plot_x, self._plot_y
+  pen.bg, pen.attrs = base_bg, base_attrs
 
   if self.show_grid then
     for i = 1, self._x_tick_count do
       local v = self._x_tick_vals[i]
       if v >= xmin and v <= xmax then
         local col = ascii_map(v, xmin, sx, pw)
-        for r = 0, ph - 1 do
-          ascii_put(buffer, px0 + col, py0 + r, 46, GRID_COLOR, base_bg, base_attrs)
-        end
+        ascii_vline(pen, col, 0, ph - 1, 46, GRID_COLOR)
       end
     end
     for i = 1, self._y_tick_count do
       local v = self._y_tick_vals[i]
       if v >= ymin and v <= ymax then
         local row = ph - 1 - ascii_map(v, ymin, sy, ph)
-        for c = 0, pw - 1 do
-          ascii_put(buffer, px0 + c, py0 + row, 46, GRID_COLOR, base_bg, base_attrs)
-        end
+        ascii_hline(pen, 0, pw - 1, row, 46, GRID_COLOR)
       end
     end
   end
   local axis_col, axis_row = nil, nil
   if self.show_axes and xmin <= 0 and xmax >= 0 then
     axis_col = ascii_map(0, xmin, sx, pw)
-    for r = 0, ph - 1 do
-      ascii_put(buffer, px0 + axis_col, py0 + r, 124, AXIS_COLOR, base_bg, base_attrs)
-    end
+    ascii_vline(pen, axis_col, 0, ph - 1, 124, AXIS_COLOR)
   end
   if self.show_axes and ymin <= 0 and ymax >= 0 then
     axis_row = ph - 1 - ascii_map(0, ymin, sy, ph)
-    for c = 0, pw - 1 do
-      ascii_put(buffer, px0 + c, py0 + axis_row, 45, AXIS_COLOR, base_bg, base_attrs)
-    end
+    ascii_hline(pen, 0, pw - 1, axis_row, 45, AXIS_COLOR)
   end
   if axis_col and axis_row then
-    ascii_put(buffer, px0 + axis_col, py0 + axis_row, 43, AXIS_COLOR, base_bg, base_attrs)
+    ascii_put(pen, axis_col, axis_row, 43, AXIS_COLOR)
   end
 
   for si = 1, self.series_count do
@@ -2174,7 +2271,7 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
               if v then
                 local idx = heat_index(v, min_v, max_v, #ASCII_RAMP) + 1
                 local ch = byte(ASCII_RAMP, idx)
-                ascii_put(buffer, px0 + c, py0 + r, ch, color, base_bg, base_attrs)
+                ascii_put(pen, c, r, ch, color)
               end
             end
           end
@@ -2201,58 +2298,17 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
         local baseline = finite(series.baseline)
         if not baseline then baseline = finite(self.baseline) or 0 end
         local base_row = ph - 1 - ascii_map(baseline, ymin, sy, ph)
-        local prev = false
-        local prev_c, prev_r = 0, 0
-        local half_w = n > 1 and math.max(1, math.floor(pw / n * 0.4)) or 0
-        for i = 1, n do
-          local x, y = point_at(xarr, yarr, data, i)
-          local fx, fy = finite(x), finite(y)
-          if fx and fy then
-            local col = ascii_map(fx, xmin, sx, pw)
-            local row = ph - 1 - ascii_map(fy, ymin, sy, ph)
-            if st == "line" or st == "area" then
-              if st == "area" then
-                local r0 = row < base_row and row or base_row
-                local r1 = row > base_row and row or base_row
-                for rr = r0, r1 do
-                  ascii_put(buffer, px0 + col, py0 + rr, 58, color, base_bg, base_attrs)
-                end
-              end
-              if prev then
-                ascii_line(buffer, px0 + prev_c, py0 + prev_r,
-                  px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
-              else
-                ascii_put(buffer, px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
-              end
-              prev_c, prev_r, prev = col, row, true
-            elseif st == "step" then
-              if prev then
-                ascii_line(buffer, px0 + prev_c, py0 + prev_r,
-                  px0 + col, py0 + prev_r, mbyte, color, base_bg, base_attrs)
-                ascii_line(buffer, px0 + col, py0 + prev_r,
-                  px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
-              else
-                ascii_put(buffer, px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
-              end
-              prev_c, prev_r, prev = col, row, true
-            elseif st == "scatter" then
-              ascii_put(buffer, px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
-            elseif st == "histogram" then
-              local r0 = row < base_row and row or base_row
-              local r1 = row > base_row and row or base_row
-              local c0 = math.max(0, col - half_w)
-              local c1 = math.min(pw - 1, col + half_w)
-              for cc = c0, c1 do
-                for rr = r0, r1 do
-                  ascii_put(buffer, px0 + cc, py0 + rr, 35, color, base_bg, base_attrs)
-                end
-              end
-            else
-              ascii_put(buffer, px0 + col, py0 + row, mbyte, color, base_bg, base_attrs)
-            end
-          else
-            prev = false
-          end
+        map_ascii_points(self, xarr, yarr, data, n, xmin, ymin, pw, ph)
+        if st == "line" then
+          ascii_draw_path(self, pen, n, mbyte, color)
+        elseif st == "area" then
+          ascii_draw_area(self, pen, n, mbyte, color, base_row)
+        elseif st == "step" then
+          ascii_draw_steps(self, pen, n, mbyte, color)
+        elseif st == "histogram" then
+          ascii_draw_bars(self, pen, n, color, base_row, pw)
+        else
+          ascii_draw_points(self, pen, n, mbyte, color)
         end
       end
     end
@@ -2261,14 +2317,11 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
   if self._has_cursor and self.snapped_x and self.snapped_y then
     local col = ascii_map(self.snapped_x, xmin, sx, pw)
     local row = ph - 1 - ascii_map(self.snapped_y, ymin, sy, ph)
-    for r = 0, ph - 1 do
-      ascii_put(buffer, px0 + col, py0 + r, 124, CROSSHAIR_COLOR, base_bg, base_attrs)
-    end
-    for c = 0, pw - 1 do
-      ascii_put(buffer, px0 + c, py0 + row, 45, CROSSHAIR_COLOR, base_bg, base_attrs)
-    end
-    ascii_put(buffer, px0 + col, py0 + row, 43, CROSSHAIR_COLOR, base_bg, base_attrs)
+    ascii_vline(pen, col, 0, ph - 1, 124, CROSSHAIR_COLOR)
+    ascii_hline(pen, 0, pw - 1, row, 45, CROSSHAIR_COLOR)
+    ascii_put(pen, col, row, 43, CROSSHAIR_COLOR)
   end
+  pen.buffer = nil
   return true
 end
 
@@ -2376,6 +2429,13 @@ end
 
 function Chart:render(frame, rect, state)
   if not frame or not frame.buffer or type(rect) ~= "table" then return false end
+  for i = 1, self.series_count do
+    local series = self.series[i]
+    if series.type == "heatmap" then
+      local lut, lut_err = resolve_colormap_lut(self, series)
+      if not lut then return nil, lut_err end
+    end
+  end
   local buffer = frame.buffer
   local inner = rect
   if self.block then

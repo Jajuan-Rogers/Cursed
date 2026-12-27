@@ -213,10 +213,9 @@ local function is_pointer(value)
     or string.find(tostring(ffi.typeof(value)), "*", 1, true) ~= nil
 end
 
--- Returns the LUT and the number of RGBA entries that may be read from it.
--- Arrays carry their own size, which also caps an oversized `steps`. A bare
--- pointer has no size, so callers must pass `steps` unless it addresses the
--- standard 256-entry table.
+-- Returns the LUT and the number of RGBA entries that may be read from it, or
+-- nil and an error. Arrays carry their own size, which also caps an oversized
+-- `steps`. A bare pointer has no size, so it is rejected without `steps`.
 local function resolve_lut(lut, steps)
   if type(lut) == "string" then
     return LUTS[lut] or LUTS.viridis, FULL_LUT_STEPS
@@ -236,9 +235,9 @@ local function resolve_lut(lut, steps)
     local capacity = math.floor(ffi.sizeof(lut) / LUT_ENTRY_BYTES)
     if n == nil or n > capacity then n = capacity end
   elseif n == nil then
-    n = FULL_LUT_STEPS
+    return nil, "colormap pointer requires an explicit step count"
   end
-  if n < 1 then return LUTS.viridis, FULL_LUT_STEPS end
+  if n < 1 then return nil, "colormap has no entries" end
   return lut, n
 end
 
@@ -1049,6 +1048,7 @@ function RasterCanvas:heatmap_tile(x, y, w, h, norm_val, lut_ptr, lut_steps)
   if not n then n = 0 end
   if n < 0 then n = 0 elseif n > 1 then n = 1 end
   local lut, steps = resolve_lut(lut_ptr, lut_steps)
+  if not lut then return nil, steps end
   local idx = math.floor(n * (steps - 1) + 0.5)
   local p = ffi.cast("const uint8_t *", lut)
   local off = idx * 4

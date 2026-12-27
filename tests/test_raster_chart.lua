@@ -493,13 +493,24 @@ local function test_chart_all_backends()
         "pixel KGP image id")
       manager:diff_and_emit(sink)
       check(#sink.chunks > 0, "pixel KGP first emission")
-      sink.chunks = {}
-      check(chart:render(frame, Rect.new(1, 1, 56, 16)) == true,
-        "pixel second render")
-      manager:diff_and_emit(sink)
-      local emitted = table.concat(sink.chunks)
-      check(contains(emitted, "a=f") or contains(emitted, "t=s"),
-        "pixel KGP update emission")
+      local function emit_next(label)
+        sink.chunks = {}
+        check(chart:render(frame, Rect.new(1, 1, 56, 16)) == true,
+          "pixel render: " .. label)
+        manager:diff_and_emit(sink)
+        return table.concat(sink.chunks)
+      end
+      check(#emit_next("unchanged") == 0, "unchanged pixel chart emits 0 bytes")
+      chart.series[1].y[2] = 4.5
+      check(contains(emit_next("data mutation"), "a=f"),
+        "data mutation uploads a new frame")
+      check(#emit_next("unchanged after mutation") == 0,
+        "mutated pixel chart settles to 0 bytes")
+      chart:mark_dirty()
+      check(contains(emit_next("mark_dirty"), "a=f"),
+        "mark_dirty uploads a new frame")
+      check(#emit_next("unchanged after mark_dirty") == 0,
+        "marked pixel chart settles to 0 bytes")
       sink.chunks = {}
     end
     chart:close(manager)

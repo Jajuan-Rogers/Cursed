@@ -273,6 +273,26 @@ local function test_sextant_glyph_selection()
     "F-08: equal luminance falls back to color distance")
 end
 
+local function check_no_nyi(label, frames, fn)
+  local vmdef = require("jit.vmdef")
+  local nyi = {}
+  local function on_trace(what, _, func, pc, code)
+    if what ~= "abort" then return end
+    local reason = type(code) == "number" and vmdef.traceerr[code] or tostring(code)
+    if reason:find("NYI", 1, true) then
+      nyi[#nyi + 1] = reason .. " @ " .. tostring(require("jit.util").funcinfo(func, pc).loc)
+    end
+  end
+  jit.flush()
+  jit.attach(on_trace, "trace")
+  local ok, err = pcall(function()
+    for _ = 1, frames do fn() end
+  end)
+  jit.attach(on_trace)
+  check(ok, err)
+  check(#nyi == 0, label .. " NYI abort: " .. tostring(nyi[1]))
+end
+
 local function test_sextant_jit_clean()
   if not jit.status() then return end
   local w, h = 160, 90
@@ -281,29 +301,36 @@ local function test_sextant_jit_clean()
   local buffer = tui.Buffer.new(80, 24)
   local rect = Rect.new(1, 1, 80, 24)
   local opts = { fit = "stretch" }
-  local vmdef = require("jit.vmdef")
-  local nyi = {}
-  local function on_trace(what, _, _, _, code)
-    if what ~= "abort" then return end
-    local reason = type(code) == "number" and vmdef.traceerr[code] or tostring(code)
-    if reason:find("NYI", 1, true) then nyi[#nyi + 1] = reason end
-  end
-  jit.flush()
-  jit.attach(on_trace, "trace")
-  local ok, err = pcall(function()
-    for _ = 1, 300 do tui.Blitter.sextant(buffer, rect, px, w, h, opts) end
-  end)
-  jit.attach(on_trace)
-  check(ok, err)
-  check(#nyi == 0, "F-08: sextant NYI abort: " .. tostring(nyi[1]))
+  local function blit() tui.Blitter.sextant(buffer, rect, px, w, h, opts) end
+  check_no_nyi("F-08: sextant", 300, blit)
 
   collectgarbage("collect")
   collectgarbage("stop")
   local before = collectgarbage("count")
-  for _ = 1, 100 do tui.Blitter.sextant(buffer, rect, px, w, h, opts) end
+  for _ = 1, 100 do blit() end
   local per_frame = (collectgarbage("count") - before) * 1024 / 100
   collectgarbage("restart")
   check(per_frame < 1024, "F-08: sextant allocates " .. per_frame .. " B/frame")
+end
+
+local function test_ascii_chart_jit_clean()
+  if not jit.status() then return end
+  local n = 1000
+  local xs, ys = ffi.new("double[?]", n), ffi.new("double[?]", n)
+  for i = 0, n - 1 do
+    xs[i] = i * 8 / (n - 1)
+    ys[i] = math.sin(xs[i] * 1.3)
+  end
+  local frame, rect = new_frame(24, 10), Rect.new(1, 1, 24, 10)
+  for _, kind in ipairs({ "line", "area", "step", "scatter", "histogram" }) do
+    local chart = Chart.new({ backend = "ascii", x_bounds = { 0, 8 }, y_bounds = { -1, 1 } })
+    if kind == "histogram" then
+      chart:histogram(ys, { count = 60 })
+    else
+      chart[kind](chart, xs, ys, { count = n })
+    end
+    check_no_nyi("ascii " .. kind, 200, function() chart:render(frame, rect) end)
+  end
 end
 
 -- F-12 ----------------------------------------------------------------------
@@ -339,7 +366,6 @@ local function test_short_colormaps()
   check_ends("F-12: raw pointer with steps", grad.ptr, grad.steps)
   check_ends("F-12: sized array", grad._buf)
   check_ends("F-12: array caps oversized steps", grad._buf, 256)
-  check_ends("F-12: full-size raw pointer", Color.gradient({ red, blue }, 256).ptr)
 
   local block, ptr = guarded_lut(16, red, blue)
   for i = -10, 1010 do
@@ -351,9 +377,33 @@ local function test_short_colormaps()
 
   local steps_of = function(...) return (select(2, RasterCanvas.resolve_lut(...))) end
   check(steps_of(ffi.new("uint8_t[2][4]")) == 2, "F-12: pointer-sized array is still an array")
-  check(steps_of(Color.gradient({ red }, 0)) == 256, "F-12: empty gradient falls back")
-  check(steps_of(grad.ptr, 0) == 256 and steps_of(grad.ptr, NAN) == 256,
-    "F-12: invalid step count falls back")
+
+  -- A pointer whose length is missing or unusable must never be read.
+  local full = Color.gradient({ red, blue }, 256)
+  local rejected = {
+    { grad.ptr }, { full.ptr }, { { ptr = grad.ptr } },
+    { ffi.cast("uint32_t *", full.ptr) }, { ffi.cast("uint8_t (*)[4]", full.ptr) },
+    { ffi.cast("void *", full.ptr) },
+    { grad.ptr, 0 }, { grad.ptr, -4 }, { grad.ptr, NAN }, { grad.ptr, INF },
+    { Color.gradient({ red }, 0) },
+  }
+  rc:clear()
+  for i = 1, #rejected do
+    local lut, steps = rejected[i][1], rejected[i][2]
+    local got, err = RasterCanvas.resolve_lut(lut, steps)
+    check(got == nil and type(err) == "string", "F-12: resolve_lut rejects case " .. i)
+    got, err = rc:heatmap_tile(0, 0, 1, 1, 0.5, lut, steps)
+    check(not got and type(err) == "string", "F-12: heatmap_tile rejects case " .. i)
+    check(select(4, rc:get_pixel(0, 0)) == 0, "F-12: rejected tile draws nothing")
+    for b = 1, #BACKENDS do
+      local manager = new_manager()
+      local chart = Chart.new({ backend = BACKENDS[b] })
+        :set_colormap(lut, steps):heatmap({ { 0, 1 } })
+      got, err = chart:render(new_frame(8, 4, manager), Rect.new(1, 1, 8, 4))
+      check(got == nil and type(err) == "string",
+        "F-12: chart rejects case " .. i .. " on " .. BACKENDS[b])
+    end
+  end
 
   -- Series, chart and spec-table forms, through a raster backend.
   local forms = {
@@ -505,6 +555,7 @@ end
 test_hostile_coordinates()
 test_sextant_glyph_selection()
 test_sextant_jit_clean()
+test_ascii_chart_jit_clean()
 test_short_colormaps()
 test_idle_chart_upload()
 test_area_fill_gaps()
