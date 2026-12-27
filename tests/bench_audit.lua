@@ -369,7 +369,7 @@ end
 
 local function make_kgp_workload()
   local before = shm_snapshot()
-  local manager = tui.ImageManager.new({ tmux_mode = false })
+  local manager = tui.ImageManager.new({ mode = "shm", tmux_mode = false })
   local w, h = 16, 8
   local rgba = ffi.new("uint8_t[?]", w * h * 4)
   for i = 0, w * h * 4 - 1 do rgba[i] = (i * 7) % 256 end
@@ -645,19 +645,19 @@ workloads[#workloads + 1] = {
 }
 workloads[#workloads + 1] = {
   name = "raster_canvas_sextant",
-  warmup = 50,
+  warmup = 2000,
   frames = 500,
   fn = make_raster_workload("sextant"),
 }
 workloads[#workloads + 1] = {
   name = "raster_canvas_kgp",
-  warmup = 20,
+  warmup = 2000,
   frames = 200,
   fn = make_raster_workload("kgp"),
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel",
-  warmup = 100,
+  warmup = 3000,
   frames = 2000,
   fn = make_chart_workload("pixel"),
 }
@@ -669,19 +669,19 @@ workloads[#workloads + 1] = {
 }
 workloads[#workloads + 1] = {
   name = "chart_sextant",
-  warmup = 200,
+  warmup = 3000,
   frames = 2000,
   fn = make_chart_workload("sextant"),
 }
 workloads[#workloads + 1] = {
   name = "chart_ascii",
-  warmup = 200,
+  warmup = 10000,
   frames = 2000,
   fn = make_chart_workload("ascii"),
 }
 workloads[#workloads + 1] = {
   name = "chart_heatmap",
-  warmup = 200,
+  warmup = 3000,
   frames = 2000,
   fn = make_heatmap_workload(),
 }
@@ -763,7 +763,7 @@ end
 
 local function make_kgp_tmux_workload()
   local before = shm_snapshot()
-  local manager = tui.ImageManager.new({ tmux_mode = true })
+  local manager = tui.ImageManager.new({ mode = "shm", tmux_mode = true })
   local w, h = 32, 16
   local rgba = ffi.new("uint8_t[?]", w * h * 4)
   for i = 0, w * h * 4 - 1 do rgba[i] = (i * 11) % 256 end
@@ -798,7 +798,7 @@ workloads[#workloads + 1] = {
 local kgp_tmux_fn, kgp_tmux_cleanup = make_kgp_tmux_workload()
 workloads[#workloads + 1] = {
   name = "kgp_shm_diff_tmux",
-  warmup = 200,
+  warmup = 2000,
   frames = 1000,
   fn = kgp_tmux_fn,
 }
@@ -817,7 +817,7 @@ workloads[#workloads + 1] = {
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel_640_area",
-  warmup = 20,
+  warmup = 200,
   frames = 200,
   fn = make_chart_640_workload(),
 }

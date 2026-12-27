@@ -705,7 +705,7 @@ local function test_raster_canvas()
   check(hb_canvas.width == 10 and hb_canvas.height == 8,
     "halfblock native size")
 
-  local manager = tui.ImageManager.new({ tmux_mode = false })
+  local manager = tui.ImageManager.new({ mode = "shm", tmux_mode = false })
   local kgp_frame = Frame.new({
     buffer = Buffer.new(20, 8), area = Rect.new(1, 1, 20, 8),
     image_manager = manager, cell_px = { w = 4, h = 8 }, blitter = "kgp",
