@@ -13,6 +13,7 @@ local STATE_UTF8 = 4
 local STATE_OSC = 5
 local STATE_STRING = 6
 local STATE_CSI_IGNORE = 7
+local STATE_X10 = 8
 
 local MAX_ACC = 64
 local MAX_STRING_LEN = 4096
@@ -38,6 +39,7 @@ Parser.STATE_UTF8 = STATE_UTF8
 Parser.STATE_OSC = STATE_OSC
 Parser.STATE_STRING = STATE_STRING
 Parser.STATE_CSI_IGNORE = STATE_CSI_IGNORE
+Parser.STATE_X10 = STATE_X10
 Parser.MAX_ACC = MAX_ACC
 Parser.MAX_STRING_LEN = MAX_STRING_LEN
 
@@ -125,6 +127,7 @@ function Parser.new()
     utf8_shift = false,
     string_esc = false,
     string_len = 0,
+    string_intro = 0,
     p0 = 0,
     p1 = 0,
     p2 = 0,
@@ -149,6 +152,7 @@ function Parser:reset()
   self.utf8_shift = false
   self.string_esc = false
   self.string_len = 0
+  self.string_intro = 0
   self.p0 = 0
   self.p1 = 0
   self.p2 = 0
@@ -160,6 +164,8 @@ end
 
 function Parser:has_pending_esc()
   return self.state == STATE_ESC
+    or self.state == STATE_OSC
+    or self.state == STATE_STRING
 end
 
 function Parser:_start_utf8(byte, alt, shift)
@@ -305,6 +311,25 @@ local KITTY_FUNCTIONAL = {
   [57375] = "f12",
 }
 
+local KITTY_KEYPAD = {
+  [57399] = "kp_0", [57400] = "kp_1", [57401] = "kp_2", [57402] = "kp_3",
+  [57403] = "kp_4", [57404] = "kp_5", [57405] = "kp_6", [57406] = "kp_7",
+  [57407] = "kp_8", [57408] = "kp_9", [57409] = "kp_decimal",
+  [57410] = "kp_divide", [57411] = "kp_multiply", [57412] = "kp_subtract",
+  [57413] = "kp_add", [57414] = "kp_enter", [57415] = "kp_equal",
+  [57416] = "kp_separator", [57417] = "kp_left", [57418] = "kp_right",
+  [57419] = "kp_up", [57420] = "kp_down", [57421] = "kp_pageup",
+  [57422] = "kp_pagedown", [57423] = "kp_home", [57424] = "kp_end",
+  [57425] = "kp_insert", [57426] = "kp_delete", [57427] = "kp_begin",
+}
+
+local KITTY_KEYPAD_CHARS = {
+  [57399] = "0", [57400] = "1", [57401] = "2", [57402] = "3",
+  [57403] = "4", [57404] = "5", [57405] = "6", [57406] = "7",
+  [57407] = "8", [57408] = "9", [57409] = ".", [57410] = "/",
+  [57411] = "*", [57412] = "-", [57413] = "+", [57415] = "=",
+}
+
 local function kitty_key_for_code(cp)
   if cp == 27 then return "esc", nil end
   if cp == 13 then return "enter", nil end
@@ -312,6 +337,8 @@ local function kitty_key_for_code(cp)
   if cp == 127 or cp == 8 then return "backspace", nil end
   local functional = KITTY_FUNCTIONAL[cp]
   if functional then return functional, nil end
+  local keypad = KITTY_KEYPAD[cp]
+  if keypad then return keypad, KITTY_KEYPAD_CHARS[cp] end
   if cp >= 32 and cp <= 0x10FFFF
     and not (cp >= 0xD800 and cp <= 0xDFFF) then
     local ch = encode_utf8(cp)
@@ -417,7 +444,9 @@ function Parser:_handle_sgr_mouse(target, final, release)
   local ctrl = band(pb, 16) ~= 0
   local button_code = band(pb, 3)
   local button
-  if button_code == 0 then
+  if band(pb, 128) ~= 0 then
+    button = "button" .. (8 + button_code)
+  elseif button_code == 0 then
     button = "left"
   elseif button_code == 1 then
     button = "middle"
@@ -433,8 +462,10 @@ function Parser:_handle_sgr_mouse(target, final, release)
       kind = "scroll_up"
     elseif button_code == 1 then
       kind = "scroll_down"
+    elseif button_code == 2 then
+      kind = "scroll_left"
     else
-      kind = "scroll_up"
+      kind = "scroll_right"
     end
     button = "none"
   elseif release then
@@ -813,10 +844,12 @@ function Parser:feed(buf_or_str, len, out_events)
           self.state = STATE_OSC
           self.string_esc = false
           self.string_len = 0
+          self.string_intro = 93
         elseif byte == 95 or byte == 80 or byte == 94 or byte == 88 then
           self.state = STATE_STRING
           self.string_esc = false
           self.string_len = 0
+          self.string_intro = byte
         else
           self.state = STATE_GROUND
           self:_handle_escape_alt(target, byte)
@@ -828,9 +861,15 @@ function Parser:feed(buf_or_str, len, out_events)
           self.acc_len = 0
         elseif byte >= 0x40 and byte <= 0x7E then
           self.final_byte = byte
-          self:_handle_csi(target)
-          self.state = STATE_GROUND
-          self.acc_len = 0
+          if byte == 77 and self.acc_len == 0 then
+            -- X10 mouse report: CSI M followed by three raw bytes.
+            self.state = STATE_X10
+            self.acc_len = 0
+          else
+            self:_handle_csi(target)
+            self.state = STATE_GROUND
+            self.acc_len = 0
+          end
         elseif self.acc_len < MAX_ACC then
           acc[self.acc_len] = byte
           self.acc_len = self.acc_len + 1
@@ -848,22 +887,61 @@ function Parser:feed(buf_or_str, len, out_events)
           self.acc_len = 0
         end
 
+      elseif state == STATE_X10 then
+        acc[self.acc_len] = byte
+        self.acc_len = self.acc_len + 1
+        if self.acc_len >= 3 then
+          self.state = STATE_GROUND
+          self.acc_len = 0
+          local pb = acc[0] - 32
+          local x = acc[1] - 32
+          local y = acc[2] - 32
+          if x < 1 then x = 1 end
+          if y < 1 then y = 1 end
+          local shift = band(pb, 4) ~= 0
+          local alt = band(pb, 8) ~= 0
+          local ctrl = band(pb, 16) ~= 0
+          local button_code = band(pb, 3)
+          local button
+          if button_code == 0 then
+            button = "left"
+          elseif button_code == 1 then
+            button = "middle"
+          elseif button_code == 2 then
+            button = "right"
+          else
+            button = "none"
+          end
+          local kind
+          if band(pb, 32) ~= 0 then
+            kind = button_code == 3 and "move" or "drag"
+          elseif button_code == 3 then
+            kind = "up"
+          else
+            kind = "down"
+          end
+          push_mouse(self, target, kind, button, x, y, shift, alt, ctrl)
+        end
+
       elseif state == STATE_OSC or state == STATE_STRING then
         if self.string_esc then
           self.string_esc = false
           if byte == 92 then
             self.state = STATE_GROUND
             self.string_len = 0
+            self.string_intro = 0
           elseif byte == 0x1B then
             self.string_esc = true
           else
             self.state = STATE_ESC
             self.string_len = 0
+            self.string_intro = 0
             again = true
           end
         elseif byte == 0x07 then
           self.state = STATE_GROUND
           self.string_len = 0
+          self.string_intro = 0
         elseif byte == 0x1B then
           self.string_esc = true
         else
@@ -872,6 +950,7 @@ function Parser:feed(buf_or_str, len, out_events)
             self.state = STATE_GROUND
             self.string_esc = false
             self.string_len = 0
+            self.string_intro = 0
           else
             self.string_len = next_len
           end
@@ -888,8 +967,11 @@ function Parser:feed(buf_or_str, len, out_events)
 end
 
 function Parser:flush_pending_esc(out_events)
-  if self.state ~= STATE_ESC then return 0 end
-  self.state = STATE_GROUND
+  local state = self.state
+  if state ~= STATE_ESC and state ~= STATE_OSC and state ~= STATE_STRING then
+    return 0
+  end
+
   local target = out_events
   if not target then
     target = self.events
@@ -902,7 +984,22 @@ function Parser:flush_pending_esc(out_events)
   if start_count == 0 then
     self._pool_idx = 0
   end
-  push_key(self, target, KEY_ESC, false, false, false, nil)
+
+  if state == STATE_ESC then
+    push_key(self, target, KEY_ESC, false, false, false, nil)
+  elseif self.string_len == 0 and self.string_intro ~= 0 then
+    -- An incomplete OSC/DCS/APC/PM/SOS introducer with no payload bytes is a
+    -- user chord that collides with the string introducer (ESC P = Alt+Shift+P,
+    -- ESC ] = Alt+]), so flush it as an Alt+key instead of wedging the parser.
+    local intro = self.string_intro
+    local ch = ASCII[intro]
+    push_key(self, target, ch, false, true, intro ~= 93, intro, ch, false, "press")
+  end
+
+  self.state = STATE_GROUND
+  self.string_esc = false
+  self.string_len = 0
+  self.string_intro = 0
   return #target - start_count, target
 end
 

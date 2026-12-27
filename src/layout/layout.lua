@@ -218,6 +218,7 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
     local weight = -1.0
     local k = KIND_FIXED
     local cap = 0
+    scratch_fracs[i] = -1.0
 
     if kind == "length" then
       local value = to_int(c.value or c.n or 0, 0)
@@ -228,16 +229,20 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
       local p = to_number(c.value or c.p or c.percent or 0, 0)
       if p < 0 then p = 0 end
       if p > 100 then p = 100 end
-      base = math.floor(available * p / 100.0)
+      local ideal = available * p / 100.0
+      base = math.floor(ideal)
       base = clamp(base, 0, available)
+      scratch_fracs[i] = ideal - base
     elseif kind == "ratio" then
       local num = to_number(c.num or c.numerator or c.value or 0, 0)
       local den = to_number(c.den or c.denominator or 1, 1)
       if den > 0 and num > 0 then
         local ratio = num / den
         if not is_finite(ratio) or ratio > 1 then ratio = 1 end
-        base = math.floor(available * ratio)
+        local ideal = available * ratio
+        base = math.floor(ideal)
         base = clamp(base, 0, available)
+        scratch_fracs[i] = ideal - base
       end
     elseif kind == "min" then
       local value = to_int(c.value or c.n or 0, 0)
@@ -395,6 +400,30 @@ function Layout.split(rect, direction, constraints, opts, out_rects, extra)
         scratch_sizes[best_index] = scratch_sizes[best_index] + 1
         scratch_used[best_index] = 1
       end
+    end
+  end
+
+  if remaining > 0 and not has_fill and min_count == 0 then
+    -- No fill/min absorbed the leftover: distribute the integer truncation
+    -- remainder to percentage/ratio constraints via largest-remainder so the
+    -- sizes sum exactly to the available span (no trailing 1-cell gap).
+    for i = 1, count do
+      scratch_used[i] = scratch_fracs[i] >= 0 and 0 or 1
+    end
+    local r = remaining
+    while r > 0 do
+      local best_index = 0
+      local best_frac = -1.0
+      for i = 1, count do
+        if scratch_used[i] == 0 and scratch_fracs[i] > best_frac + 1e-12 then
+          best_frac = scratch_fracs[i]
+          best_index = i
+        end
+      end
+      if best_index == 0 then break end
+      scratch_sizes[best_index] = scratch_sizes[best_index] + 1
+      scratch_used[best_index] = 1
+      r = r - 1
     end
   end
 

@@ -4,6 +4,7 @@ local band = bit.band
 local bor = bit.bor
 local lshift = bit.lshift
 local rshift = bit.rshift
+local arshift = bit.arshift
 
 local function load_widget(file)
   local info = debug.getinfo(1, "S")
@@ -30,6 +31,9 @@ for mask = 0, 255 do
 end
 
 local DOT_BITS = { 0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80 }
+
+local SEG_CAP = 1024
+local SEG_FIELDS = 5
 
 local function finite_number(value)
   local n = tonumber(value)
@@ -80,46 +84,113 @@ local function clip_segment(x1, y1, x2, y2, max_x, max_y)
   local dy = y2 - y1
   local t0, t1 = 0.0, 1.0
 
-  if dx == 0 then
-    if x1 < 0 or x1 > max_x then return nil end
-  else
-    local ta = (0 - x1) / dx
+  -- Entry/exit t values for each slab are ordered with fmin/fmax instead of a
+  -- swap branch, and clamped with min/max, so the hot path has no data-dependent
+  -- branches whose side traces would inherit the caller's many live registers.
+  if dx ~= 0 then
+    local ta = (0.0 - x1) / dx
     local tb = (max_x - x1) / dx
-    if ta > tb then
-      local tmp = ta
-      ta = tb
-      tb = tmp
-    end
-    if ta > t0 then t0 = ta end
-    if tb < t1 then t1 = tb end
-    if t0 > t1 then return nil end
+    t0 = math.max(t0, math.min(ta, tb))
+    t1 = math.min(t1, math.max(ta, tb))
+  elseif x1 < 0 or x1 > max_x then
+    return nil
   end
 
-  if dy == 0 then
-    if y1 < 0 or y1 > max_y then return nil end
-  else
-    local ta = (0 - y1) / dy
+  if dy ~= 0 then
+    local ta = (0.0 - y1) / dy
     local tb = (max_y - y1) / dy
-    if ta > tb then
-      local tmp = ta
-      ta = tb
-      tb = tmp
-    end
-    if ta > t0 then t0 = ta end
-    if tb < t1 then t1 = tb end
-    if t0 > t1 then return nil end
+    t0 = math.max(t0, math.min(ta, tb))
+    t1 = math.min(t1, math.max(ta, tb))
+  elseif y1 < 0 or y1 > max_y then
+    return nil
   end
+
+  if t0 > t1 then return nil end
 
   local cx1 = math.floor(x1 + dx * t0 + 0.5)
   local cy1 = math.floor(y1 + dy * t0 + 0.5)
   local cx2 = math.floor(x1 + dx * t1 + 0.5)
   local cy2 = math.floor(y1 + dy * t1 + 0.5)
   if cx1 ~= cx1 or cy1 ~= cy1 or cx2 ~= cx2 or cy2 ~= cy2 then return nil end
-  if cx1 < 0 then cx1 = 0 elseif cx1 > max_x then cx1 = max_x end
-  if cy1 < 0 then cy1 = 0 elseif cy1 > max_y then cy1 = max_y end
-  if cx2 < 0 then cx2 = 0 elseif cx2 > max_x then cx2 = max_x end
-  if cy2 < 0 then cy2 = 0 elseif cy2 > max_y then cy2 = max_y end
+  cx1 = math.max(0, math.min(cx1, max_x))
+  cy1 = math.max(0, math.min(cy1, max_y))
+  cx2 = math.max(0, math.min(cx2, max_x))
+  cy2 = math.max(0, math.min(cy2, max_y))
   return cx1, cy1, cx2, cy2
+end
+
+-- line() and point() only queue clipped segments; this loop draws them later,
+-- in order. Drawing inline would put the caller's loop, the clipping and the dot
+-- loop into a single trace, and its side traces would then inherit more live
+-- values than LuaJIT can shuffle into registers ("NYI: register coalescing too
+-- complex"). The step decisions are sign masks so the loop carries only x, y,
+-- err and the segment deltas across the back edge.
+local function draw_segments(segs, seg_colors, count, bits, colors, cols)
+  for s = 0, count - 1 do
+    local seg = s * SEG_FIELDS
+    local x, y = segs[seg], segs[seg + 1]
+    local dx, dy = segs[seg + 2] - x, segs[seg + 3] - y
+    local colored = segs[seg + 4]
+    local fg = seg_colors[s]
+
+    local idx = rshift(y, 2) * cols + rshift(x, 1)
+    bits[idx] = bor(bits[idx], DOT_BITS[band(x, 1) * 4 + band(y, 3) + 1])
+    if colored ~= 0 then colors[idx] = fg end
+
+    -- Dense series are mostly single dots, which must not enter the loop: a
+    -- loop that usually runs once never compiles and keeps aborting.
+    if bor(dx, dy) ~= 0 then
+      local sx = bor(arshift(dx, 31), 1)
+      local sy = bor(arshift(dy, 31), 1)
+      dx = dx * sx
+      dy = -dy * sy
+      local err = dx + dy
+      for _ = 1, math.max(dx, -dy) do
+        local step_x = arshift(dy - 2 * err - 1, 31)
+        local step_y = arshift(2 * err - dx - 1, 31)
+        err = err + band(dy, step_x) + band(dx, step_y)
+        x = x + band(sx, step_x)
+        y = y + band(sy, step_y)
+        idx = rshift(y, 2) * cols + rshift(x, 1)
+        bits[idx] = bor(bits[idx], DOT_BITS[band(x, 1) * 4 + band(y, 3) + 1])
+        if colored ~= 0 then colors[idx] = fg end
+      end
+    end
+  end
+end
+
+function PAINTER:_flush_segments()
+  local count = self._seg_count
+  if count <= 0 then return end
+  self._seg_count = 0
+  draw_segments(self._segs, self._seg_colors, count,
+    self._bits, self._colors, self._cols)
+end
+
+function PAINTER:_push_segment(x1, y1, x2, y2, fg)
+  -- Coordinates are clipped to the canvas by clip_segment/point, but guard
+  -- against any non-finite value that slipped through mapping of extreme data
+  -- (e.g. a denormal span producing Inf/NaN projections).
+  if x1 ~= x1 or y1 ~= y1 or x2 ~= x2 or y2 ~= y2 then return end
+  if x1 < 0 then x1 = 0 elseif x1 >= self._sub_w then x1 = self._sub_w - 1 end
+  if y1 < 0 then y1 = 0 elseif y1 >= self._sub_h then y1 = self._sub_h - 1 end
+  if x2 < 0 then x2 = 0 elseif x2 >= self._sub_w then x2 = self._sub_w - 1 end
+  if y2 < 0 then y2 = 0 elseif y2 >= self._sub_h then y2 = self._sub_h - 1 end
+  if self._seg_count >= SEG_CAP then self:_flush_segments() end
+  local count = self._seg_count
+  local segs = self._segs
+  local seg = count * SEG_FIELDS
+  segs[seg] = x1
+  segs[seg + 1] = y1
+  segs[seg + 2] = x2
+  segs[seg + 3] = y2
+  if fg ~= nil then
+    segs[seg + 4] = 1
+    self._seg_colors[count] = fg
+  else
+    segs[seg + 4] = 0
+  end
+  self._seg_count = count + 1
 end
 
 function PAINTER:point(x, y, fg)
@@ -133,7 +204,8 @@ function PAINTER:point(x, y, fg)
   local sy = self:_map_y(py)
   if sx < 0 then sx = 0 elseif sx >= self._sub_w then sx = self._sub_w - 1 end
   if sy < 0 then sy = 0 elseif sy >= self._sub_h then sy = self._sub_h - 1 end
-  return self:_plot(sx, sy, fg)
+  self:_push_segment(sx, sy, sx, sy, fg)
+  return true
 end
 
 function PAINTER:line(x1, y1, x2, y2, fg)
@@ -153,25 +225,7 @@ function PAINTER:line(x1, y1, x2, y2, fg)
   )
   if not cx1 then return false end
 
-  local dx = math.abs(cx2 - cx1)
-  local sx = cx1 < cx2 and 1 or -1
-  local dy = -math.abs(cy2 - cy1)
-  local sy = cy1 < cy2 and 1 or -1
-  local err = dx + dy
-
-  for _ = 1, dx - dy + 1 do
-    self:_plot(cx1, cy1, fg)
-    if cx1 == cx2 and cy1 == cy2 then break end
-    local e2 = 2 * err
-    if e2 >= dy then
-      err = err + dy
-      cx1 = cx1 + sx
-    end
-    if e2 <= dx then
-      err = err + dx
-      cy1 = cy1 + sy
-    end
-  end
+  self:_push_segment(cx1, cy1, cx2, cy2, fg)
   return true
 end
 
@@ -215,6 +269,7 @@ function PAINTER:circle(cx, cy, r, fg)
   end
   if radius < 0 then radius = 0 end
   if radius > 65536 then return false end
+  self:_flush_segments()
 
   local x = radius
   local y = 0
@@ -364,6 +419,9 @@ function CANVAS.new(a, b)
     _ymax = ymax,
     _scale_x = 0,
     _scale_y = 0,
+    _segs = ffi.new("int32_t[?]", SEG_CAP * SEG_FIELDS),
+    _seg_colors = ffi.new("uint32_t[?]", SEG_CAP),
+    _seg_count = 0,
   }, PAINTER)
 
   local paint_fn = opts.paint
@@ -460,6 +518,7 @@ function CANVAS:render(frame, rect, paint_fn)
   ctx._sub_h = sub_h
   ctx._bits = bits
   ctx._colors = colors
+  ctx._seg_count = 0
   ctx._xmin = self._xmin
   ctx._xmax = self._xmax
   ctx._ymin = self._ymin
@@ -480,6 +539,7 @@ function CANVAS:render(frame, rect, paint_fn)
   if type(fn) ~= "function" then fn = rawget(self, "paint") end
   if type(fn) == "function" then
     fn(ctx)
+    ctx:_flush_segments()
   end
 
   local base_fg, base_bg, base_attrs = Common.style_parts(self.style)

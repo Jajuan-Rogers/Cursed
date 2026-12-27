@@ -881,6 +881,93 @@ local function write_inline_item(out, item, allow_ansi)
   end
 end
 
+-- Write a single inline item, wrapping long plain text at `cols` display
+-- columns (Unicode width) so it never bleeds past the right edge, and emitting
+-- a single row for raw buffers/ANSI text. Returns the number of physical rows
+-- written (each row already framed with \r, \x1b[K and a trailing newline).
+local function write_item_rows(out, item, allow_ansi, cols)
+  if cols <= 0 then cols = 1 end
+  if type(item) == "number" then
+    out:append_byte(13)
+    out:append_uint(item)
+    out:append_literal("\x1b[K")
+    out:append_byte(10)
+    return 1
+  end
+
+  local text = nil
+  local buf, buf_len = nil, 0
+  if type(item) == "string" then
+    text = item
+  elseif is_outbuf_like(item) then
+    buf, buf_len = item.buf, item.pos
+  elseif type(item) == "table" then
+    if is_outbuf_like(item) then
+      buf, buf_len = item.buf, item.pos
+    elseif type(item.text) == "string" then
+      text = item.text
+    elseif type(item.buf) == "cdata" and type(item.len) == "number" then
+      buf, buf_len = item.buf, item.len
+    end
+  end
+
+  if buf then
+    out:append_byte(13)
+    if allow_ansi then
+      out:append_bytes(buf, buf_len)
+    else
+      append_sanitized_ptr(out, buf, buf_len, false)
+    end
+    out:append_literal("\x1b[K")
+    out:append_byte(10)
+    return 1
+  end
+
+  if not text then
+    out:append_byte(13)
+    out:append_literal("\x1b[K")
+    out:append_byte(10)
+    return 1
+  end
+
+  if allow_ansi then
+    -- ANSI-aware text is written raw; wrapping would split escape sequences.
+    out:append_byte(13)
+    append_sanitized_str(out, text, false, true)
+    out:append_literal("\x1b[K")
+    out:append_byte(10)
+    return 1
+  end
+
+  local rows = 0
+  local col = 0
+  local i = 1
+  local len = #text
+  local ptr = ffi.cast("const uint8_t *", text)
+  out:append_byte(13)
+  while i <= len do
+    local cp, next_i = cell.decode_utf8(text, i)
+    if not cp or next_i <= i then next_i = i + 1 end
+    local cw = cell.char_width(cp)
+    if cw > 0 and col > 0 and col + cw > cols then
+      out:append_literal("\x1b[K")
+      out:append_byte(10)
+      out:append_byte(13)
+      col = 0
+      rows = rows + 1
+    end
+    local span = next_i - i
+    if span < 1 then span = 1 end
+    append_sanitized_ptr(out, ptr + (i - 1), span, false)
+    if cw > 0 then col = col + cw end
+    i = next_i
+  end
+  out:append_literal("\x1b[K")
+  out:append_byte(10)
+  rows = rows + 1
+  return rows
+end
+
 function InlineRegion.new(console, opts)
   opts = opts or {}
   if type(opts) == "number" then opts = { max_lines = opts } end
@@ -1028,16 +1115,24 @@ function InlineRegion:update(lines, count_arg)
     out:append_uint(drawn)
     out:append_byte(65)
   end
-  local total = drawn > visible_count and drawn or visible_count
-  if rows ~= nil and rows >= 1 and total > rows then total = rows end
-  for i = 1, total do
-    out:append_byte(13)
-    if i <= visible_count then
-      write_inline_item(out, self.lines[i], self.allow_ansi)
-    end
-    out:append_literal("\x1b[K")
-    out:append_byte(10)
+  local max_cols = cols or 80
+  if max_cols < 1 then max_cols = 1 end
+  local written = 0
+  for i = 1, visible_count do
+    if rows ~= nil and rows >= 1 and written >= rows then break end
+    written = written + write_item_rows(out, self.lines[i], self.allow_ansi, max_cols)
   end
+  local total = written
+  -- Erase rows left over from a previously taller display.
+  if drawn > total then
+    for _ = total + 1, drawn do
+      out:append_byte(13)
+      out:append_literal("\x1b[K")
+      out:append_byte(10)
+    end
+    total = drawn
+  end
+  if rows ~= nil and rows >= 1 and total > rows then total = rows end
   if self.hide_during_update then out:append_literal("\x1b[?25h") end
   if self.sync_output then out:append_literal("\x1b[?2026l") end
   local ok, err = self.console:_flush_out(out)

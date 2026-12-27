@@ -65,11 +65,13 @@ end
 function ListState:select_at_click(rect, mouse_y)
   if type(rect) ~= "table" then return nil end
   local y = tonumber(mouse_y)
-  if not y then return nil end
+  if not y or y ~= y or y == math.huge or y == -math.huge then return nil end
   y = math.floor(y)
   local top = Common.to_int(rect.y, 1)
   local height = Common.non_negative(rect.height)
   if self._outer_y ~= nil and top == self._outer_y then
+    -- rect is the outer rect passed to render; use the recorded inner geometry
+    -- (already accounts for the block border).
     top = self._inner_y or top
     height = self._visible_rows or height
   end
@@ -78,8 +80,7 @@ function ListState:select_at_click(rect, mouse_y)
   if count <= 0 then return nil end
   local offset = Common.non_negative(self.offset)
   local index = offset + (y - top) + 1
-  if index < 1 then index = 1 end
-  if index > count then index = count end
+  if index < 1 or index > count then return nil end
   self.selected = index
   return index
 end
@@ -207,6 +208,8 @@ function LIST:render_stateful(frame, rect, state)
     local item_style = nil
     if type(item) == "string" then
       text = item
+    elseif type(item) == "number" then
+      text = tostring(item)
     elseif type(item) == "table" then
       text = item.text
       if text == nil then text = item.content end
@@ -216,6 +219,7 @@ function LIST:render_stateful(frame, rect, state)
         item_style = item
       end
     end
+    if type(text) == "number" then text = tostring(text) end
     if type(text) ~= "string" then text = "" end
 
     local is_selected = selected ~= nil and (selected - 1) == item_index

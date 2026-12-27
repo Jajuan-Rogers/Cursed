@@ -215,12 +215,12 @@ local function test_wide_renderer_diff()
   renderer.curr:set_string(1, 1, "中A", 0, 0, 0)
   renderer:flush()
 
-  local expected = Renderer.SYNC_BEGIN .. "\x1b[1;1H中A" .. Renderer.SYNC_END
+  local expected = Renderer.SYNC_BEGIN .. "\x1b[1;1H中\x1b[1;3HA" .. Renderer.SYNC_END
   check(state.output() == expected,
     "wide renderer output mismatch:\nexpected: " .. string.format("%q", expected)
     .. "\nactual:   " .. string.format("%q", state.output()))
-  check(count_pattern(state.output(), "\x1b%[[0-9]+;[0-9]+H") == 1,
-    "wide continuation cell does not trigger another cursor move")
+  check(count_pattern(state.output(), "\x1b%[[0-9]+;[0-9]+H") == 2,
+    "wide glyph forces an explicit CUP sync before the next cell")
 end
 
 local function test_resize_invalidate_full_redraw()

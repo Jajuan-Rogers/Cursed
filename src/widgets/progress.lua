@@ -578,6 +578,9 @@ local function decode_buf_utf8(buf, index, len)
     end
     return cp, index + 4
   end
+  if b1 >= 0x80 and b1 <= 0x9F then
+    return b1, index + 1
+  end
   return 0xFFFD, index + 1
 end
 
@@ -995,17 +998,12 @@ function MultiProgress:with_progress(fn, ...)
   if type(fn) ~= "function" then return nil, "callback must be a function" end
   local started, err = self:start()
   if not started then return nil, err end
-  local now = posix.monotonic_sec() or 0
-  self:render(now, true)
   local args = pack(...)
-  local results
-  if args.n > 1 then
-    results = pack(xpcall(function()
-      return fn(unpack(args, 2, args.n))
-    end, debug.traceback))
-  else
-    results = pack(xpcall(fn, debug.traceback))
-  end
+  local results = pack(xpcall(function()
+    local now = posix.monotonic_sec() or 0
+    self:render(now, true)
+    return fn(unpack(args, 1, args.n))
+  end, debug.traceback))
   local stop_ok, stop_err = self:stop()
   if not results[1] then
     error(results[2], 0)

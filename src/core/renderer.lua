@@ -70,6 +70,9 @@ local KITTY_KEYBOARD_ENABLE_PREFIX = "\x1b[>"
 local KITTY_KEYBOARD_ENABLE_SUFFIX = "u"
 local KITTY_KEYBOARD_DISABLE = "\x1b[<u"
 
+-- Matches Buffer's defensive cell cap; renderer clamps resize to this.
+local RENDERER_MAX_CELLS = 4194304
+
 local ATTR_SIMPLE = {
   { Style.ITALIC, 3, 23 },
   { Style.UNDERLINE, 4, 24 },
@@ -168,12 +171,19 @@ local function append_color_sgr(self, pos, first, is_fg, color)
   if color == 0 then
     pos = append_literal(self, pos, is_fg and "39" or "49")
   elseif band(color, Color.FLAG_RGB) ~= 0 then
-    pos = append_literal(self, pos, is_fg and "38;2;" or "48;2;")
-    pos = append_uint(self, pos, band(rshift(color, 16), 0xFF))
-    pos = append_byte(self, pos, 59)
-    pos = append_uint(self, pos, band(rshift(color, 8), 0xFF))
-    pos = append_byte(self, pos, 59)
-    pos = append_uint(self, pos, band(color, 0xFF))
+    if self.caps and self.caps.truecolor == false then
+      -- No 24-bit color: quantize to the nearest xterm 256 index (6x6x6 cube
+      -- 16..231 vs 24-step gray ramp 232..255, nearest squared distance).
+      pos = append_literal(self, pos, is_fg and "38;5;" or "48;5;")
+      pos = append_uint(self, pos, Color.to_ansi256(color))
+    else
+      pos = append_literal(self, pos, is_fg and "38;2;" or "48;2;")
+      pos = append_uint(self, pos, band(rshift(color, 16), 0xFF))
+      pos = append_byte(self, pos, 59)
+      pos = append_uint(self, pos, band(rshift(color, 8), 0xFF))
+      pos = append_byte(self, pos, 59)
+      pos = append_uint(self, pos, band(color, 0xFF))
+    end
   elseif band(color, Color.FLAG_256) ~= 0 then
     pos = append_literal(self, pos, is_fg and "38;5;" or "48;5;")
     pos = append_uint(self, pos, band(color, 0xFF))
@@ -519,7 +529,17 @@ end
 function Renderer:resize(new_w, new_h)
   local width = to_int(new_w, 0)
   local height = to_int(new_h, 0)
-  assert(width >= 0 and height >= 0, "Renderer:resize requires non-negative dimensions")
+  if width < 0 then width = 0 end
+  if height < 0 then height = 0 end
+
+  -- Clamp to the Buffer cell cap so an oversized terminal report cannot OOM.
+  if width * height > RENDERER_MAX_CELLS then
+    local scale = math.sqrt(RENDERER_MAX_CELLS / (width * height))
+    width = math.floor(width * scale)
+    height = math.floor(height * scale)
+    if width < 1 then width = 1 end
+    if height < 1 then height = 1 end
+  end
 
   self.width = width
   self.height = height
@@ -907,6 +927,7 @@ function Renderer:flush()
 
           local ch_len = c.ch_len
           if ch_len > 8 then ch_len = 8 end
+          local non_ascii = false
           if ch_len > 0 then
             ensure_cap(self, pos, ch_len)
             local out_buf = self.out_buf
@@ -939,6 +960,7 @@ function Renderer:flush()
                     out_buf[pos + 1] = b2
                     pos = pos + 2
                     emitted = emitted + 2
+                    non_ascii = true
                     j = j + 2
                   else
                     j = j + 1
@@ -950,6 +972,7 @@ function Renderer:flush()
                     out_buf[pos + 1] = b2
                     pos = pos + 2
                     emitted = emitted + 2
+                    non_ascii = true
                     j = j + 2
                   else
                     j = j + 1
@@ -963,6 +986,7 @@ function Renderer:flush()
                     out_buf[pos + 2] = b3
                     pos = pos + 3
                     emitted = emitted + 3
+                    non_ascii = true
                     j = j + 3
                   else
                     j = j + 1
@@ -980,6 +1004,7 @@ function Renderer:flush()
                     out_buf[pos + 3] = b4
                     pos = pos + 4
                     emitted = emitted + 4
+                    non_ascii = true
                     j = j + 4
                   else
                     j = j + 1
@@ -997,7 +1022,14 @@ function Renderer:flush()
             pos = append_byte(self, pos, 32)
           end
 
-          cur_x = cx + (cell_width > 0 and cell_width or 1)
+          if non_ascii then
+            -- Terminals disagree on how far the cursor advances after a
+            -- non-ASCII glyph (wide/ambiguous/emoji), so invalidate the tracked
+            -- column to force an explicit CUP before the next cell write.
+            cur_x = -1
+          else
+            cur_x = cx + 1
+          end
           cur_y = cy
         end
       end

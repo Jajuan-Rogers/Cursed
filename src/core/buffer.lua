@@ -35,12 +35,36 @@ Buffer.__index = Buffer
 local CELL_SIZE = cell.CELL_SIZE
 local MAX_GLYPH_BYTES = cell.MAX_GLYPH_BYTES
 
+-- Defensive upper bound on width*height so a malformed resize/terminal report
+-- cannot trigger runaway allocation. ~4M cells * 20 bytes = ~80 MB.
+local MAX_CELLS = 4194304
+
 local function to_int(value, default)
   local number = tonumber(value)
   if not number or number ~= number or number == math.huge or number == -math.huge then
     return default or 0
   end
   return math.floor(number)
+end
+
+local function check_dims(width, height, label)
+  local number = tonumber(width)
+  if not number or number ~= number or number == math.huge or number == -math.huge then
+    error(label .. " requires finite width", 3)
+  end
+  local number_h = tonumber(height)
+  if not number_h or number_h ~= number_h or number_h == math.huge or number_h == -math.huge then
+    error(label .. " requires finite height", 3)
+  end
+  local w = math.floor(number)
+  local h = math.floor(number_h)
+  if w < 0 or h < 0 then
+    error(label .. " requires non-negative dimensions", 3)
+  end
+  if w * h > MAX_CELLS then
+    error(label .. " dimensions exceed the cell cap", 3)
+  end
+  return w, h
 end
 
 local function index_of(self, x, y)
@@ -62,9 +86,7 @@ local function style_components(style, bg, attrs)
 end
 
 function Buffer.new(width, height)
-  local w = to_int(width, 0)
-  local h = to_int(height, 0)
-  assert(w >= 0 and h >= 0, "Buffer.new requires non-negative dimensions")
+  local w, h = check_dims(width, height, "Buffer.new")
 
   local self = setmetatable({
     width = w,
@@ -113,9 +135,7 @@ function Buffer:clear(style, bg, attrs)
 end
 
 function Buffer:resize(new_w, new_h)
-  local w = to_int(new_w, 0)
-  local h = to_int(new_h, 0)
-  assert(w >= 0 and h >= 0, "Buffer:resize requires non-negative dimensions")
+  local w, h = check_dims(new_w, new_h, "Buffer:resize")
 
   self.width = w
   self.height = h

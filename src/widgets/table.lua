@@ -89,24 +89,26 @@ end
 function TableState:select_at_click(rect, mouse_y)
   if type(rect) ~= "table" then return nil end
   local y = tonumber(mouse_y)
-  if not y then return nil end
+  if not y or y ~= y or y == math.huge or y == -math.huge then return nil end
   y = math.floor(y)
   local header_height = Common.non_negative(self._header_height)
   local top = Common.to_int(rect.y, 1)
   local height = Common.non_negative(rect.height)
   if self._outer_y ~= nil and top == self._outer_y then
-    top = self._inner_y or top
-    height = self._visible_rows or (height - header_height)
+    -- rect is the outer rect passed to render; use the geometry recorded there
+    -- (already accounts for the block border).
+    top = Common.to_int(self._inner_y, top) + header_height
+    height = Common.non_negative(self._visible_rows)
+  else
+    top = top + header_height
+    height = height - header_height
   end
-  top = top + header_height
-  height = height - header_height
   if height <= 0 or y < top or y >= top + height then return nil end
   local count = Common.non_negative(self.item_count)
   if count <= 0 then return nil end
   local offset = Common.non_negative(self.offset)
   local index = offset + (y - top) + 1
-  if index < 1 then index = 1 end
-  if index > count then index = count end
+  if index < 1 or index > count then return nil end
   self.selected = index
   return index
 end
@@ -124,11 +126,13 @@ end
 
 local function cell_text(cell)
   if type(cell) == "string" then return cell end
+  if type(cell) == "number" then return tostring(cell) end
   if type(cell) == "table" then
     local text = cell.text
     if text == nil then text = cell.content end
     if text == nil then text = cell.value end
     if type(text) == "string" then return text end
+    if type(text) == "number" then return tostring(text) end
   end
   return ""
 end
