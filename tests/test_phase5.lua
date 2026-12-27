@@ -982,8 +982,8 @@ local function test_video_widget(mp4)
   end
 
   frame:render_stateful_widget(widget, Rect.new(1, 1, 12, 8), player)
-  check(resize_count == 1, "video first render resizes")
-  check(player.width == 10 * 8 and player.height == 6 * 16,
+  check(resize_count == 0, "video first render is capped at the source size")
+  check(player.width == 64 and player.height == 64,
     "video interior pixel target")
   local placement = manager.curr_placements[#manager.curr_placements]
   check(placement ~= nil, "video placement exists")
@@ -994,14 +994,14 @@ local function test_video_widget(mp4)
   manager.curr_placements = {}
 
   frame:render_stateful_widget(widget, Rect.new(1, 1, 12, 8), player)
-  check(resize_count == 1, "video steady frame skips resize")
+  check(resize_count == 0, "video steady frame skips resize")
   placement = manager.curr_placements[#manager.curr_placements]
   check(placement ~= nil and placement.cols == 10 and placement.rows == 5,
     "video steady placement")
   manager.curr_placements = {}
 
   frame:render_stateful_widget(widget, Rect.new(1, 1, 8, 5), player)
-  check(resize_count == 2, "video resize on rect change")
+  check(resize_count == 1, "video resize on rect change")
   check(player.width == 6 * 8 and player.height == 3 * 16,
     "video resized target pixels")
   placement = manager.curr_placements[#manager.curr_placements]

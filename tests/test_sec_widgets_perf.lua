@@ -288,6 +288,7 @@ local function test_player_and_decoder_fixes()
       .. " -e " .. shell_quote(
         "package.path = " .. string.format("%q", package.path) .. "; "
         .. "local ok, err = pcall(require, 'src.media.decoder'); "
+        .. "assert(ok, tostring(err)); ok, err = err.open('x.mp4'); "
         .. "assert(not ok, 'expected fail-closed'); "
         .. "assert(tostring(err):find('CURSED_MEDIA_SHIM', 1, true), tostring(err))"
       )
@@ -548,8 +549,8 @@ local function test_widgets_and_palette()
   local fail_once_player = {
     width = 10,
     height = 10,
-    src_width = 10,
-    src_height = 10,
+    src_width = 100,
+    src_height = 100,
     blitter = "kgp",
     resize = function(self, w, h)
       resize_attempts = resize_attempts + 1

@@ -186,6 +186,19 @@ local function target_cell_dims(player, iw, ih, cell_px, fit)
   return cols, rows
 end
 
+-- Kitty scales placements itself, so pixels beyond the source only cost bandwidth.
+local function cap_to_source(player, px_w, px_h, fit)
+  local sw = tonumber(player.src_width or player.source_width) or 0
+  local sh = tonumber(player.src_height or player.source_height) or 0
+  if sw < 1 or sh < 1 or (px_w <= sw and px_h <= sh) then return px_w, px_h end
+  if fit ~= "contain" then
+    return math.min(px_w, sw), math.min(px_h, sh)
+  end
+  local scale = math.min(1, px_w / sw, px_h / sh)
+  return math.max(1, math.floor(sw * scale + 0.5)),
+    math.max(1, math.floor(sh * scale + 0.5))
+end
+
 function VIDEO:render_stateful(frame, rect, player)
   if not frame or type(rect) ~= "table" then return false end
   if not player then player = self.player end
@@ -292,6 +305,7 @@ function VIDEO:render_stateful(frame, rect, player)
   local px_h = ih * ch
   if px_w < 1 then px_w = 1 end
   if px_h < 1 then px_h = 1 end
+  px_w, px_h = cap_to_source(player, px_w, px_h, self.fit)
 
   if self._last_px_w ~= px_w or self._last_px_h ~= px_h then
     local current_w = tonumber(player.width)

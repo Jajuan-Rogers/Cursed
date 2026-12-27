@@ -4,6 +4,8 @@ local ok_cdef, cdef_err = pcall(ffi.cdef, [[
 typedef struct MediaDecoder MediaDecoder;
 
 MediaDecoder *media_open(const char *path, int target_w, int target_h);
+MediaDecoder *media_open_ex(const char *path, int target_w, int target_h,
+  const char *protocol_whitelist);
 int media_resize(MediaDecoder *d, int target_w, int target_h);
 int media_src_width(MediaDecoder *d);
 int media_src_height(MediaDecoder *d);
@@ -13,6 +15,7 @@ double media_fps(MediaDecoder *d);
 double media_duration(MediaDecoder *d);
 int media_next_frame(MediaDecoder *d, uint8_t *out_rgba, double *out_pts);
 int media_skip_frame(MediaDecoder *d, double *out_pts);
+int media_scale_current_frame(MediaDecoder *d, uint8_t *out_rgba);
 int media_seek(MediaDecoder *d, double seconds);
 void media_close(MediaDecoder *d);
 ]])
@@ -36,7 +39,7 @@ local function load_shim()
   if env_path and env_path ~= "" then
     local ok, lib = pcall(ffi.load, env_path)
     if ok and lib then return lib end
-    error("failed to load CURSED_MEDIA_SHIM=" .. env_path .. ": " .. tostring(lib), 2)
+    return nil, "failed to load CURSED_MEDIA_SHIM=" .. env_path .. ": " .. tostring(lib)
   end
   local dir = source_dir()
   local candidates = {}
@@ -57,13 +60,26 @@ local function load_shim()
       errors[#errors + 1] = path .. ": " .. tostring(lib)
     end
   end
-  error("failed to load " .. shim_name .. " (run `make shim`): "
-    .. table.concat(errors, "; "), 2)
+  return nil, "failed to load " .. shim_name .. " (run `make shim`): "
+    .. table.concat(errors, "; ")
 end
 
-local lib = load_shim()
-local ok_skip, skip_fn = pcall(function() return lib.media_skip_frame end)
-local has_skip_frame = ok_skip and skip_fn ~= nil
+local lib = nil
+
+local function ensure_shim()
+  if lib then return true end
+  local loaded, load_err = load_shim()
+  if not loaded then return nil, load_err end
+  -- A stale build would silently drop the protocol restriction.
+  local current = pcall(function()
+    return loaded.media_open_ex, loaded.media_scale_current_frame
+  end)
+  if not current then
+    return nil, "libmedia_shim is out of date (run `make shim`)"
+  end
+  lib = loaded
+  return true
+end
 
 local Decoder = {}
 Decoder.__index = Decoder
@@ -127,7 +143,16 @@ function Decoder.open(path, opts, target_h_arg)
     return nil, "frame buffer exceeds maximum size"
   end
 
-  local handle = lib.media_open(path, target_w, target_h)
+  -- nil keeps the shim default ("file"); widening is always explicit.
+  local protocols = opts.protocol_whitelist
+  if protocols ~= nil and (type(protocols) ~= "string" or #protocols == 0) then
+    return nil, "invalid protocol_whitelist"
+  end
+
+  local shim_ok, shim_err = ensure_shim()
+  if not shim_ok then return nil, shim_err end
+
+  local handle = lib.media_open_ex(path, target_w, target_h, protocols)
   if handle == nil then
     return nil, "failed to open media: " .. path
   end
@@ -216,12 +241,7 @@ function Decoder:skip_frame()
   if self.closed or not self.handle then
     return nil, "closed"
   end
-  if not has_skip_frame then
-    local ptr, pts = self:next_frame()
-    if ptr then return true, pts end
-    return nil, pts
-  end
-  local rc = tonumber(skip_fn(self.handle, self.pts))
+  local rc = tonumber(lib.media_skip_frame(self.handle, self.pts))
   if rc == 1 then
     self.frames_decoded = self.frames_decoded + 1
     return true, tonumber(self.pts[0]) or 0.0
@@ -229,6 +249,16 @@ function Decoder:skip_frame()
     return nil, "eof"
   end
   return nil, "decode error"
+end
+
+function Decoder:scale_current_frame()
+  if self.closed or not self.handle then
+    return nil, "closed"
+  end
+  if lib.media_scale_current_frame(self.handle, self.buf) ~= 0 then
+    return nil, "no decoded frame"
+  end
+  return self.ptr
 end
 
 function Decoder:resize(target_w, target_h)

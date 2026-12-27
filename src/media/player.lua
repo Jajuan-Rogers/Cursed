@@ -25,6 +25,8 @@ local Decoder = load_relative("src.media.decoder", "media.decoder", "decoder.lua
 local posix = load_relative("src.ffi.posix", "ffi.posix", "../ffi/posix.lua")
 
 local EPSILON = 1e-6
+local MAX_SEEK_ADVANCE = 10000
+local MAX_SEEK_ATTEMPTS = 16
 
 local Media = {}
 local VideoPlayer = {}
@@ -122,6 +124,7 @@ function VideoPlayer.open(path, image_manager, opts)
   local decoder, err = Decoder.open(path, {
     target_w = target_w,
     target_h = target_h,
+    protocol_whitelist = opts.protocol_whitelist,
   })
   if not decoder then
     return nil, err
@@ -175,6 +178,7 @@ function VideoPlayer.open(path, image_manager, opts)
     current_pts = first_pts or 0.0,
     pending = false,
     pending_pts = 0.0,
+    pending_unscaled = false,
     origin_wall = nil,
     origin_media = first_pts or 0.0,
     opened_at = posix.monotonic_sec() or 0.0,
@@ -276,6 +280,13 @@ function VideoPlayer:tick(now_sec)
   local interval = self.frame_interval
   local dropped = 0
   local last_pts = self.current_pts
+  local dropped_pts = nil
+  local held = false
+
+  -- A resize can present the pre-decoded frame early; hold it until it is due.
+  if not self.pending and last_pts > target_media + EPSILON then
+    return false
+  end
 
   while true do
     if not self.pending then
@@ -295,21 +306,49 @@ function VideoPlayer:tick(now_sec)
       end
       self.pending = true
       self.pending_pts = pts
+      self.pending_unscaled = can_skip and not looped
       last_pts = pts
     end
 
     local pending_pts = self.pending_pts
     if pending_pts > target_media + EPSILON then
-      return false
+      if not dropped_pts or pending_pts <= target_media + interval then
+        return false
+      end
+      -- The dropped frame turned out to precede a VFR gap, so it is the one due
+      -- on screen until the gap ends. Decode it again.
+      local ptr, held_pts = self:_decode_at(dropped_pts, true)
+      if not ptr then
+        self.error = held_pts
+        self.playing = false
+        self.pending = false
+        return false
+      end
+      held = true
+      pending_pts = held_pts
+      self.pending_pts = held_pts
+      self.pending_unscaled = false
+      self.dropped_frames = self.dropped_frames - 1
     end
 
-    if dropped < self.max_frame_skip
+    if not held and dropped < self.max_frame_skip
       and (pending_pts + interval) <= target_media + EPSILON then
       self.pending = false
       dropped = dropped + 1
       self.dropped_frames = self.dropped_frames + 1
       last_pts = pending_pts
+      dropped_pts = pending_pts
     else
+      if self.pending_unscaled then
+        self.pending_unscaled = false
+        local scaled, scale_err = self.decoder:scale_current_frame()
+        if not scaled then
+          self.error = scale_err
+          self.playing = false
+          self.pending = false
+          return false
+        end
+      end
       if self.blitter == "kgp" then
         local update_id, update_err = self.image_manager:update_rgba(
           self.image_id, self.decoder.ptr, self.width, self.height, self.opts
@@ -323,7 +362,7 @@ function VideoPlayer:tick(now_sec)
       end
       self.pending = false
       self.current_pts = pending_pts
-      if dropped >= self.max_frame_skip
+      if not held and dropped >= self.max_frame_skip
         and (pending_pts + interval) <= target_media + EPSILON then
         self.origin_media = pending_pts
         self.origin_wall = now
@@ -384,11 +423,72 @@ function VideoPlayer:toggle_pause(now_sec)
   return self.playing
 end
 
+-- Skip forward until a frame at or after `stop` is retained. Returns its PTS (or
+-- nil, err) followed by the PTS of the frame decoded just before it.
+function VideoPlayer:_advance_to(stop)
+  local decoder = self.decoder
+  local previous, last = nil, nil
+  for _ = 1, MAX_SEEK_ADVANCE do
+    local ok, pts = decoder:skip_frame()
+    if not ok then return nil, pts, last end
+    previous, last = last, pts
+    if pts >= stop or self.frame_interval <= 0 then break end
+  end
+  return last, nil, previous
+end
+
+-- Decode the frame on screen at `seconds`. Returns rgba_ptr, pts; otherwise
+-- nil, err, plus true when the decoder refused the initial seek. `exact` means
+-- `seconds` is a known frame PTS.
+function VideoPlayer:_decode_at(seconds, exact)
+  local decoder = self.decoder
+  local goal = seconds
+  local duration = self.duration
+  if duration > 0 and goal > duration then goal = duration end
+
+  if type(decoder.scale_current_frame) ~= "function" then
+    local ok, seek_err = decoder:seek(goal)
+    if not ok then return nil, seek_err, true end
+    return decoder:next_frame()
+  end
+
+  -- 10% of a frame absorbs container timestamp rounding.
+  local slack = self.frame_interval * 0.1 + EPSILON
+  local stop = exact and goal - EPSILON or goal - self.frame_interval + slack
+  local from = goal
+  local step = 1.0
+  for attempt = 1, MAX_SEEK_ATTEMPTS do
+    local ok, seek_err = decoder:seek(from)
+    if not ok then return nil, seek_err, attempt == 1 end
+    local pts, err, previous = self:_advance_to(stop)
+    if not pts and err ~= "eof" then return nil, err end
+    if pts and (pts <= goal + slack or (from <= 0 and not previous)) then
+      local ptr, scale_err = decoder:scale_current_frame()
+      if not ptr then return nil, scale_err end
+      return ptr, pts
+    end
+    if previous then
+      -- Ran past the goal (EOF or a VFR gap): the frame before it is the one
+      -- on screen, so decode again and stop there.
+      goal = previous
+      stop = previous - EPSILON
+    elseif from <= 0 then
+      return nil, "eof"
+    else
+      -- Containers without a keyframe index can land after the goal.
+      from = math.max(0, goal - step)
+      step = step * 4
+    end
+  end
+  return nil, "seek failed"
+end
+
 function VideoPlayer:_apply_seek(seconds, now_sec)
-  local ok, seek_err = self.decoder:seek(seconds)
-  if not ok then return nil, seek_err end
+  local ptr, pts, refused = self:_decode_at(seconds)
+  if refused then return nil, pts end
 
   self.pending = false
+  self.pending_unscaled = false
   self.at_eof = false
   self.error = nil
 
@@ -398,7 +498,6 @@ function VideoPlayer:_apply_seek(seconds, now_sec)
   now = tonumber(now) or 0.0
   self.last_now = now
 
-  local ptr, pts = self.decoder:next_frame()
   if not ptr then
     if pts == "eof" then
       self.origin_media = self.current_pts
@@ -469,20 +568,18 @@ function VideoPlayer:resize(target_w, target_h)
   local resume_pts = self.pending and self.pending_pts or self.current_pts
 
   local ptr, pts
-  local seek_ok = self.decoder:seek(resume_pts)
-  if seek_ok then
-    local frame_ptr, frame_pts = self.decoder:next_frame()
-    if frame_ptr then
-      ptr = frame_ptr
-      pts = frame_pts
-    end
+  local rescaled = false
+  if type(self.decoder.scale_current_frame) == "function" then
+    ptr = self.decoder:scale_current_frame()
   end
-  if not ptr and not seek_ok and self.decoder:seek(0) then
-    local frame_ptr, frame_pts = self.decoder:next_frame()
-    if frame_ptr then
-      ptr = frame_ptr
-      pts = frame_pts
-    end
+  if ptr then
+    rescaled = true
+    pts = resume_pts
+  else
+    -- Nothing is retained after EOF or a decode error.
+    local refused
+    ptr, pts, refused = self:_decode_at(resume_pts, true)
+    if refused then ptr, pts = self:_decode_at(0) end
   end
 
   if ptr then
@@ -498,7 +595,7 @@ function VideoPlayer:resize(target_w, target_h)
       end
       local old_id = self.image_id
       self.image_id = new_id
-      if old_id and self.image_manager.free_image then
+      if old_id ~= nil and old_id ~= new_id and self.image_manager.free_image then
         self.image_manager:free_image(old_id)
       end
     end
@@ -507,11 +604,14 @@ function VideoPlayer:resize(target_w, target_h)
     self.src_width = new_src_w
     self.src_height = new_src_h
     self.pending = false
+    self.pending_unscaled = false
     self.pending_pts = pts or 0.0
     self.current_pts = pts or 0.0
-    self.origin_media = pts or 0.0
-    self.origin_wall = now
-    self.at_eof = false
+    if not rescaled then
+      self.origin_media = pts or 0.0
+      self.origin_wall = now
+      self.at_eof = false
+    end
     self.frames_updated = self.frames_updated + 1
     self.rgba_ptr = ptr
     self.rgba_width = new_w
@@ -582,7 +682,7 @@ function VideoPlayer:set_blitter(mode)
         return nil, upload_err
       end
       self.image_id = new_id
-      if old_id and self.image_manager.free_image then
+      if old_id ~= nil and old_id ~= new_id and self.image_manager.free_image then
         self.image_manager:free_image(old_id)
       end
       self.width = upload_w
