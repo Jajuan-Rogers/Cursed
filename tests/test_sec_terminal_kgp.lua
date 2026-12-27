@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_sec_terminal_kgp.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/core/renderer.lua", "r")
+    local f = io.open(candidate .. "/cursed/core/renderer.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,20 +12,20 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local base64 = require("src.kgp.base64")
-local Protocol = require("src.kgp.protocol")
-local ImageManager = require("src.kgp.manager")
-local Renderer = require("src.core.renderer")
-local Capabilities = require("src.core.capabilities")
-local Console = require("src.core.console")
-local Markup = require("src.core.markup")
-local OutBuf = require("src.core.outbuf")
-local Parser = require("src.input.parser")
-local posix = require("src.ffi.posix")
-local cell = require("src.core.cell")
+local base64 = require("cursed.kgp.base64")
+local Protocol = require("cursed.kgp.protocol")
+local ImageManager = require("cursed.kgp.manager")
+local Renderer = require("cursed.core.renderer")
+local Capabilities = require("cursed.core.capabilities")
+local Console = require("cursed.core.console")
+local Markup = require("cursed.core.markup")
+local OutBuf = require("cursed.core.outbuf")
+local Parser = require("cursed.input.parser")
+local posix = require("cursed.ffi.posix")
+local cell = require("cursed.core.cell")
 local Color = cell.Color
 local Style = cell.Style
 

@@ -16,24 +16,31 @@ concurrency:
 
 jobs:
   ci:
-    name: ${{ matrix.os }} (${{ matrix.expected_shim }})
+    name: ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         include:
           - os: ubuntu-latest
-            expected_shim: libmedia_shim.so
-          - os: macos-latest
-            expected_shim: libmedia_shim.dylib
+            arch: x64
+            shim: libmedia_shim.so
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            shim: libmedia_shim.so
+          - os: macos-14
+            arch: arm64
+            shim: libmedia_shim.dylib
     env:
-      EXPECTED_SHIM: ${{ matrix.expected_shim }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      EXPECTED_SHIM: ${{ matrix.shim }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Runner diagnostics
         shell: bash
@@ -110,11 +117,12 @@ jobs:
           ffmpeg -version | head -n 1
           pkg-config --modversion libavformat libavcodec libavutil libswscale
 
-      - name: Build libmedia shim
+      - name: Build libmedia shim (-Wall -Wextra -Werror)
         shell: bash
         run: |
           set -euo pipefail
-          make shim
+          make clean
+          make
           test -f "$EXPECTED_SHIM"
           ls -l "$EXPECTED_SHIM"
 
@@ -137,31 +145,16 @@ jobs:
           grep -q "media_" /tmp/media-shim-symbols.txt
           echo "Verified exported media_* symbols in $EXPECTED_SHIM"
 
-      - name: Compile and run ABI probe
+      - name: Check version consistency
+        shell: bash
+        run: make check-version
+
+      - name: Check C ABI parity
         shell: bash
         run: |
           set -euo pipefail
-          abi_src=""
-          if [ -f tools/dump_abi.c ]; then
-            abi_src="tools/dump_abi.c"
-          elif [ -f dump_abi.c ]; then
-            abi_src="dump_abi.c"
-          fi
-          if [ -z "$abi_src" ]; then
-            echo "No ABI probe source found; skipping."
-            exit 0
-          fi
-          cc -O2 -Wall -Wextra -o /tmp/dump_abi "$abi_src"
-          /tmp/dump_abi | tee /tmp/dump_abi.txt
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            grep -q "^OS: Linux$" /tmp/dump_abi.txt
-          elif [ "$RUNNER_OS" = "macOS" ]; then
-            grep -q "^OS: OSX$" /tmp/dump_abi.txt
-            if ! grep -q "^ARCH: arm64$" /tmp/dump_abi.txt; then
-              echo "Expected Apple Silicon arm64 runner, got: $(uname -m)" >&2
-              exit 1
-            fi
-          fi
+          make check-abi
+          ./dump_abi | grep -x "ARCH $EXPECTED_ARCH"
 
       - name: Snapshot /dev/shm before tests
         if: runner.os == 'Linux'
@@ -177,7 +170,14 @@ jobs:
           echo "Pre-existing shared memory segments:"
           cat /tmp/shm_before.txt
 
+      - name: Media shim under ASan and UBSan
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: make check-asan
+
       - name: Run LuaJIT test suite
+        timeout-minutes: 5
         shell: bash
         env:
           TERM: xterm-256color
@@ -186,6 +186,8 @@ jobs:
           luajit tests/run.lua
 
       - name: Run JIT trace and GC audit
+        if: always()
+        timeout-minutes: 5
         shell: bash
         env:
           CI: 'true'
@@ -211,10 +213,11 @@ jobs:
           echo "Checked $found example scripts"
 
       - name: Check for leaked shared memory segments
-        if: runner.os == 'Linux'
+        if: always() && runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
+          touch /tmp/shm_before.txt
           : > /tmp/shm_after.txt
           if [ -d /dev/shm ]; then
             find /dev/shm -maxdepth 1 \( -type f -o -type l \) \

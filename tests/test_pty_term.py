@@ -19,9 +19,9 @@ TIOCGWINSZ = getattr(termios, "TIOCGWINSZ", 0x40087468 if sys.platform == "darwi
 
 CHILD_LUA = r"""
 local root = assert(os.getenv("CURSED_ROOT"), "CURSED_ROOT is not set")
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
-local Terminal = require("src.ffi.terminal")
+local Terminal = require("cursed.ffi.terminal")
 local term, term_err = Terminal.new(0, 1)
 if not term then
   io.stderr:write("TERMINAL_INIT_ERROR " .. tostring(term_err) .. "\n")

@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_phase5.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/input/parser.lua", "r")
+    local f = io.open(candidate .. "/cursed/input/parser.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,31 +12,31 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local Parser = require("src.input.parser")
-local Rect = require("src.layout.rect")
-local Layout = require("src.layout.layout")
+local Parser = require("cursed.input.parser")
+local Rect = require("cursed.layout.rect")
+local Layout = require("cursed.layout.layout")
 local Constraint = Layout.Constraint
-local Buffer = require("src.core.buffer")
-local cell = require("src.core.cell")
+local Buffer = require("cursed.core.buffer")
+local cell = require("cursed.core.cell")
 local Color = cell.Color
 local Style = cell.Style
-local Frame = require("src.core.frame")
-local Renderer = require("src.core.renderer")
-local ImageManager = require("src.kgp.manager")
-local Media = require("src.media.player")
-local Block = require("src.widgets.block")
-local Paragraph = require("src.widgets.paragraph")
-local List = require("src.widgets.list")
+local Frame = require("cursed.core.frame")
+local Renderer = require("cursed.core.renderer")
+local ImageManager = require("cursed.kgp.manager")
+local Media = require("cursed.media.player")
+local Block = require("cursed.widgets.block")
+local Paragraph = require("cursed.widgets.paragraph")
+local List = require("cursed.widgets.list")
 local ListState = List.ListState
-local TableWidget = require("src.widgets.table")
+local TableWidget = require("cursed.widgets.table")
 local TableState = TableWidget.TableState
-local Gauge = require("src.widgets.gauge")
-local Image = require("src.widgets.image")
-local Video = require("src.widgets.video")
-local posix = require("src.ffi.posix")
+local Gauge = require("cursed.widgets.gauge")
+local Image = require("cursed.widgets.image")
+local Video = require("cursed.widgets.video")
+local posix = require("cursed.ffi.posix")
 
 local function check(condition, message)
   if not condition then error(message or "assertion failed", 2) end

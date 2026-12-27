@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_sec_ffi_media.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/ffi/posix.lua", "r")
+    local f = io.open(candidate .. "/cursed/ffi/posix.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,14 +12,14 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
 local bit = require("bit")
 local bor = bit.bor
-local posix = require("src.ffi.posix")
-local osx = require("src.ffi.platform_osx")
-local Terminal = require("src.ffi.terminal")
+local posix = require("cursed.ffi.posix")
+local osx = require("cursed.ffi.platform_osx")
+local Terminal = require("cursed.ffi.terminal")
 
 local function check(condition, message)
   if not condition then error(message or "assertion failed", 2) end

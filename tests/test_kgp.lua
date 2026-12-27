@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_kgp.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/kgp/base64.lua", "r")
+    local f = io.open(candidate .. "/cursed/kgp/base64.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,14 +12,14 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local base64 = require("src.kgp.base64")
-local Protocol = require("src.kgp.protocol")
-local ImageManager = require("src.kgp.manager")
-local Renderer = require("src.core.renderer")
-local posix = require("src.ffi.posix")
+local base64 = require("cursed.kgp.base64")
+local Protocol = require("cursed.kgp.protocol")
+local ImageManager = require("cursed.kgp.manager")
+local Renderer = require("cursed.core.renderer")
+local posix = require("cursed.ffi.posix")
 
 local function check(condition, message)
   if not condition then error(message or "assertion failed", 2) end

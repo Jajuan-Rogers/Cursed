@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_sec_widgets_perf.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/init.lua", "r")
+    local f = io.open(candidate .. "/cursed/init.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,28 +12,28 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local Color = require("src.core.color_math")
-local Palette = require("src.core.palette")
-local Buffer = require("src.core.buffer")
-local Frame = require("src.core.frame")
-local Layout = require("src.layout.layout")
+local Color = require("cursed.core.color_math")
+local Palette = require("cursed.core.palette")
+local Buffer = require("cursed.core.buffer")
+local Frame = require("cursed.core.frame")
+local Layout = require("cursed.layout.layout")
 local Constraint = Layout.Constraint
-local Rect = require("src.layout.rect")
-local Blitter = require("src.media.blitter")
-local RasterCanvas = require("src.media.raster_canvas")
-local Common = require("src.widgets.common")
-local Progress = require("src.widgets.progress")
-local Spinner = require("src.widgets.spinner")
-local Canvas = require("src.widgets.canvas")
-local BarChart = require("src.widgets.barchart")
-local Sparkline = require("src.widgets.sparkline")
-local Chart = require("src.widgets.chart")
-local List = require("src.widgets.list")
-local TableWidget = require("src.widgets.table")
-local Video = require("src.widgets.video")
+local Rect = require("cursed.layout.rect")
+local Blitter = require("cursed.media.blitter")
+local RasterCanvas = require("cursed.media.raster_canvas")
+local Common = require("cursed.widgets.common")
+local Progress = require("cursed.widgets.progress")
+local Spinner = require("cursed.widgets.spinner")
+local Canvas = require("cursed.widgets.canvas")
+local BarChart = require("cursed.widgets.barchart")
+local Sparkline = require("cursed.widgets.sparkline")
+local Chart = require("cursed.widgets.chart")
+local List = require("cursed.widgets.list")
+local TableWidget = require("cursed.widgets.table")
+local Video = require("cursed.widgets.video")
 
 local function check(cond, msg)
   if not cond then error(msg or "assertion failed", 2) end
@@ -287,7 +287,7 @@ local function test_player_and_decoder_fixes()
     local cmd = shell_quote(arg[-1])
       .. " -e " .. shell_quote(
         "package.path = " .. string.format("%q", package.path) .. "; "
-        .. "local ok, err = pcall(require, 'src.media.decoder'); "
+        .. "local ok, err = pcall(require, 'cursed.media.decoder'); "
         .. "assert(ok, tostring(err)); ok, err = err.open('x.mp4'); "
         .. "assert(not ok, 'expected fail-closed'); "
         .. "assert(tostring(err):find('CURSED_MEDIA_SHIM', 1, true), tostring(err))"
@@ -298,22 +298,21 @@ local function test_player_and_decoder_fixes()
   end
 
   -- Load VideoPlayer using stubbed decoder if libmedia_shim isn't present
-  local saved_dec = package.loaded["src.media.decoder"]
-  local saved_dec_alt = package.loaded["media.decoder"]
+  local saved_dec = package.loaded["cursed.media.decoder"]
   local temp_stub = false
-  if not saved_dec and not saved_dec_alt then
-    local ok_real, real_dec = pcall(require, "src.media.decoder")
+  if not saved_dec then
+    local ok_real, real_dec = pcall(require, "cursed.media.decoder")
     if not ok_real then
-      package.loaded["src.media.decoder"] = {}
+      package.loaded["cursed.media.decoder"] = {}
       temp_stub = true
     else
       saved_dec = real_dec
     end
   end
-  local ok_player, Media = pcall(require, "src.media.player")
+  local ok_player, Media = pcall(require, "cursed.media.player")
   if temp_stub then
-    package.loaded["src.media.decoder"] = nil
-    package.loaded["src.media.player"] = nil
+    package.loaded["cursed.media.decoder"] = nil
+    package.loaded["cursed.media.player"] = nil
   end
   check(ok_player and Media and Media.VideoPlayer, "load VideoPlayer for mock tests")
   local VideoPlayer = Media.VideoPlayer

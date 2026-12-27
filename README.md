@@ -23,6 +23,10 @@ FFmpeg decode/scale shim used by the media widgets. The Makefile detects
 Homebrew FFmpeg/pkg-config paths for both Apple Silicon (`/opt/homebrew`) and
 Intel (`/usr/local`).
 
+Every module lives under `cursed.*`, so host applications can define their own
+`buffer` or `core.buffer` modules without affecting Cursed. To install through
+LuaRocks (LuaJIT 2.1), run `luarocks make` in a checkout.
+
 To override shim discovery, set `CURSED_MEDIA_SHIM` to a non-empty library path.
 When set, the loader attempts **only** that path and fails closed with its error
 instead of falling back to default search paths.
@@ -40,10 +44,10 @@ compact shared-memory names automatically on macOS. To verify local ABI
 layouts on a Mac:
 
 ```sh
-cc tools/dump_abi.c -o dump_abi && ./dump_abi
+make check-abi
 ```
 
-## Features & exports (`src.init`)
+## Features & exports (`cursed`)
 
 - **Charts & plotting:** `Chart` (aliased as `Plot`) with `pixel` (KGP),
   `sextant`, `halfblock`, `braille`, and `ascii` backends, plus `Canvas`,
@@ -86,8 +90,8 @@ CSI-u keyboard + SGR mouse Input inspection.
 ## Minimal `tui.run` example
 
 ```lua
-package.path = "./?.lua;./src/?.lua;" .. package.path
-local tui = require("src.init")
+package.path = "./?.lua;./?/init.lua;" .. package.path
+local tui = require("cursed")
 
 local ok = tui.run({ alt_screen = true, mouse = true, target_fps = 30 }, {
   setup = function(ctx)

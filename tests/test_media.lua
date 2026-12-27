@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_media.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/media/decoder.lua", "r")
+    local f = io.open(candidate .. "/cursed/media/decoder.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,7 +12,7 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local function shim_exists()
   local f = io.open(root .. "/libmedia_shim.so", "rb")
@@ -51,12 +51,12 @@ if not shim_exists() then
 end
 
 local ffi = require("ffi")
-local Decoder = require("src.media.decoder")
-local Media = require("src.media.player")
-local ImageManager = require("src.kgp.manager")
-local Renderer = require("src.core.renderer")
-local base64 = require("src.kgp.base64")
-local posix = require("src.ffi.posix")
+local Decoder = require("cursed.media.decoder")
+local Media = require("cursed.media.player")
+local ImageManager = require("cursed.kgp.manager")
+local Renderer = require("cursed.core.renderer")
+local base64 = require("cursed.kgp.base64")
+local posix = require("cursed.ffi.posix")
 
 local function check(condition, message)
   if not condition then error(message or "assertion failed", 2) end

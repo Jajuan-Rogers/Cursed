@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_batch1_term_loop.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/ffi/posix.lua", "r")
+    local f = io.open(candidate .. "/cursed/ffi/posix.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,7 +12,7 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local function shell_quote(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
@@ -30,12 +30,12 @@ end
 
 local ffi = require("ffi")
 local bit = require("bit")
-local posix = require("src.ffi.posix")
-local osx = require("src.ffi.platform_osx")
-local Terminal = require("src.ffi.terminal")
-local Renderer = require("src.core.renderer")
-local Capabilities = require("src.core.capabilities")
-local tui = require("src.init")
+local posix = require("cursed.ffi.posix")
+local osx = require("cursed.ffi.platform_osx")
+local Terminal = require("cursed.ffi.terminal")
+local Renderer = require("cursed.core.renderer")
+local Capabilities = require("cursed.core.capabilities")
+local tui = require("cursed")
 
 local C = ffi.C
 local IS_OSX = ffi.os == "OSX"
@@ -118,7 +118,7 @@ local children = {}
 -- The child gets RESULT(line), which appends a line to a file the parent reads.
 local CHILD_PRELUDE = [[
 local root, result_path = %q, %q
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 function RESULT(...)
   local f = assert(io.open(result_path, "a"))
   local parts = {}
@@ -242,7 +242,7 @@ end
 
 -- An app that logs keys, counts poll_events calls and reports how run() ended.
 local APP = [[
-local tui = require("src.init")
+local tui = require("cursed")
 local term = assert(tui.Terminal.new(0, 1))
 polls, draws = 0, 0
 local poll_events = term.poll_events
@@ -603,7 +603,7 @@ for name, body in pairs({
 }) do
   tests["F-21 Ctrl+C interrupts work in an inline region, " .. name] = function()
     local child = spawn([[
-local region = require("src.core.console").new({}):inline_region({})
+local region = require("cursed.core.console").new({}):inline_region({})
 local function work()
   RESULT("working")
   local stop = os.clock() + 5

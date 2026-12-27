@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "examples/raw_echo.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/ffi/terminal.lua", "r")
+    local f = io.open(candidate .. "/cursed/ffi/terminal.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,9 +12,9 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
-local Terminal = require("src.ffi.terminal")
+local Terminal = require("cursed.ffi.terminal")
 local term, term_err = Terminal.new(0, 1)
 if not term then
   io.stderr:write("failed to initialize terminal: " .. tostring(term_err) .. "\n")

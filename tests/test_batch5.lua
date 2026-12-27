@@ -6,7 +6,7 @@ local function find_root()
   local script = (arg and arg[0]) or ("tests/" .. SELF)
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/init.lua", "r")
+    local f = io.open(candidate .. "/cursed/init.lua", "r")
     if f then
       f:close()
       return candidate
@@ -16,15 +16,15 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local tui = require("src.init")
-local Parser = require("src.input.parser")
-local Buffer = require("src.core.buffer")
-local Renderer = require("src.core.renderer")
-local cell = require("src.core.cell")
-local Layout = require("src.layout.layout")
+local tui = require("cursed")
+local Parser = require("cursed.input.parser")
+local Buffer = require("cursed.core.buffer")
+local Renderer = require("cursed.core.renderer")
+local cell = require("cursed.core.cell")
+local Layout = require("cursed.layout.layout")
 local Constraint = Layout.Constraint
 local Rect = Layout.Rect
 

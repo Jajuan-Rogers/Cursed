@@ -5,7 +5,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_batch4_media.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/init.lua", "r")
+    local f = io.open(candidate .. "/cursed/init.lua", "r")
     if f then
       f:close()
       return candidate
@@ -15,10 +15,10 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local tui = require("src.init")
+local tui = require("cursed")
 local Decoder = tui.Decoder
 local VideoPlayer = tui.VideoPlayer
 local ImageManager = tui.ImageManager
@@ -109,7 +109,7 @@ end
 
 local function test_lazy_shim()
   local script = "package.path = " .. string.format("%q", package.path) .. "; "
-    .. "local tui = require('src.init'); "
+    .. "local tui = require('cursed'); "
     .. "local d, err = tui.Decoder.open('/tmp/any.mp4'); "
     .. "assert(d == nil and type(err) == 'string', 'open must fail closed'); "
     .. "assert(err:find('CURSED_MEDIA_SHIM', 1, true), err); "
@@ -334,7 +334,7 @@ local function test_corrupt_packets(clip)
   player:close()
 
   local script = "package.path = " .. string.format("%q", package.path) .. "; "
-    .. "local d = assert(require('src.media.decoder').open(" .. string.format("%q", bad65) .. ")); "
+    .. "local d = assert(require('cursed.media.decoder').open(" .. string.format("%q", bad65) .. ")); "
     .. "repeat local more = d:next_frame() until not more"
   local decode = shell_quote(LUAJIT) .. " -e " .. shell_quote(script) .. " 2>&1"
   local quiet = capture("env -u CURSED_FFMPEG_LOG " .. decode)

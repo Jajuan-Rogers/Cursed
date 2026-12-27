@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "examples/bouncing_box.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/ffi/terminal.lua", "r")
+    local f = io.open(candidate .. "/cursed/ffi/terminal.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,11 +12,11 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
-local Terminal = require("src.ffi.terminal")
-local Renderer = require("src.core.renderer")
-local cell = require("src.core.cell")
+local Terminal = require("cursed.ffi.terminal")
+local Renderer = require("cursed.core.renderer")
+local cell = require("cursed.core.cell")
 local Color = cell.Color
 local Style = cell.Style
 

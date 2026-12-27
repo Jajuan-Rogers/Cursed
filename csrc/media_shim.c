@@ -13,8 +13,8 @@
 #include <libavutil/pixfmt.h>
 #include <libavutil/rational.h>
 #include <libswscale/swscale.h>
-#define MEDIA_MAX_DIM 16384
-#define MEDIA_MAX_PIXELS ((size_t)(256u * 1024u * 1024u) / 4u)
+#include "media_limits.h"
+#define MEDIA_MAX_PIXELS ((size_t)MEDIA_MAX_RGBA_BYTES / 4u)
 #define MEDIA_MAX_INVALID 64
 #define MEDIA_MAX_KEY_WAIT 600
 #define MEDIA_DEFAULT_PROTOCOLS "file"

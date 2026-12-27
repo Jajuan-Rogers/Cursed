@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/bench_audit.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/init.lua", "r")
+    local f = io.open(candidate .. "/cursed/init.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,14 +12,14 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
 local jit = require("jit")
 local jitu = require("jit.util")
 local vmdef = require("jit.vmdef")
-local posix = require("src.ffi.posix")
-local tui = require("src.init")
+local posix = require("cursed.ffi.posix")
+local tui = require("cursed")
 
 local function check(condition, message)
   if not condition then error(message or "audit assertion failed", 2) end

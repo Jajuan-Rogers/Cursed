@@ -40,9 +40,9 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **GitHub Actions:** Top-level `permissions: contents: read`, 40-char SHA-pinned actions, and zero `${{ }}` interpolations inside `run:` blocks.
 
 ## 7. Repo Map (Investigate Once)
-- Core: `src/core/{buffer,cell,renderer,console}.lua` *(moves to `cursed/` in Batch 6)*
-- Input / Layout: `src/input/parser.lua`, `src/layout/layout.lua`
-- Widgets: `src/widgets/{canvas,chart,table,list,paragraph,progress,video}.lua`
+- Core: `cursed/core/{buffer,cell,renderer,console}.lua`
+- Input / Layout: `cursed/input/parser.lua`, `cursed/layout/layout.lua`
+- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video}.lua`
 - C Shim: `csrc/media_shim.c`
 - Gates: `luajit tests/run.lua` | `CI=true TERM=xterm-256color luajit tests/bench_audit.lua`
 

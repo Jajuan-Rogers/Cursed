@@ -1,8 +1,11 @@
+-- Unbuffered, so a hung suite can be identified from a CI log.
+io.stdout:setvbuf("no")
+
 local function find_root()
   local script = (arg and arg[0]) or "tests/run.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/ffi/posix.lua", "r")
+    local f = io.open(candidate .. "/cursed/ffi/posix.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,7 +15,7 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local function shell_quote(s)
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"

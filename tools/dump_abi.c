@@ -1,9 +1,11 @@
+/* Prints the C side of every type and constant mirrored through LuaJIT FFI.
+ * tools/check_abi.lua compares this output with the Lua definitions. */
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -11,151 +13,211 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifdef __APPLE__
+#if defined(__APPLE__)
 #include <sys/event.h>
 #include <sys/ttycom.h>
+#define ABI_OS "OSX"
+#elif defined(__linux__)
+#include <sys/signalfd.h>
+#define ABI_OS "Linux"
+#else
+#error "unsupported OS"
 #endif
+
+#if defined(__aarch64__) || defined(__arm64__)
+#define ABI_ARCH "arm64"
+#elif defined(__x86_64__)
+#define ABI_ARCH "x64"
+#else
+#error "unsupported architecture"
+#endif
+
+#include "../csrc/media_limits.h"
+
+#define SIZE(type) printf("SIZEOF %s %zu\n", #type, sizeof(type))
+#define OFFSET(type, field) \
+  printf("OFFSETOF %s %s %zu\n", #type, #field, offsetof(type, field))
+#define CONST(name) printf("CONST %s %lld\n", #name, (long long)(name))
+
+static void dump_types(void) {
+  SIZE(void *);
+  SIZE(long);
+  SIZE(tcflag_t);
+  SIZE(cc_t);
+  SIZE(speed_t);
+  SIZE(size_t);
+  SIZE(ssize_t);
+  SIZE(off_t);
+  SIZE(mode_t);
+  SIZE(nfds_t);
+
+  SIZE(struct termios);
+  OFFSET(struct termios, c_iflag);
+  OFFSET(struct termios, c_oflag);
+  OFFSET(struct termios, c_cflag);
+  OFFSET(struct termios, c_lflag);
+#ifdef __linux__
+  OFFSET(struct termios, c_line);
+#endif
+  OFFSET(struct termios, c_cc);
+  OFFSET(struct termios, c_ispeed);
+  OFFSET(struct termios, c_ospeed);
+
+  SIZE(struct winsize);
+  OFFSET(struct winsize, ws_row);
+  OFFSET(struct winsize, ws_col);
+  OFFSET(struct winsize, ws_xpixel);
+  OFFSET(struct winsize, ws_ypixel);
+
+  SIZE(struct pollfd);
+  OFFSET(struct pollfd, fd);
+  OFFSET(struct pollfd, events);
+  OFFSET(struct pollfd, revents);
+
+  SIZE(struct timespec);
+  OFFSET(struct timespec, tv_sec);
+  OFFSET(struct timespec, tv_nsec);
+
+#ifdef __linux__
+  SIZE(sigset_t);
+  SIZE(struct signalfd_siginfo);
+  OFFSET(struct signalfd_siginfo, ssi_signo);
+  OFFSET(struct signalfd_siginfo, ssi_errno);
+  OFFSET(struct signalfd_siginfo, ssi_code);
+  OFFSET(struct signalfd_siginfo, ssi_pid);
+  OFFSET(struct signalfd_siginfo, ssi_uid);
+  OFFSET(struct signalfd_siginfo, ssi_fd);
+  OFFSET(struct signalfd_siginfo, ssi_tid);
+  OFFSET(struct signalfd_siginfo, ssi_band);
+  OFFSET(struct signalfd_siginfo, ssi_overrun);
+  OFFSET(struct signalfd_siginfo, ssi_trapno);
+  OFFSET(struct signalfd_siginfo, ssi_status);
+  OFFSET(struct signalfd_siginfo, ssi_int);
+  OFFSET(struct signalfd_siginfo, ssi_ptr);
+  OFFSET(struct signalfd_siginfo, ssi_utime);
+  OFFSET(struct signalfd_siginfo, ssi_stime);
+  OFFSET(struct signalfd_siginfo, ssi_addr);
+  OFFSET(struct signalfd_siginfo, ssi_addr_lsb);
+  OFFSET(struct signalfd_siginfo, ssi_syscall);
+  OFFSET(struct signalfd_siginfo, ssi_call_addr);
+  OFFSET(struct signalfd_siginfo, ssi_arch);
+#else
+  SIZE(struct kevent);
+  OFFSET(struct kevent, ident);
+  OFFSET(struct kevent, filter);
+  OFFSET(struct kevent, flags);
+  OFFSET(struct kevent, fflags);
+  OFFSET(struct kevent, data);
+  OFFSET(struct kevent, udata);
+#endif
+}
+
+static void dump_constants(void) {
+  CONST(NCCS);
+  CONST(TCSANOW);
+  CONST(TCSADRAIN);
+  CONST(TCSAFLUSH);
+  CONST(VMIN);
+  CONST(VTIME);
+
+  CONST(IGNBRK);
+  CONST(BRKINT);
+  CONST(PARMRK);
+  CONST(ISTRIP);
+  CONST(INLCR);
+  CONST(IGNCR);
+  CONST(ICRNL);
+  CONST(IXON);
+  CONST(OPOST);
+  CONST(CSIZE);
+  CONST(CS8);
+  CONST(PARENB);
+  CONST(ISIG);
+  CONST(ICANON);
+  CONST(ECHO);
+  CONST(ECHONL);
+  CONST(IEXTEN);
+
+  CONST(TIOCGWINSZ);
+  CONST(TIOCSWINSZ);
+  CONST(CLOCK_MONOTONIC);
+
+  CONST(SIGWINCH);
+  CONST(SIGINT);
+  CONST(SIGTERM);
+
+  CONST(POLLIN);
+  CONST(POLLOUT);
+  CONST(POLLERR);
+  CONST(POLLHUP);
+  CONST(POLLNVAL);
+
+  CONST(O_RDONLY);
+  CONST(O_WRONLY);
+  CONST(O_RDWR);
+  CONST(O_CREAT);
+  CONST(O_EXCL);
+  CONST(O_TRUNC);
+  CONST(O_NONBLOCK);
+  CONST(F_GETFL);
+  CONST(F_SETFL);
+
+  CONST(PROT_NONE);
+  CONST(PROT_READ);
+  CONST(PROT_WRITE);
+  CONST(PROT_EXEC);
+  CONST(MAP_SHARED);
+  CONST(MAP_PRIVATE);
+
+  CONST(EINTR);
+  CONST(EBADF);
+  CONST(EAGAIN);
+  CONST(EWOULDBLOCK);
+  CONST(EEXIST);
+  CONST(ENAMETOOLONG);
+
+#ifdef __linux__
+  CONST(TCGETS);
+  CONST(TCSETS);
+  CONST(SIG_BLOCK);
+  CONST(SIG_UNBLOCK);
+  CONST(SIG_SETMASK);
+  CONST(SFD_NONBLOCK);
+  CONST(SFD_CLOEXEC);
+  CONST(MAP_ANONYMOUS);
+  CONST(VINTR);
+  CONST(VQUIT);
+  CONST(VERASE);
+  CONST(VKILL);
+  CONST(VEOF);
+  CONST(IXANY);
+  CONST(IXOFF);
+  CONST(ONLCR);
+  CONST(CREAD);
+  CONST(CLOCAL);
+  CONST(ECHOE);
+  CONST(ECHOK);
+#else
+  CONST(MAP_ANON);
+  CONST(SIGHUP);
+  CONST(SIGQUIT);
+  CONST(EVFILT_READ);
+  CONST(EVFILT_SIGNAL);
+  CONST(EV_ADD);
+  CONST(EV_ENABLE);
+  CONST(EV_CLEAR);
+  CONST(EV_EOF);
+  CONST(EV_ERROR);
+#endif
+
+  CONST(MEDIA_MAX_DIM);
+  CONST(MEDIA_MAX_RGBA_BYTES);
+}
 
 int main(void) {
-  printf("=== PLATFORM ===\n");
-#if defined(__APPLE__)
-  printf("OS: OSX\n");
-#elif defined(__linux__)
-  printf("OS: Linux\n");
-#else
-  printf("OS: unknown\n");
-#endif
-#if defined(__aarch64__) || defined(__arm64__)
-  printf("ARCH: arm64\n");
-#elif defined(__x86_64__)
-  printf("ARCH: x64\n");
-#else
-  printf("ARCH: unknown\n");
-#endif
-  printf("sizeof(void *) = %zu\n", sizeof(void *));
-  printf("sizeof(long) = %zu\n\n", sizeof(long));
-
-  printf("=== STRUCT TERMIOS ===\n");
-  printf("sizeof(struct termios) = %zu\n", sizeof(struct termios));
-  printf("sizeof(tcflag_t) = %zu\n", sizeof(tcflag_t));
-  printf("sizeof(cc_t) = %zu\n", sizeof(cc_t));
-  printf("sizeof(speed_t) = %zu\n", sizeof(speed_t));
-#ifdef NCCS
-  printf("#define NCCS         %d\n", (int)NCCS);
-#endif
-  printf("offsetof(struct termios, c_iflag) = %zu\n",
-         offsetof(struct termios, c_iflag));
-  printf("offsetof(struct termios, c_oflag) = %zu\n",
-         offsetof(struct termios, c_oflag));
-  printf("offsetof(struct termios, c_cflag) = %zu\n",
-         offsetof(struct termios, c_cflag));
-  printf("offsetof(struct termios, c_lflag) = %zu\n",
-         offsetof(struct termios, c_lflag));
-#ifdef __linux__
-  printf("offsetof(struct termios, c_line) = %zu\n",
-         offsetof(struct termios, c_line));
-#endif
-  printf("offsetof(struct termios, c_cc) = %zu\n",
-         offsetof(struct termios, c_cc));
-  printf("offsetof(struct termios, c_ispeed) = %zu\n",
-         offsetof(struct termios, c_ispeed));
-  printf("offsetof(struct termios, c_ospeed) = %zu\n\n",
-         offsetof(struct termios, c_ospeed));
-
-  printf("=== TERMIOS CONSTANTS (RAW MODE) ===\n");
-  printf("#define TCSANOW      %d\n", TCSANOW);
-  printf("#define TCSADRAIN    %d\n", TCSADRAIN);
-  printf("#define TCSAFLUSH    %d\n", TCSAFLUSH);
-  printf("#define VMIN         %d\n", VMIN);
-  printf("#define VTIME        %d\n", VTIME);
-  printf("#define IGNBRK       0x%x\n", IGNBRK);
-  printf("#define BRKINT       0x%x\n", BRKINT);
-  printf("#define PARMRK       0x%x\n", PARMRK);
-  printf("#define ISTRIP       0x%x\n", ISTRIP);
-  printf("#define INLCR        0x%x\n", INLCR);
-  printf("#define IGNCR        0x%x\n", IGNCR);
-  printf("#define ICRNL        0x%x\n", ICRNL);
-  printf("#define IXON         0x%x\n", IXON);
-  printf("#define OPOST        0x%x\n", OPOST);
-  printf("#define ECHO         0x%x\n", ECHO);
-  printf("#define ECHONL       0x%x\n", ECHONL);
-  printf("#define ICANON       0x%x\n", ICANON);
-  printf("#define ISIG         0x%x\n", ISIG);
-  printf("#define IEXTEN       0x%x\n", IEXTEN);
-  printf("#define CSIZE        0x%x\n", CSIZE);
-  printf("#define PARENB       0x%x\n", PARENB);
-  printf("#define CS8          0x%x\n\n", CS8);
-
-  printf("=== STRUCT WINSIZE & IOCTL ===\n");
-  printf("sizeof(struct winsize) = %zu\n", sizeof(struct winsize));
-  printf("offsetof(struct winsize, ws_row) = %zu\n",
-         offsetof(struct winsize, ws_row));
-  printf("offsetof(struct winsize, ws_col) = %zu\n",
-         offsetof(struct winsize, ws_col));
-  printf("offsetof(struct winsize, ws_xpixel) = %zu\n",
-         offsetof(struct winsize, ws_xpixel));
-  printf("offsetof(struct winsize, ws_ypixel) = %zu\n",
-         offsetof(struct winsize, ws_ypixel));
-  printf("#define TIOCGWINSZ   0x%lx\n\n", (unsigned long)TIOCGWINSZ);
-
-  printf("=== STRUCT POLLFD ===\n");
-  printf("sizeof(struct pollfd) = %zu\n", sizeof(struct pollfd));
-  printf("sizeof(nfds_t) = %zu\n", sizeof(nfds_t));
-  printf("offsetof(struct pollfd, fd) = %zu\n",
-         offsetof(struct pollfd, fd));
-  printf("offsetof(struct pollfd, events) = %zu\n",
-         offsetof(struct pollfd, events));
-  printf("offsetof(struct pollfd, revents) = %zu\n",
-         offsetof(struct pollfd, revents));
-  printf("#define POLLIN       0x%x\n", POLLIN);
-  printf("#define POLLOUT      0x%x\n", POLLOUT);
-  printf("#define POLLERR      0x%x\n", POLLERR);
-  printf("#define POLLHUP      0x%x\n", POLLHUP);
-  printf("#define POLLNVAL     0x%x\n\n", POLLNVAL);
-
-  printf("=== TIMESPEC & MONOTONIC CLOCK ===\n");
-  printf("sizeof(struct timespec) = %zu\n", sizeof(struct timespec));
-  printf("offsetof(struct timespec, tv_sec) = %zu\n",
-         offsetof(struct timespec, tv_sec));
-  printf("offsetof(struct timespec, tv_nsec) = %zu\n",
-         offsetof(struct timespec, tv_nsec));
-  printf("#define CLOCK_MONOTONIC %d\n\n", (int)CLOCK_MONOTONIC);
-
-  printf("=== SIGNALS, FCNTL & SHM (KGP) ===\n");
-  printf("#define SIGWINCH     %d\n", SIGWINCH);
-  printf("#define SIGINT       %d\n", SIGINT);
-  printf("#define SIGTERM      %d\n", SIGTERM);
-  printf("#define F_GETFL      %d\n", F_GETFL);
-  printf("#define F_SETFL      %d\n", F_SETFL);
-  printf("#define O_NONBLOCK   0x%x\n", O_NONBLOCK);
-  printf("#define O_CREAT      0x%x\n", O_CREAT);
-  printf("#define O_RDWR       0x%x\n", O_RDWR);
-  printf("#define O_EXCL       0x%x\n", O_EXCL);
-  printf("#define PROT_READ    0x%x\n", PROT_READ);
-  printf("#define PROT_WRITE   0x%x\n", PROT_WRITE);
-  printf("#define MAP_SHARED   0x%x\n", MAP_SHARED);
-
-#ifdef __APPLE__
-  printf("\n=== KQUEUE ===\n");
-  printf("sizeof(struct kevent) = %zu\n", sizeof(struct kevent));
-  printf("offsetof(struct kevent, ident) = %zu\n",
-         offsetof(struct kevent, ident));
-  printf("offsetof(struct kevent, filter) = %zu\n",
-         offsetof(struct kevent, filter));
-  printf("offsetof(struct kevent, flags) = %zu\n",
-         offsetof(struct kevent, flags));
-  printf("offsetof(struct kevent, fflags) = %zu\n",
-         offsetof(struct kevent, fflags));
-  printf("offsetof(struct kevent, data) = %zu\n",
-         offsetof(struct kevent, data));
-  printf("offsetof(struct kevent, udata) = %zu\n",
-         offsetof(struct kevent, udata));
-  printf("#define EVFILT_READ  %d\n", EVFILT_READ);
-  printf("#define EVFILT_SIGNAL %d\n", EVFILT_SIGNAL);
-  printf("#define EV_ADD       0x%x\n", EV_ADD);
-  printf("#define EV_ENABLE    0x%x\n", EV_ENABLE);
-  printf("#define EV_CLEAR     0x%x\n", EV_CLEAR);
-#endif
-
+  printf("OS %s\n", ABI_OS);
+  printf("ARCH %s\n", ABI_ARCH);
+  dump_types();
+  dump_constants();
   return 0;
 }

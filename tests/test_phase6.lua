@@ -2,7 +2,7 @@ local function find_root()
   local script = (arg and arg[0]) or "tests/test_phase6.lua"
   local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/media/blitter.lua", "r")
+    local f = io.open(candidate .. "/cursed/media/blitter.lua", "r")
     if f then
       f:close()
       return candidate
@@ -12,26 +12,26 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
 local bit = require("bit")
 local band = bit.band
 local lshift = bit.lshift
-local posix = require("src.ffi.posix")
-local Parser = require("src.input.parser")
-local Capabilities = require("src.core.capabilities")
-local Renderer = require("src.core.renderer")
-local Buffer = require("src.core.buffer")
-local cell = require("src.core.cell")
+local posix = require("cursed.ffi.posix")
+local Parser = require("cursed.input.parser")
+local Capabilities = require("cursed.core.capabilities")
+local Renderer = require("cursed.core.renderer")
+local Buffer = require("cursed.core.buffer")
+local cell = require("cursed.core.cell")
 local Color = cell.Color
-local Rect = require("src.layout.rect")
-local Frame = require("src.core.frame")
-local Blitter = require("src.media.blitter")
-local Media = require("src.media.player")
-local ImageManager = require("src.kgp.manager")
-local Image = require("src.widgets.image")
-local Video = require("src.widgets.video")
+local Rect = require("cursed.layout.rect")
+local Frame = require("cursed.core.frame")
+local Blitter = require("cursed.media.blitter")
+local Media = require("cursed.media.player")
+local ImageManager = require("cursed.kgp.manager")
+local Image = require("cursed.widgets.image")
+local Video = require("cursed.widgets.video")
 
 local function check(condition, message)
   if not condition then error(message or "assertion failed", 2) end

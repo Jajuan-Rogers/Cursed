@@ -11,7 +11,7 @@ local function find_root()
   end
   if #dir == 0 then dir = "." end
   for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/src/init.lua", "r")
+    local f = io.open(candidate .. "/cursed/init.lua", "r")
     if f then
       f:close()
       return candidate
@@ -21,10 +21,10 @@ local function find_root()
 end
 
 local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/src/?.lua;" .. package.path
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
 
 local ffi = require("ffi")
-local tui = require("src.init")
+local tui = require("cursed")
 local Color = tui.Color
 local RasterCanvas = tui.RasterCanvas
 local Chart = tui.Chart
@@ -32,7 +32,7 @@ local Plot = tui.Plot
 local Buffer = tui.Buffer
 local Frame = tui.Frame
 local Rect = tui.Rect
-local cell = require("src.core.cell")
+local cell = require("cursed.core.cell")
 local posix = tui.Posix
 
 local function check(condition, message)

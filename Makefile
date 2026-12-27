@@ -1,4 +1,5 @@
 CC ?= cc
+LUAJIT ?= luajit
 UNAME_S := $(shell uname -s)
 FFMPEG_PKGS := libavformat libavcodec libavutil libswscale
 
@@ -18,7 +19,7 @@ all: shim
 
 shim: $(SHIM_TARGET)
 
-$(SHIM_TARGET): csrc/media_shim.c
+$(SHIM_TARGET): csrc/media_shim.c csrc/media_limits.h
 	@command -v "$(PKG_CONFIG)" >/dev/null 2>&1 || { \
 		echo "error: pkg-config not found ($(PKG_CONFIG)); install pkg-config and FFmpeg dev libraries" >&2; \
 		exit 1; \
@@ -30,7 +31,45 @@ $(SHIM_TARGET): csrc/media_shim.c
 	}
 	$(CC) $(SHIM_CFLAGS) $$($(PKG_CONFIG) --cflags $(FFMPEG_PKGS)) -o $@ $< $$($(PKG_CONFIG) --libs $(FFMPEG_PKGS))
 
-clean:
-	rm -f libmedia_shim.so libmedia_shim.dylib
+# Separate output, so the release shim is never replaced by a sanitizer build.
+ASAN_SHIM := libmedia_shim.asan.so
+ASAN_TESTS := tests/test_media.lua tests/test_batch4_media.lua tests/test_sec_ffi_media.lua
 
-.PHONY: all shim clean
+# Linux only: LuaJIT itself is not instrumented, so the runtime is preloaded.
+# nodelete keeps the FFmpeg libraries mapped at exit. Otherwise LeakSanitizer
+# reports what their constructors allocated and cannot symbolize real leaks.
+# The release shim is a prerequisite because a test runs `make shim` itself.
+check-asan: csrc/media_shim.c csrc/media_limits.h $(SHIM_TARGET)
+	$(CC) -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror \
+		-fsanitize=address,undefined -fno-sanitize-recover=all -shared -fPIC -Wl,-z,nodelete \
+		$$($(PKG_CONFIG) --cflags $(FFMPEG_PKGS)) -o $(ASAN_SHIM) $< \
+		$$($(PKG_CONFIG) --libs $(FFMPEG_PKGS))
+	@set -e; for t in $(ASAN_TESTS); do \
+		CURSED_MEDIA_SHIM="$(CURDIR)/$(ASAN_SHIM)" \
+		LD_PRELOAD="$$($(CC) -print-file-name=libasan.so) $$($(CC) -print-file-name=libubsan.so)" \
+		ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1 \
+		$(LUAJIT) $$t; \
+	done
+	rm -f $(ASAN_SHIM)
+
+dump_abi: tools/dump_abi.c csrc/media_limits.h
+	$(CC) -O2 -Wall -Wextra -Werror -o $@ $<
+
+check-abi: dump_abi
+	@out=$$(mktemp) && ./dump_abi > "$$out" && $(LUAJIT) tools/check_abi.lua "$$out"; \
+		st=$$?; rm -f "$$out"; exit $$st
+
+check-version:
+	@$(LUAJIT) tools/check_version.lua
+
+# Used by the rockspec. The shim goes next to the modules, where the decoder looks.
+install: shim
+	@test -n "$(LUADIR)" || { echo "error: LUADIR is not set" >&2; exit 1; }
+	mkdir -p "$(LUADIR)"
+	cp -R cursed "$(LUADIR)/"
+	cp $(SHIM_TARGET) "$(LUADIR)/cursed/"
+
+clean:
+	rm -f libmedia_shim.so libmedia_shim.dylib $(ASAN_SHIM) dump_abi
+
+.PHONY: all shim check-asan check-abi check-version install clean
