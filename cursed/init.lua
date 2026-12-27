@@ -577,7 +577,9 @@ local function TUI_run(opts, app)
         end)
         if not ok then
           if cleanup_err == nil then cleanup_err = t_ok end
-        elseif not t_ok then
+        elseif not t_ok and not ctx.signal then
+          -- After a signal the terminal may be stalled or gone, so a failed
+          -- write is expected and must not replace the signal result.
           if cleanup_err == nil then cleanup_err = t_err end
         end
       end

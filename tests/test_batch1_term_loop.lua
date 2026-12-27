@@ -403,6 +403,29 @@ tests["F-21 teardown recovers from a cut-off write"] = function()
   check(text:sub(1, 10) == "\27\\\27[?2026l", "teardown prefix: " .. escaped(text))
 end
 
+tests["F-21 a stalled cleanup write does not hide the signal"] = function()
+  local function run(cleanup)
+    local stalled = false
+    local term = {
+      get_size = function() return 4, 20, 160, 64 end,
+      write_all = function(_, _, len)
+        if stalled then return nil, "output stalled" end
+        return len
+      end,
+      poll_events = function() stalled = true; return "signal", SIGTERM end,
+      close = function() return true end,
+    }
+    return tui.run({ terminal = term, detect_capabilities = false, blitter = "halfblock" },
+      { draw = function() end, cleanup = cleanup })
+  end
+  local ok, reason, sig = run()
+  check(ok == false and reason == "signal" and sig == SIGTERM,
+    "run result: " .. tostring(ok) .. " " .. tostring(reason) .. " " .. tostring(sig))
+  ok, reason = run(function() error("app cleanup failed", 0) end)
+  check(ok == nil and reason == "app cleanup failed",
+    "an application cleanup error is still reported: " .. tostring(reason))
+end
+
 tests["F-09 raw bytes are input events"] = function()
   local master, slave = open_pty(24, 80)
   local term = assert(Terminal.new(slave, slave))
