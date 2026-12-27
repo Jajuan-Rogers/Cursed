@@ -38,6 +38,22 @@ local function finite_number(value)
   return n
 end
 
+-- Large enough to lie far outside any raster, small enough that differences and
+-- products of two clamped coordinates stay finite and precise.
+local COORD_LIMIT = 1e9
+
+local function clamp_coord(n)
+  if n > COORD_LIMIT then return COORD_LIMIT end
+  if n < -COORD_LIMIT then return -COORD_LIMIT end
+  return n
+end
+
+local function finite_coord(value)
+  local n = finite_number(value)
+  if n == nil then return nil end
+  return clamp_coord(n)
+end
+
 local function clamp_channel(value)
   local n = tonumber(value)
   if n == nil or n ~= n then return 0 end
@@ -185,13 +201,45 @@ local LUTS = {
   }),
 }
 
-local function resolve_lut(lut)
+local LUT_ENTRY_BYTES = 4
+local FULL_LUT_STEPS = 256
+
+local POINTER_BYTES = ffi.sizeof("void *")
+
+local function is_pointer(value)
+  if ffi.sizeof(value) ~= POINTER_BYTES then return false end
+  return ffi.istype("const uint8_t *", value)
+    or ffi.istype("const uint32_t *", value)
+    or string.find(tostring(ffi.typeof(value)), "*", 1, true) ~= nil
+end
+
+-- Returns the LUT and the number of RGBA entries that may be read from it.
+-- Arrays carry their own size, which also caps an oversized `steps`. A bare
+-- pointer has no size, so callers must pass `steps` unless it addresses the
+-- standard 256-entry table.
+local function resolve_lut(lut, steps)
   if type(lut) == "string" then
-    return LUTS[lut] or LUTS.viridis
+    return LUTS[lut] or LUTS.viridis, FULL_LUT_STEPS
   end
-  if type(lut) == "cdata" then return lut end
-  if type(lut) == "table" and lut.ptr ~= nil then return lut.ptr end
-  return LUTS.viridis
+  if type(lut) == "table" then
+    if steps == nil then
+      steps = lut.steps or lut.count or lut.length
+    end
+    lut = lut.ptr
+  end
+  if type(lut) ~= "cdata" then return LUTS.viridis, FULL_LUT_STEPS end
+  local n
+  if steps ~= nil then
+    n = math.floor(finite_number(steps) or 0)
+  end
+  if not is_pointer(lut) then
+    local capacity = math.floor(ffi.sizeof(lut) / LUT_ENTRY_BYTES)
+    if n == nil or n > capacity then n = capacity end
+  elseif n == nil then
+    n = FULL_LUT_STEPS
+  end
+  if n < 1 then return LUTS.viridis, FULL_LUT_STEPS end
+  return lut, n
 end
 
 local function clip_segment(x1, y1, x2, y2, max_x, max_y)
@@ -222,6 +270,7 @@ local function clip_segment(x1, y1, x2, y2, max_x, max_y)
   local cy1 = y1 + dy * t0
   local cx2 = x1 + dx * t1
   local cy2 = y1 + dy * t1
+  if cx1 ~= cx1 or cy1 ~= cy1 or cx2 ~= cx2 or cy2 ~= cy2 then return nil end
   if cx1 < 0 then cx1 = 0 elseif cx1 > max_x then cx1 = max_x end
   if cy1 < 0 then cy1 = 0 elseif cy1 > max_y then cy1 = max_y end
   if cx2 < 0 then cx2 = 0 elseif cx2 > max_x then cx2 = max_x end
@@ -454,10 +503,10 @@ end
 
 function RasterCanvas:line(x1, y1, x2, y2, r, g, b, a)
   if self.width <= 0 or self.height <= 0 then return false end
-  local ax = finite_number(x1)
-  local ay = finite_number(y1)
-  local bx = finite_number(x2)
-  local by = finite_number(y2)
+  local ax = finite_coord(x1)
+  local ay = finite_coord(y1)
+  local bx = finite_coord(x2)
+  local by = finite_coord(y2)
   if not ax or not ay or not bx or not by then return false end
   ax = math.floor(ax)
   ay = math.floor(ay)
@@ -483,7 +532,7 @@ function RasterCanvas:line(x1, y1, x2, y2, r, g, b, a)
   local err = dx + dy
   local buf = self.buf
   local width = self.width
-  while true do
+  for _ = 1, dx - dy + 1 do
     local off = (cy1 * width + cx1) * 4
     buf[off] = rr
     buf[off + 1] = gg
@@ -518,7 +567,7 @@ local function plot_wu_pixel(self, px, py, coverage)
   if sa <= 0 then return end
   local x, y = px, py
   if self._wu_steep then x, y = py, px end
-  if x < 0 or y < 0 or x >= self.width or y >= self.height then return end
+  if not (x >= 0 and y >= 0 and x < self.width and y < self.height) then return end
   local off = (y * self.width + x) * 4
   local buf = self.buf
   local da = buf[off + 3]
@@ -546,10 +595,10 @@ end
 
 function RasterCanvas:aa_line(x1, y1, x2, y2, r, g, b, a)
   if self.width <= 0 or self.height <= 0 then return false end
-  local ax = finite_number(x1)
-  local ay = finite_number(y1)
-  local bx = finite_number(x2)
-  local by = finite_number(y2)
+  local ax = finite_coord(x1)
+  local ay = finite_coord(y1)
+  local bx = finite_coord(x2)
+  local by = finite_coord(y2)
   if not ax or not ay or not bx or not by then return false end
   local cx1, cy1, cx2, cy2 = clip_segment(
     ax, ay, bx, by, self.width - 1, self.height - 1
@@ -585,10 +634,10 @@ end
 
 function RasterCanvas:aa_line_state(x1, y1, x2, y2)
   if self.width <= 0 or self.height <= 0 then return false end
-  local ax = finite_number(x1)
-  local ay = finite_number(y1)
-  local bx = finite_number(x2)
-  local by = finite_number(y2)
+  local ax = finite_coord(x1)
+  local ay = finite_coord(y1)
+  local bx = finite_coord(x2)
+  local by = finite_coord(y2)
   if not ax or not ay or not bx or not by then return false end
   local cx1, cy1, cx2, cy2 = clip_segment(
     ax, ay, bx, by, self.width - 1, self.height - 1
@@ -631,16 +680,19 @@ function RasterCanvas:rect(x, y, w, h, r, g, b, a, filled)
   if pw < 0 then px = px + pw; pw = -pw end
   if ph < 0 then py = py + ph; ph = -ph end
   if pw <= 0 or ph <= 0 then return false end
-  if px + pw <= 0 or py + ph <= 0
-    or px >= self.width or py >= self.height then
+  local x2 = clamp_coord(px + pw - 1)
+  local y2 = clamp_coord(py + ph - 1)
+  px = clamp_coord(px)
+  py = clamp_coord(py)
+  if x2 < 0 or y2 < 0 or px >= self.width or py >= self.height then
     return false
   end
   if is_filled then
     local x0 = px < 0 and 0 or px
     local y0 = py < 0 and 0 or py
-    local x1 = px + pw - 1
+    local x1 = x2
     if x1 >= self.width then x1 = self.width - 1 end
-    local y1 = py + ph - 1
+    local y1 = y2
     if y1 >= self.height then y1 = self.height - 1 end
     local buf = self.buf
     local width = self.width
@@ -657,8 +709,6 @@ function RasterCanvas:rect(x, y, w, h, r, g, b, a, filled)
     self._dirty = true
     return true
   end
-  local x2 = px + pw - 1
-  local y2 = py + ph - 1
   self:line(px, py, x2, py, rr, gg, bb, aa)
   self:line(x2, py, x2, y2, rr, gg, bb, aa)
   self:line(x2, y2, px, y2, rr, gg, bb, aa)
@@ -669,8 +719,8 @@ end
 function RasterCanvas:circle(cx, cy, radius, cr, cg, cb, ca, filled)
   local rr, gg, bb, aa, is_filled = parse_color_flag(cr, cg, cb, ca, filled)
   if self.width <= 0 or self.height <= 0 then return false end
-  local pcx = finite_number(cx)
-  local pcy = finite_number(cy)
+  local pcx = finite_coord(cx)
+  local pcy = finite_coord(cy)
   local pr = finite_number(radius)
   if not pcx or not pcy or not pr then return false end
   if pr < 0 then return false end
@@ -772,19 +822,19 @@ end
 function RasterCanvas:area_fill(xs, ys, count, baseline_y, r, g, b, a)
   if type(xs) ~= "table" or type(ys) ~= "table" then return false end
   local rr, gg, bb, aa = color_args(r, g, b, a)
-  local nx, ny = #xs, #ys
   local n
   if count == nil then
+    local nx, ny = #xs, #ys
     n = nx < ny and nx or ny
   else
+    -- An explicit count is authoritative: `#` on a table with nil holes may
+    -- stop at any hole and drop every sample after it.
     n = finite_number(count)
     if not n then return false end
+    n = math.floor(n)
   end
-  n = math.floor(n)
-  if n > nx then n = nx end
-  if n > ny then n = ny end
   if n < 1 then return false end
-  local base = finite_number(baseline_y)
+  local base = finite_coord(baseline_y)
   if not base then return false end
   local width = self.width
   local height = self.height
@@ -807,8 +857,8 @@ function RasterCanvas:area_fill(xs, ys, count, baseline_y, r, g, b, a)
   local min_x, max_x = math.huge, -math.huge
   local min_col, max_col = width, -1
   for i = 1, n do
-    local px = finite_number(xs[i])
-    local py = finite_number(ys[i])
+    local px = finite_coord(xs[i])
+    local py = finite_coord(ys[i])
     if px and py then
       have_finite = true
       if px < min_x then min_x = px end
@@ -923,9 +973,9 @@ function RasterCanvas:fill_rect_u32(x, y, w, h, rgba_u32)
   if pw <= 0 or ph <= 0 then return false end
   local x0 = px < 0 and 0 or px
   local y0 = py < 0 and 0 or py
-  local x1 = px + pw - 1
+  local x1 = clamp_coord(px + pw - 1)
   if x1 >= self.width then x1 = self.width - 1 end
-  local y1 = py + ph - 1
+  local y1 = clamp_coord(py + ph - 1)
   if y1 >= self.height then y1 = self.height - 1 end
   if x1 < x0 or y1 < y0 then return false end
   local word = tonumber(rgba_u32) or 0
@@ -942,15 +992,15 @@ function RasterCanvas:fill_rect_u32(x, y, w, h, rgba_u32)
 end
 
 function RasterCanvas:marker(cx, cy, kind, size, r, g, b, a)
-  local px = finite_number(cx)
-  local py = finite_number(cy)
+  local px = finite_coord(cx)
+  local py = finite_coord(cy)
   if not px or not py then return false end
   if r == nil and type(size) == "number"
     and band(size, 0x0F000000) ~= 0 then
     r = size
     size = nil
   end
-  local sval = finite_number(size)
+  local sval = finite_coord(size)
   local s = math.floor(sval or 3)
   if s < 0 then s = 0 end
   px = math.floor(px)
@@ -994,13 +1044,12 @@ function RasterCanvas:marker(cx, cy, kind, size, r, g, b, a)
   return self:pixel(px, py, rr, gg, bb, aa)
 end
 
-function RasterCanvas:heatmap_tile(x, y, w, h, norm_val, lut_ptr)
+function RasterCanvas:heatmap_tile(x, y, w, h, norm_val, lut_ptr, lut_steps)
   local n = finite_number(norm_val)
   if not n then n = 0 end
   if n < 0 then n = 0 elseif n > 1 then n = 1 end
-  local idx = math.floor(n * 255 + 0.5)
-  if idx < 0 then idx = 0 elseif idx > 255 then idx = 255 end
-  local lut = resolve_lut(lut_ptr)
+  local lut, steps = resolve_lut(lut_ptr, lut_steps)
+  local idx = math.floor(n * (steps - 1) + 0.5)
   local p = ffi.cast("const uint8_t *", lut)
   local off = idx * 4
   local rr = tonumber(p[off]) or 0
@@ -1119,6 +1168,12 @@ function RasterCanvas:blit_to_frame(frame, rect, opts)
         or self._kgp_width ~= pw or self._kgp_height ~= ph
         or self._kgp_cols ~= rw or self._kgp_rows ~= rh) then
       self:_release_kgp()
+    end
+    if self._kgp_image_id and manager.images
+      and not manager.images[self._kgp_image_id] then
+      -- The manager dropped the image (e.g. cleanup()), so an unchanged canvas
+      -- must be uploaded again rather than placed.
+      self._kgp_image_id = nil
     end
     local image_id = self._kgp_image_id
     if not image_id then

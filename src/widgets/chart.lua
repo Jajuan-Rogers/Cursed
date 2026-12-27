@@ -11,6 +11,7 @@ end
 
 local bit = require("bit")
 local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
+local bxor, rol, tobit = bit.bxor, bit.rol, bit.tobit
 
 local function load_relative(full_name, alt_name, relative_path)
   local loaded = package.loaded[full_name]
@@ -123,17 +124,20 @@ end
 
 local COLORMAPS = RasterCanvas.colormaps
 
-local function resolve_colormap_lut(spec)
-  if type(spec) == "string" then
-    return COLORMAPS[spec] or COLORMAPS.viridis
-  end
-  if type(spec) == "cdata" then
-    return ffi.cast("const uint8_t *", spec)
-  end
-  if type(spec) == "table" and spec.ptr ~= nil then
-    return ffi.cast("const uint8_t *", spec.ptr)
-  end
-  return COLORMAPS.viridis
+local function resolve_colormap_lut(self, series)
+  local spec, steps = series.colormap, series.colormap_steps
+  if spec == nil then spec, steps = self.colormap, self.colormap_steps end
+  local lut, count = RasterCanvas.resolve_lut(spec, steps)
+  return ffi.cast("const uint8_t *", lut), count
+end
+
+-- Maps v into 0..count-1. Halving keeps the subtraction finite when the value
+-- range itself exceeds the double range (e.g. -1e308..1e308).
+local function heat_index(v, min_v, max_v, count)
+  local norm = (v * 0.5 - min_v * 0.5) / (max_v * 0.5 - min_v * 0.5)
+  if not (norm > 0) then return 0 end
+  if norm > 1 then norm = 1 end
+  return math.floor(norm * (count - 1) + 0.5)
 end
 
 local MARKER_KINDS = {
@@ -418,6 +422,17 @@ local function normalize_bounds(bounds, default_min, default_max)
   return default_min, default_max, false
 end
 
+-- A quarter of DBL_MAX: spans between clamped bounds, and offsets from them to
+-- samples of similar magnitude, stay finite.
+local BOUND_LIMIT = 4e307
+
+local function safe_range(lo, hi)
+  lo = clamp(lo, -BOUND_LIMIT, BOUND_LIMIT)
+  hi = clamp(hi, -BOUND_LIMIT, BOUND_LIMIT)
+  if not (hi > lo) then hi = lo + math.max(1, math.abs(lo) * 0.1) end
+  return lo, hi
+end
+
 local function map_pixel(v, min_v, scale, size)
   local px = (v - min_v) * scale
   if px ~= px then return 0 end
@@ -426,6 +441,7 @@ end
 
 local function ascii_map(v, min_v, scale, size)
   local idx = math.floor((v - min_v) * scale + 0.5)
+  if idx ~= idx then return 0 end
   if idx < 0 then idx = 0 elseif idx >= size then idx = size - 1 end
   return idx
 end
@@ -462,7 +478,7 @@ local function ascii_line(buffer, x0, y0, x1, y1, ascii_byte, fg, bg, attrs)
   local dy = -math.abs(y1 - y0)
   local sy = y0 < y1 and 1 or -1
   local err = dx + dy
-  while true do
+  for _ = 1, dx - dy + 1 do
     ascii_put(buffer, x, y, ascii_byte, fg, bg, attrs)
     if x == x1 and y == y1 then break end
     local e2 = 2 * err
@@ -515,7 +531,8 @@ function Chart.new(a, b)
         points = opts.points, data = opts.data,
         values = opts.values, matrix = opts.matrix,
         width = opts.width_data, cols = opts.cols, height = opts.rows,
-        colormap = opts.colormap, color = opts.color, name = opts.name,
+        colormap = opts.colormap, colormap_steps = opts.colormap_steps,
+        color = opts.color, name = opts.name,
       } }
     else
       series = {}
@@ -553,6 +570,7 @@ function Chart.new(a, b)
     cursor_x = opts.cursor_x,
     cursor_y = opts.cursor_y,
     colormap = opts.colormap or "viridis",
+    colormap_steps = opts.colormap_steps,
     baseline = opts.baseline,
     style = normalize_style(opts.style),
     _inner_rect = { x = 0, y = 0, width = 0, height = 0 },
@@ -578,6 +596,10 @@ function Chart.new(a, b)
     _map_x = {},
     _map_y = {},
     _raster = nil,
+    _revision = 0,
+    _raster_sig = {},
+    _raster_sig_len = 0,
+    _raster_valid = false,
     _braille_canvas = Canvas.new(),
     _braille_paint = nil,
     _plot_x = 1,
@@ -699,6 +721,7 @@ local function reset_series_slot(series, plot_type)
   series.bar_width = nil
   series.style = nil
   series.colormap = nil
+  series.colormap_steps = nil
   series.min = nil
   series.max = nil
   series.min_v = nil
@@ -732,6 +755,7 @@ local function apply_series_opts(series, opts)
   series.size = opts.size
   series.point_radius = opts.point_radius or opts.size
   series.colormap = opts.colormap
+  series.colormap_steps = opts.colormap_steps
   series.min = opts.min
   series.max = opts.max
   series.min_v = opts.min
@@ -743,7 +767,17 @@ local function apply_series_opts(series, opts)
   return series
 end
 
+-- Forces pixel, sextant and halfblock charts to be rasterized (and re-uploaded)
+-- on the next render. Sample edits, including in-place ones, are detected
+-- automatically; call this after mutating anything else a series refers to,
+-- such as the bytes of a custom colormap.
+function Chart:mark_dirty()
+  self._revision = self._revision + 1
+  return self
+end
+
 function Chart:_next_series(plot_type)
+  self:mark_dirty()
   self.series_count = self.series_count + 1
   local idx = self.series_count
   local series = self._series_pool[idx]
@@ -895,7 +929,10 @@ function Chart:heatmap(grid, opts)
     series.n = series.count
   end
   apply_series_opts(series, opts)
-  if series.colormap == nil then series.colormap = self.colormap end
+  if series.colormap == nil then
+    series.colormap = self.colormap
+    series.colormap_steps = self.colormap_steps
+  end
   return self
 end
 
@@ -905,7 +942,7 @@ function Chart:clear_series()
     if self._series_pool[i] then self.series[i] = nil end
   end
   self.series_count = 0
-  return self
+  return self:mark_dirty()
 end
 
 function Chart:update_series(idx, xs_or_nil, ys, count)
@@ -915,6 +952,7 @@ function Chart:update_series(idx, xs_or_nil, ys, count)
   if nidx < 1 or nidx > self.series_count then return false end
   local series = self.series[nidx]
   if type(series) ~= "table" then return false end
+  self:mark_dirty()
   if type(ys) == "number" and count == nil then
     count = ys
     ys = xs_or_nil
@@ -979,8 +1017,8 @@ function Chart:_compute_bounds()
   if self._x_explicit and self._y_explicit then
     local xmin, xmax = self.x_bounds[1], self.x_bounds[2]
     local ymin, ymax = self.y_bounds[1], self.y_bounds[2]
-    if xmin == xmax then xmax = xmin + 1 end
-    if ymin == ymax then ymax = ymin + 1 end
+    xmin, xmax = safe_range(xmin, xmax)
+    ymin, ymax = safe_range(ymin, ymax)
     self.x_min, self.x_max = xmin, xmax
     self.y_min, self.y_max = ymin, ymax
     self.x_bounds[1], self.x_bounds[2], self.x_bounds.min, self.x_bounds.max =
@@ -1052,8 +1090,8 @@ function Chart:_compute_bounds()
   if self._y_explicit then
     ymin, ymax = self.y_bounds[1], self.y_bounds[2]
   end
-  if xmin == xmax then xmax = xmin + 1 end
-  if ymin == ymax then ymax = ymin + 1 end
+  xmin, xmax = safe_range(xmin, xmax)
+  ymin, ymax = safe_range(ymin, ymax)
 
   self.x_min, self.x_max = xmin, xmax
   self.y_min, self.y_max = ymin, ymax
@@ -1228,8 +1266,11 @@ function Chart:set_axes(enabled)
   return self
 end
 
-function Chart:set_colormap(name)
+-- `steps` is the number of RGBA entries behind a raw LUT pointer. Gradient
+-- objects and cdata arrays carry their own length.
+function Chart:set_colormap(name, steps)
   self.colormap = name or "viridis"
+  self.colormap_steps = steps
   return self
 end
 
@@ -1295,6 +1336,7 @@ function Chart:set_bounds(x_bounds, y_bounds)
 end
 
 function Chart:set_series(series)
+  self:mark_dirty()
   self.series = series or {}
   self.series_count = #self.series
   self._series_pool = {}
@@ -1425,10 +1467,8 @@ local function draw_heatmap_raster(self, series, raster, rw, rh, x0, y0)
     if not have then return end
   end
   if min_v == max_v then max_v = min_v + 1 end
-  local lp = ffi.cast("const uint8_t *",
-    resolve_colormap_lut(series.colormap or self.colormap))
+  local lp, lut_count = resolve_colormap_lut(self, series)
   local u32 = raster.u32
-  local inv_span = 255 / (max_v - min_v)
   local drew = false
   for r = 1, rows do
     local ry0 = y0 + math.floor((r - 1) * rh / rows)
@@ -1447,9 +1487,7 @@ local function draw_heatmap_raster(self, series, raster, rw, rh, x0, y0)
           if tx0 < 0 then tx0 = 0 end
           if tx1 >= rwidth then tx1 = rwidth - 1 end
           if tx0 <= tx1 then
-            local idx = math.floor((v - min_v) * inv_span + 0.5)
-            if idx < 0 then idx = 0 elseif idx > 255 then idx = 255 end
-            local off = idx * 4
+            local off = heat_index(v, min_v, max_v, lut_count) * 4
             local word = bor(lp[off], lshift(lp[off + 1], 8),
               lshift(lp[off + 2], 16), lshift(lp[off + 3], 24))
             for row = ry0, ry1 do
@@ -1466,6 +1504,10 @@ local function draw_heatmap_raster(self, series, raster, rw, rh, x0, y0)
   end
   if drew then raster._dirty = true end
 end
+
+-- Unplottable samples are stored as NaN, not nil: the arrays stay dense and
+-- monomorphic, and consumers skip gaps with `v == v`.
+local GAP = 0 / 0
 
 local function map_series_points(self, xarr, yarr, data, n)
   local map_x = self._map_x
@@ -1495,8 +1537,8 @@ local function map_series_points(self, xarr, yarr, data, n)
           map_x[i] = (x - xmin) * scale_x
           map_y[i] = (ymax - y) * scale_y
         else
-          map_x[i] = nil
-          map_y[i] = nil
+          map_x[i] = GAP
+          map_y[i] = GAP
         end
       end
     else
@@ -1507,8 +1549,8 @@ local function map_series_points(self, xarr, yarr, data, n)
           map_x[i] = (i - xmin) * scale_x
           map_y[i] = (ymax - y) * scale_y
         else
-          map_x[i] = nil
-          map_y[i] = nil
+          map_x[i] = GAP
+          map_y[i] = GAP
         end
       end
     end
@@ -1539,8 +1581,8 @@ local function map_series_points(self, xarr, yarr, data, n)
       map_x[i] = mx
       map_y[i] = my
     else
-      map_x[i] = nil
-      map_y[i] = nil
+      map_x[i] = GAP
+      map_y[i] = GAP
     end
   end
 end
@@ -1556,7 +1598,7 @@ local function raster_draw_line_points(self, n)
   for i = 1, n do
     local px = map_x[i]
     local py = map_y[i]
-    if px ~= nil and py ~= nil then
+    if px == px and py == py then
       if prev then
         raster:aa_line_state(px1, py1, px, py)
       else
@@ -1581,7 +1623,7 @@ local function raster_draw_step_points(self, n)
   for i = 1, n do
     local px = map_x[i]
     local py = map_y[i]
-    if px ~= nil and py ~= nil then
+    if px == px and py == py then
       if prev then
         raster:aa_line_state(px1, py1, px, py1)
         raster:aa_line_state(px, py1, px, py)
@@ -1612,7 +1654,7 @@ local function raster_draw_scatter_points(self, n, radius, marker_kind)
     for i = 1, n do
       local px = map_x[i]
       local py = map_y[i]
-      if px ~= nil and py ~= nil then
+      if px == px and py == py then
         raster:pixel(px, py, r, g, b, alpha)
       end
     end
@@ -1621,7 +1663,7 @@ local function raster_draw_scatter_points(self, n, radius, marker_kind)
     for i = 1, n do
       local px = map_x[i]
       local py = map_y[i]
-      if px ~= nil and py ~= nil then
+      if px == px and py == py then
         raster:circle(px, py, size, r, g, b, alpha, true)
       end
     end
@@ -1630,7 +1672,7 @@ local function raster_draw_scatter_points(self, n, radius, marker_kind)
   for i = 1, n do
     local px = map_x[i]
     local py = map_y[i]
-    if px ~= nil and py ~= nil then
+    if px == px and py == py then
       raster:marker(px, py, mk, size, r, g, b, alpha)
     end
   end
@@ -1645,7 +1687,7 @@ local function raster_draw_hist_points(self, n, base_i, bar_w)
   for i = 1, n do
     local px = map_x[i]
     local py = map_y[i]
-    if px ~= nil and py ~= nil then
+    if px == px and py == py then
       local top = math.floor(py + 0.5)
       local bx = math.floor(px + 0.5) - math.floor(bar_w / 2)
       local y0 = top < base_i and top or base_i
@@ -1656,19 +1698,110 @@ local function raster_draw_hist_points(self, n, base_i, bar_w)
   end
 end
 
-local function render_raster_backend(self, frame, backend, xmin, xmax, ymin, ymax, pw, ph)
-  if not self._raster then self._raster = RasterCanvas.new() end
-  local raster = self._raster
-  local cell_px = frame.cell_px
-  local rw, rh
-  if backend == "pixel" then
-    rw, rh = RasterCanvas.native_size(pw, ph, "kgp", cell_px)
-  elseif backend == "sextant" then
-    rw, rh = RasterCanvas.native_size(pw, ph, "sextant", cell_px)
-  else
-    rw, rh = RasterCanvas.native_size(pw, ph, "halfblock", cell_px)
+-- A union, not a pointer cast: LuaJIT assumes strict aliasing, so compiled code
+-- could otherwise read the words before the double is stored.
+local HASH_BITS = ffi.new("union { double number; int32_t words[2]; }")
+
+-- Mixes one value into a 64-bit state. Each step is a bijection of the state for
+-- a fixed value and of the value for a fixed state, so changing any single
+-- sample always changes the result.
+local function hash_value(h1, h2, value)
+  if type(value) ~= "number" then value = tonumber(value) or GAP end
+  HASH_BITS.number = value
+  h1 = tobit(rol(bxor(h1, HASH_BITS.words[0]), 13) + h2)
+  h2 = tobit(rol(bxor(h2, HASH_BITS.words[1]), 17) + h1)
+  return h1, h2
+end
+
+local function hash_points(xarr, yarr, data, n)
+  local h1, h2 = 0, 0
+  for i = 1, n do
+    local x, y = point_at(xarr, yarr, data, i)
+    h1, h2 = hash_value(h1, h2, x)
+    h1, h2 = hash_value(h1, h2, y)
   end
-  raster:resize(rw, rh)
+  return h1, h2
+end
+
+local function hash_heatmap(data, cols, rows, is_matrix)
+  local h1, h2 = 0, 0
+  for r = 1, rows do
+    for c = 1, cols do
+      h1, h2 = hash_value(h1, h2, heat_at(data, cols, rows, is_matrix, r, c))
+    end
+  end
+  return h1, h2
+end
+
+-- rawequal, because comparing cdata with other types through `~=` can throw.
+local function sig_put(self, value)
+  local index = self._raster_sig_len + 1
+  self._raster_sig_len = index
+  if value == nil then value = false end
+  local sig = self._raster_sig
+  if not rawequal(sig[index], value) then
+    sig[index] = value
+    self._raster_valid = false
+  end
+end
+
+-- Records everything the raster depends on and clears `_raster_valid` when any
+-- of it differs from the previous frame. Screen position is deliberately
+-- absent: moving a chart only changes its placement.
+local function update_raster_signature(self, backend, rw, rh, xmin, xmax, ymin, ymax, pw, ph)
+  local prev_len = self._raster_sig_len
+  self._raster_sig_len = 0
+  sig_put(self, self._revision)
+  sig_put(self, backend)
+  sig_put(self, rw)
+  sig_put(self, rh)
+  sig_put(self, pw)
+  sig_put(self, ph)
+  sig_put(self, xmin)
+  sig_put(self, xmax)
+  sig_put(self, ymin)
+  sig_put(self, ymax)
+  sig_put(self, self.show_grid)
+  sig_put(self, self.show_axes)
+  sig_put(self, self.baseline)
+  sig_put(self, self._has_cursor and self.snapped_x)
+  sig_put(self, self._has_cursor and self.snapped_y)
+  sig_put(self, self.series_count)
+  for i = 1, self.series_count do
+    local series = self.series[i]
+    local st = series.type or "line"
+    sig_put(self, st)
+    local h1, h2
+    if st == "heatmap" then
+      local data, cols, rows, is_matrix = heatmap_info(series)
+      h1, h2 = hash_heatmap(data, cols, rows, is_matrix)
+      local lut, lut_count = series.colormap, series.colormap_steps
+      if lut == nil then lut, lut_count = self.colormap, self.colormap_steps end
+      sig_put(self, cols)
+      sig_put(self, rows)
+      sig_put(self, lut)
+      sig_put(self, lut_count)
+      sig_put(self, series.min_v or series.min)
+      sig_put(self, series.max_v or series.max)
+    else
+      local xarr, yarr, data, n = series_xy_info(series)
+      h1, h2 = hash_points(xarr, yarr, data, n)
+      sig_put(self, n)
+      sig_put(self, resolve_series_color(series, i))
+      sig_put(self, series.alpha)
+      sig_put(self, series.baseline)
+      sig_put(self, series.point_radius)
+      sig_put(self, series.marker_kind)
+      sig_put(self, series.bar_width)
+    end
+    sig_put(self, h1)
+    sig_put(self, h2)
+  end
+  local sig = self._raster_sig
+  for i = self._raster_sig_len + 1, prev_len do sig[i] = nil end
+end
+
+local function draw_raster(self, raster, xmin, xmax, ymin, ymax, rw, rh)
   raster:clear(0, 0, 0, 0)
   local span_x = xmax - xmin
   local span_y = ymax - ymin
@@ -1746,7 +1879,7 @@ local function render_raster_backend(self, frame, backend, xmin, xmax, ymin, yma
           else
             bar_w = math.max(1, math.floor(rw / math.max(n, 1) * 0.75))
           end
-          bar_w = math.max(1, math.floor(bar_w + 0.5))
+          bar_w = clamp(math.floor(bar_w + 0.5), 1, 1e9)
           raster_draw_hist_points(self, n, math.floor(by + 0.5), bar_w)
         end
       end
@@ -1759,6 +1892,29 @@ local function render_raster_backend(self, frame, backend, xmin, xmax, ymin, yma
     raster:line(cx, 0, cx, rh - 1, 255, 255, 255, 210)
     raster:line(0, cy, rw - 1, cy, 255, 255, 255, 210)
     raster:circle(cx, cy, 2.5, 255, 255, 255, 255, true)
+  end
+end
+
+local function render_raster_backend(self, frame, backend, xmin, xmax, ymin, ymax, pw, ph)
+  if not self._raster then self._raster = RasterCanvas.new() end
+  local raster = self._raster
+  local cell_px = frame.cell_px
+  local rw, rh
+  if backend == "pixel" then
+    rw, rh = RasterCanvas.native_size(pw, ph, "kgp", cell_px)
+  elseif backend == "sextant" then
+    rw, rh = RasterCanvas.native_size(pw, ph, "sextant", cell_px)
+  else
+    rw, rh = RasterCanvas.native_size(pw, ph, "halfblock", cell_px)
+  end
+  if raster.width ~= rw or raster.height ~= rh then
+    raster:resize(rw, rh)
+    self._raster_valid = false
+  end
+  update_raster_signature(self, backend, rw, rh, xmin, xmax, ymin, ymax, pw, ph)
+  if not self._raster_valid then
+    draw_raster(self, raster, xmin, xmax, ymin, ymax, rw, rh)
+    self._raster_valid = true
   end
 
   local pr = self._plot_rect
@@ -1814,16 +1970,12 @@ function Chart:_paint_braille(ctx)
         end
         if have then
           if min_v == max_v then max_v = min_v + 1 end
-          local lut = resolve_colormap_lut(series.colormap or self.colormap)
-          local lp = ffi.cast("const uint8_t *", lut)
-          local span = max_v - min_v
+          local lp, lut_count = resolve_colormap_lut(self, series)
           for r = 1, rows do
             for c = 1, cols do
               local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
               if v then
-                local norm = clamp((v - min_v) / span, 0, 1)
-                local idx = math.floor(norm * 255 + 0.5)
-                local off = idx * 4
+                local off = heat_index(v, min_v, max_v, lut_count) * 4
                 local cr = tonumber(lp[off]) or 0
                 local cg = tonumber(lp[off + 1]) or 0
                 local cb = tonumber(lp[off + 2]) or 0
@@ -2012,7 +2164,6 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
         end
         if have then
           if min_v == max_v then max_v = min_v + 1 end
-          local span = max_v - min_v
           for r = 0, ph - 1 do
             local sr = math.floor(r * rows / ph) + 1
             if sr > rows then sr = rows end
@@ -2021,8 +2172,7 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
               if sc > cols then sc = cols end
               local v = finite(heat_at(data, cols, rows, is_matrix, sr, sc))
               if v then
-                local norm = clamp((v - min_v) / span, 0, 1)
-                local idx = math.floor(norm * 9 + 0.5) + 1
+                local idx = heat_index(v, min_v, max_v, #ASCII_RAMP) + 1
                 local ch = byte(ASCII_RAMP, idx)
                 ascii_put(buffer, px0 + c, py0 + r, ch, color, base_bg, base_attrs)
               end

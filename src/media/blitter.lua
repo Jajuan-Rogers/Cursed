@@ -278,22 +278,116 @@ end
 local LUM_R = 299
 local LUM_G = 587
 local LUM_B = 114
+local min = math.min
+local max = math.max
 
-local function pick_channel(idx, r0, g0, b0, r1, g1, b1, r2, g2, b2,
-  r3, g3, b3, r4, g4, b4, r5, g5, b5)
-  if idx == 0 then return r0, g0, b0
-  elseif idx == 1 then return r1, g1, b1
-  elseif idx == 2 then return r2, g2, b2
-  elseif idx == 3 then return r3, g3, b3
-  elseif idx == 4 then return r4, g4, b4
-  else return r5, g5, b5 end
+-- Six RGBA samples of the current cell, in sextant bit order. Keeping them in
+-- memory instead of locals is what lets the cell loop compile: 24 live channel
+-- values exceed what LuaJIT's register coalescing can handle. The helpers below
+-- are unrolled because nested loops would end the trace at every cell and force
+-- the cdata cell references onto the heap.
+local SAMPLES = ffi.new("uint8_t[24]")
+
+local function load_sample(slot, ptr, off)
+  SAMPLES[slot] = ptr[off]
+  SAMPLES[slot + 1] = ptr[off + 1]
+  SAMPLES[slot + 2] = ptr[off + 2]
+  SAMPLES[slot + 3] = ptr[off + 3]
 end
 
-local function dist_sq(r, g, b, tr, tg, tb)
-  local dr = r - tr
-  local dg = g - tg
-  local db = b - tb
+-- ALPHA_THRESHOLD is 128, so "opaque" is exactly the top alpha bit.
+local function sample_opaque_mask()
+  return bor(
+    rshift(SAMPLES[3], 7),
+    lshift(rshift(SAMPLES[7], 7), 1),
+    lshift(rshift(SAMPLES[11], 7), 2),
+    lshift(rshift(SAMPLES[15], 7), 3),
+    lshift(rshift(SAMPLES[19], 7), 4),
+    lshift(rshift(SAMPLES[23], 7), 5)
+  )
+end
+
+local FIRST_OPAQUE_SLOT = ffi.new("uint8_t[64]")
+for mask = 1, 63 do
+  local index = 0
+  while band(rshift(mask, index), 1) == 0 do index = index + 1 end
+  FIRST_OPAQUE_SLOT[mask] = index * 4
+end
+
+local function sample_dist(a, b)
+  local dr = SAMPLES[a] - SAMPLES[b]
+  local dg = SAMPLES[a + 1] - SAMPLES[b + 1]
+  local db = SAMPLES[a + 2] - SAMPLES[b + 2]
   return dr * dr + dg * dg + db * db
+end
+
+local function sample_lum(slot)
+  return SAMPLES[slot] * LUM_R + SAMPLES[slot + 1] * LUM_G
+    + SAMPLES[slot + 2] * LUM_B
+end
+
+-- The sample index is packed into the low 3 bits of each comparison key so the
+-- selection stays branch-free; ties resolve to the lowest index.
+local function select_extremes()
+  local k0 = sample_lum(0) * 8
+  local k1 = sample_lum(4) * 8
+  local k2 = sample_lum(8) * 8
+  local k3 = sample_lum(12) * 8
+  local k4 = sample_lum(16) * 8
+  local k5 = sample_lum(20) * 8
+  local lo = min(k0, k1 + 1, k2 + 2, k3 + 3, k4 + 4, k5 + 5)
+  local hi = max(k0 + 7, k1 + 6, k2 + 5, k3 + 4, k4 + 3, k5 + 2)
+  return band(lo, 7) * 4, (7 - band(hi, 7)) * 4, rshift(lo, 3) == rshift(hi, 3)
+end
+
+local function farthest_from_first()
+  local best = max(
+    sample_dist(4, 0) * 8 + 6,
+    sample_dist(8, 0) * 8 + 5,
+    sample_dist(12, 0) * 8 + 4,
+    sample_dist(16, 0) * 8 + 3,
+    sample_dist(20, 0) * 8 + 2
+  )
+  if best < 8 then return 0 end
+  return (7 - band(best, 7)) * 4
+end
+
+local function plane_bit(slot, nr, ng, nb, limit)
+  return rshift(SAMPLES[slot] * nr + SAMPLES[slot + 1] * ng
+    + SAMPLES[slot + 2] * nb - limit, 31)
+end
+
+-- A sample takes the foreground color when |s - hi|^2 <= |s - lo|^2. Expanded,
+-- that is 2 * s . (lo - hi) <= |lo|^2 - |hi|^2: one dot product per sample. The
+-- sign bit of (lhs - rhs - 1) is set exactly when the condition holds.
+local function build_sextant_mask(hi_slot, lo_slot)
+  local hr, hg, hb = SAMPLES[hi_slot], SAMPLES[hi_slot + 1], SAMPLES[hi_slot + 2]
+  local lr, lg, lb = SAMPLES[lo_slot], SAMPLES[lo_slot + 1], SAMPLES[lo_slot + 2]
+  local limit = lr * lr + lg * lg + lb * lb - hr * hr - hg * hg - hb * hb + 1
+  local nr, ng, nb = 2 * (lr - hr), 2 * (lg - hg), 2 * (lb - hb)
+  return bor(
+    plane_bit(0, nr, ng, nb, limit),
+    lshift(plane_bit(4, nr, ng, nb, limit), 1),
+    lshift(plane_bit(8, nr, ng, nb, limit), 2),
+    lshift(plane_bit(12, nr, ng, nb, limit), 3),
+    lshift(plane_bit(16, nr, ng, nb, limit), 4),
+    lshift(plane_bit(20, nr, ng, nb, limit), 5)
+  )
+end
+
+local function pack_sample(slot)
+  return pack_rgb(SAMPLES[slot], SAMPLES[slot + 1], SAMPLES[slot + 2])
+end
+
+local function write_sextant(c, mask)
+  local row = SEXTANT_GLYPHS[mask]
+  c.ch[0] = row[0]
+  c.ch[1] = row[1]
+  c.ch[2] = row[2]
+  c.ch[3] = row[3]
+  c.ch_len = SEXTANT_LENGTHS[mask]
+  c.width = 1
+  c.attrs = 0
 end
 
 function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
@@ -322,8 +416,6 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
   if x1 < x0 or y1 < y0 then return true, cols, rows end
 
   local cells = buffer.cells
-  local glyphs = SEXTANT_GLYPHS
-  local lengths = SEXTANT_LENGTHS
   local dst_w = cols * 2
   local dst_h = rows * 3
   local step_x = make_step(sw, dst_w)
@@ -346,154 +438,29 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
       local xoff0 = sx0 * 4
       local xoff1 = sx1 * 4
 
-      local off = base0 + xoff0
-      local r0, g0, b0, a0 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
-      off = base0 + xoff1
-      local r1, g1, b1, a1 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
-      off = base1 + xoff0
-      local r2, g2, b2, a2 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
-      off = base1 + xoff1
-      local r3, g3, b3, a3 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
-      off = base2 + xoff0
-      local r4, g4, b4, a4 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
-      off = base2 + xoff1
-      local r5, g5, b5, a5 = ptr[off], ptr[off + 1], ptr[off + 2], ptr[off + 3]
+      load_sample(0, ptr, base0 + xoff0)
+      load_sample(4, ptr, base0 + xoff1)
+      load_sample(8, ptr, base1 + xoff0)
+      load_sample(12, ptr, base1 + xoff1)
+      load_sample(16, ptr, base2 + xoff0)
+      load_sample(20, ptr, base2 + xoff1)
 
-      local opaque = 0
-      local opaque_mask = 0
-      local first_r, first_g, first_b = 0, 0, 0
-      if a0 >= ALPHA_THRESHOLD then
-        opaque = 1; opaque_mask = 1
-        first_r, first_g, first_b = r0, g0, b0
-      end
-      if a1 >= ALPHA_THRESHOLD then
-        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 2)
-        if opaque == 1 then first_r, first_g, first_b = r1, g1, b1 end
-      end
-      if a2 >= ALPHA_THRESHOLD then
-        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 4)
-        if opaque == 1 then first_r, first_g, first_b = r2, g2, b2 end
-      end
-      if a3 >= ALPHA_THRESHOLD then
-        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 8)
-        if opaque == 1 then first_r, first_g, first_b = r3, g3, b3 end
-      end
-      if a4 >= ALPHA_THRESHOLD then
-        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 16)
-        if opaque == 1 then first_r, first_g, first_b = r4, g4, b4 end
-      end
-      if a5 >= ALPHA_THRESHOLD then
-        opaque = opaque + 1; opaque_mask = bor(opaque_mask, 32)
-        if opaque == 1 then first_r, first_g, first_b = r5, g5, b5 end
-      end
-
-      if opaque == 0 then
-        -- Fully transparent cell: leave the buffer untouched.
-      else
+      local opaque_mask = sample_opaque_mask()
+      if opaque_mask ~= 0 then
         local c = cells[cell_base + (cx - 1)]
         clear_wide_partner(cells, cell_base, cx, bw, c)
-        if opaque < 6 then
-          local row = glyphs[opaque_mask]
-          local len = lengths[opaque_mask]
-          if len == 4 then
-            c.ch[0] = row[0]
-            c.ch[1] = row[1]
-            c.ch[2] = row[2]
-            c.ch[3] = row[3]
-          elseif len == 3 then
-            c.ch[0] = row[0]
-            c.ch[1] = row[1]
-            c.ch[2] = row[2]
-          else
-            c.ch[0] = row[0]
-          end
-          c.ch_len = len
-          c.width = 1
-          c.attrs = 0
-          c.fg = pack_rgb(first_r, first_g, first_b)
+        if opaque_mask ~= 63 then
+          write_sextant(c, opaque_mask)
+          c.fg = pack_sample(FIRST_OPAQUE_SLOT[opaque_mask])
         else
-          local lum0 = r0 * LUM_R + g0 * LUM_G + b0 * LUM_B
-          local min_i, max_i = 0, 0
-          local min_lum, max_lum = lum0, lum0
-          local lum = r1 * LUM_R + g1 * LUM_G + b1 * LUM_B
-          if lum < min_lum then min_lum = lum; min_i = 1 end
-          if lum > max_lum then max_lum = lum; max_i = 1 end
-          lum = r2 * LUM_R + g2 * LUM_G + b2 * LUM_B
-          if lum < min_lum then min_lum = lum; min_i = 2 end
-          if lum > max_lum then max_lum = lum; max_i = 2 end
-          lum = r3 * LUM_R + g3 * LUM_G + b3 * LUM_B
-          if lum < min_lum then min_lum = lum; min_i = 3 end
-          if lum > max_lum then max_lum = lum; max_i = 3 end
-          lum = r4 * LUM_R + g4 * LUM_G + b4 * LUM_B
-          if lum < min_lum then min_lum = lum; min_i = 4 end
-          if lum > max_lum then max_lum = lum; max_i = 4 end
-          lum = r5 * LUM_R + g5 * LUM_G + b5 * LUM_B
-          if lum < min_lum then min_lum = lum; min_i = 5 end
-          if lum > max_lum then max_lum = lum; max_i = 5 end
-
-          local hi_i, lo_i = max_i, min_i
-          if min_lum == max_lum then
-            local farthest, farthest_dist = 0, -1
-            local d = dist_sq(r1, g1, b1, r0, g0, b0)
-            if d > farthest_dist then farthest_dist = d; farthest = 1 end
-            d = dist_sq(r2, g2, b2, r0, g0, b0)
-            if d > farthest_dist then farthest_dist = d; farthest = 2 end
-            d = dist_sq(r3, g3, b3, r0, g0, b0)
-            if d > farthest_dist then farthest_dist = d; farthest = 3 end
-            d = dist_sq(r4, g4, b4, r0, g0, b0)
-            if d > farthest_dist then farthest_dist = d; farthest = 4 end
-            d = dist_sq(r5, g5, b5, r0, g0, b0)
-            if d > farthest_dist then farthest_dist = d; farthest = 5 end
-            if farthest_dist > 0 then
-              hi_i = farthest
-              lo_i = 0
-            end
+          local lo_slot, hi_slot, flat = select_extremes()
+          if flat then
+            local far = farthest_from_first()
+            if far ~= 0 then lo_slot, hi_slot = 0, far end
           end
-
-          local fr, fg_c, fb = pick_channel(hi_i, r0, g0, b0, r1, g1, b1,
-            r2, g2, b2, r3, g3, b3, r4, g4, b4, r5, g5, b5)
-          local br, bg_c, bb = pick_channel(lo_i, r0, g0, b0, r1, g1, b1,
-            r2, g2, b2, r3, g3, b3, r4, g4, b4, r5, g5, b5)
-
-          local mask = 0
-          if dist_sq(r0, g0, b0, fr, fg_c, fb) <= dist_sq(r0, g0, b0, br, bg_c, bb) then
-            mask = bor(mask, 1)
-          end
-          if dist_sq(r1, g1, b1, fr, fg_c, fb) <= dist_sq(r1, g1, b1, br, bg_c, bb) then
-            mask = bor(mask, 2)
-          end
-          if dist_sq(r2, g2, b2, fr, fg_c, fb) <= dist_sq(r2, g2, b2, br, bg_c, bb) then
-            mask = bor(mask, 4)
-          end
-          if dist_sq(r3, g3, b3, fr, fg_c, fb) <= dist_sq(r3, g3, b3, br, bg_c, bb) then
-            mask = bor(mask, 8)
-          end
-          if dist_sq(r4, g4, b4, fr, fg_c, fb) <= dist_sq(r4, g4, b4, br, bg_c, bb) then
-            mask = bor(mask, 16)
-          end
-          if dist_sq(r5, g5, b5, fr, fg_c, fb) <= dist_sq(r5, g5, b5, br, bg_c, bb) then
-            mask = bor(mask, 32)
-          end
-
-          local row = glyphs[mask]
-          local len = lengths[mask]
-          if len == 4 then
-            c.ch[0] = row[0]
-            c.ch[1] = row[1]
-            c.ch[2] = row[2]
-            c.ch[3] = row[3]
-          elseif len == 3 then
-            c.ch[0] = row[0]
-            c.ch[1] = row[1]
-            c.ch[2] = row[2]
-          else
-            c.ch[0] = row[0]
-          end
-          c.ch_len = len
-          c.width = 1
-          c.attrs = 0
-          c.fg = pack_rgb(fr, fg_c, fb)
-          c.bg = pack_rgb(br, bg_c, bb)
+          write_sextant(c, build_sextant_mask(hi_slot, lo_slot))
+          c.fg = pack_sample(hi_slot)
+          c.bg = pack_sample(lo_slot)
         end
       end
     end

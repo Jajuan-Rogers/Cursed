@@ -31,13 +31,20 @@ end
 
 local DOT_BITS = { 0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80 }
 
+local function finite_number(value)
+  local n = tonumber(value)
+  if n == nil or n ~= n or n == math.huge or n == -math.huge then return nil end
+  return n
+end
+
 local PAINTER = {}
 PAINTER.__index = PAINTER
 
 function PAINTER:_plot(sx, sy, fg)
   local sub_w = self._sub_w
   local sub_h = self._sub_h
-  if sx < 0 or sx >= sub_w or sy < 0 or sy >= sub_h then
+  -- Written as a negated range test so NaN is rejected too.
+  if not (sx >= 0 and sx < sub_w and sy >= 0 and sy < sub_h) then
     return false
   end
   local cell_x = rshift(sx, 1)
@@ -107,6 +114,7 @@ local function clip_segment(x1, y1, x2, y2, max_x, max_y)
   local cy1 = math.floor(y1 + dy * t0 + 0.5)
   local cx2 = math.floor(x1 + dx * t1 + 0.5)
   local cy2 = math.floor(y1 + dy * t1 + 0.5)
+  if cx1 ~= cx1 or cy1 ~= cy1 or cx2 ~= cx2 or cy2 ~= cy2 then return nil end
   if cx1 < 0 then cx1 = 0 elseif cx1 > max_x then cx1 = max_x end
   if cy1 < 0 then cy1 = 0 elseif cy1 > max_y then cy1 = max_y end
   if cx2 < 0 then cx2 = 0 elseif cx2 > max_x then cx2 = max_x end
@@ -116,9 +124,9 @@ end
 
 function PAINTER:point(x, y, fg)
   if self._sub_w <= 0 or self._sub_h <= 0 then return false end
-  local px = tonumber(x)
-  local py = tonumber(y)
-  if not px or not py or px ~= px or py ~= py then return false end
+  local px = finite_number(x)
+  local py = finite_number(y)
+  if not px or not py then return false end
   if px < self._xmin or px > self._xmax then return false end
   if py < self._ymin or py > self._ymax then return false end
   local sx = self:_map_x(px)
@@ -130,18 +138,16 @@ end
 
 function PAINTER:line(x1, y1, x2, y2, fg)
   if self._sub_w <= 0 or self._sub_h <= 0 then return false end
-  local px1 = tonumber(x1)
-  local py1 = tonumber(y1)
-  local px2 = tonumber(x2)
-  local py2 = tonumber(y2)
+  local px1 = finite_number(x1)
+  local py1 = finite_number(y1)
+  local px2 = finite_number(x2)
+  local py2 = finite_number(y2)
   if not px1 or not py1 or not px2 or not py2 then return false end
-  if px1 ~= px1 or py1 ~= py1 or px2 ~= px2 or py2 ~= py2 then
-    return false
-  end
-  local sx1 = self:_map_x(px1)
-  local sy1 = self:_map_y(py1)
-  local sx2 = self:_map_x(px2)
-  local sy2 = self:_map_y(py2)
+  local sx1 = finite_number(self:_map_x(px1))
+  local sy1 = finite_number(self:_map_y(py1))
+  local sx2 = finite_number(self:_map_x(px2))
+  local sy2 = finite_number(self:_map_y(py2))
+  if not sx1 or not sy1 or not sx2 or not sy2 then return false end
   local cx1, cy1, cx2, cy2 = clip_segment(
     sx1, sy1, sx2, sy2, self._sub_w - 1, self._sub_h - 1
   )
@@ -153,7 +159,7 @@ function PAINTER:line(x1, y1, x2, y2, fg)
   local sy = cy1 < cy2 and 1 or -1
   local err = dx + dy
 
-  while true do
+  for _ = 1, dx - dy + 1 do
     self:_plot(cx1, cy1, fg)
     if cx1 == cx2 and cy1 == cy2 then break end
     local e2 = 2 * err
@@ -170,12 +176,11 @@ function PAINTER:line(x1, y1, x2, y2, fg)
 end
 
 function PAINTER:rect(x, y, w, h, fg)
-  local px = tonumber(x)
-  local py = tonumber(y)
-  local pw = tonumber(w)
-  local ph = tonumber(h)
+  local px = finite_number(x)
+  local py = finite_number(y)
+  local pw = finite_number(w)
+  local ph = finite_number(h)
   if not px or not py or not pw or not ph then return false end
-  if px ~= px or py ~= py or pw ~= pw or ph ~= ph then return false end
   if pw < 0 then px = px + pw; pw = -pw end
   if ph < 0 then py = py + ph; ph = -ph end
   local x2 = px + pw
@@ -189,11 +194,10 @@ end
 
 function PAINTER:circle(cx, cy, r, fg)
   if self._sub_w <= 0 or self._sub_h <= 0 then return false end
-  local pcx = tonumber(cx)
-  local pcy = tonumber(cy)
-  local pr = tonumber(r)
+  local pcx = finite_number(cx)
+  local pcy = finite_number(cy)
+  local pr = finite_number(r)
   if not pcx or not pcy or not pr then return false end
-  if pcx ~= pcx or pcy ~= pcy or pr ~= pr then return false end
   if pr < 0 then pr = 0 end
 
   local ccx = self:_map_x(pcx)
@@ -264,9 +268,9 @@ end
 function PAINTER:label(x, y, text, fg, bg, attrs)
   if type(text) ~= "string" or #text == 0 then return false end
   if self._sub_w <= 0 or self._sub_h <= 0 then return false end
-  local px = tonumber(x)
-  local py = tonumber(y)
-  if not px or not py or px ~= px or py ~= py then return false end
+  local px = finite_number(x)
+  local py = finite_number(y)
+  if not px or not py then return false end
   if px < self._xmin or px > self._xmax then return false end
   if py < self._ymin or py > self._ymax then return false end
   local sx = self:_map_x(px)
