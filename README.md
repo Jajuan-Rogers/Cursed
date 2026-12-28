@@ -47,6 +47,94 @@ layouts on a Mac:
 make check-abi
 ```
 
+## Quickstart
+
+Cursed apps follow the LÖVE2D shape: pass callbacks to `tui.run`. Save this in
+the repository root and run it with `luajit`.
+
+```lua
+local tui = require("cursed")
+
+local log, chart
+local xs, ys, phase = {}, {}, 0
+
+tui.run({
+  load = function()
+    log = tui.console({ title = "Log", border = "rounded" })
+    chart = tui.chart({
+      x = { min = 1, max = 64 },
+      y = { min = -1, max = 1 },
+      series = { { name = "wave", kind = "line", color = "cyan" } },
+    })
+  end,
+  update = function(dt)
+    phase = phase + dt
+    for i = 1, 64 do xs[i], ys[i] = i, math.sin(i / 8 + phase) end
+    chart:set("wave", xs, ys, 64)
+  end,
+  draw = function(g)
+    local top, bottom = g.split_v("*", 6)
+    local left, right = g.split_h(top, "70%", "*")
+    g.draw(chart, g.box(left, "Wave"))
+    g.text(g.box(right, "Info"), "size: ", g.width, "x", g.height,
+      "\nbackend: ", chart:active_backend() or "-")
+    g.draw(log, bottom)
+  end,
+  keypressed = function(key)
+    if key == "q" then tui.quit() end
+    if key == "b" then chart:set_backend("braille") end
+    log:print("key", key)
+  end,
+  mousemoved = function(x, y) chart:hover(x, y) end,
+})
+```
+
+- **Callbacks:** `load`, `update(dt)`, `draw(g)`, `keypressed`, `keyreleased`,
+  `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, and
+  `quit`. Only `draw` is required. `Ctrl+C` quits unless `ctrl_c_quits = false`.
+  The terminal is restored on quit, errors, `SIGINT`, and `SIGTERM`.
+- **Drawing:** `g.split_v`/`g.split_h` take cell counts, `"*"`, `"2*"`, or
+  `"30%"`. `g.text(rect, ...)` joins up to 16 values, `g.box(rect, title)`
+  returns the inner rect, and `g.draw(widget, rect, state)` renders a widget.
+  Rects are 1-indexed and only valid during the current `draw`.
+- **Widgets** (create them once, usually in `load`): `tui.list`, `tui.table`,
+  `tui.tabs`, `tui.paragraph`, `tui.gauge`, `tui.sparkline`, `tui.barchart`,
+  `tui.canvas`, `tui.progress`, and `tui.console`.
+- **Charts:** `tui.chart` supports `set`, `set_backend` (`auto`, `pixel`,
+  `sextant`, `halfblock`, `braille`, `ascii`), `active_backend`, and
+  `hover(x, y)`; call `hover()` to hide the crosshair.
+- **Media:** inside a running app, `tui.image(path)` or
+  `tui.image.blank(width, height)` creates an image, and `tui.video(path)` a
+  video with `play`, `pause`, `toggle`, `seek`, and `position`. Both are closed
+  when the app ends. Decoding files needs the media shim. The media blitter is
+  chosen at startup with the `blitter` option (`auto`, `kgp`, `sextant`,
+  `halfblock`) and cannot yet be changed while running.
+
+## Examples
+
+Run them directly from the repository root; no path setup is needed.
+
+```sh
+luajit examples/studio_demo.lua       # media, charts and input tabs
+luajit examples/dashboard_demo.lua    # widget dashboard
+luajit examples/video_demo.lua        # procedural animation, or pass a video file
+luajit examples/rich_charts_demo.lua  # multi-series charts and heatmap
+luajit examples/chart_demo.lua
+luajit examples/kgp_demo.lua
+luajit examples/bouncing_box.lua
+luajit examples/raw_echo.lua
+```
+
+The studio, dashboard, and video demos accept `--blitter=<mode>`.
+
+## Low-level API (`cursed.raw`)
+
+`require("cursed.raw")` (also `tui.raw`) exposes the low-level primitives:
+`Buffer`, `Renderer`, `Terminal`, `Frame`, widget classes, and the
+`run(opts, app)` loop with `setup`/`on_event`/`draw(frame, ctx)` callbacks. The
+existing top-level aliases (`tui.Buffer`, `tui.Paragraph`, and so on) remain
+supported until 1.0.
+
 ## Features & exports (`cursed`)
 
 - **Charts & plotting:** `Chart` (aliased as `Plot`) with `pixel` (KGP),
@@ -78,35 +166,3 @@ when present) plus the PTY terminal/raw-mode test.
 reports steady-state frame times and GC deltas, and checks LuaJIT trace aborts
 for NYI hot paths.
 
-## Run the showcase
-
-```sh
-luajit examples/studio_demo.lua
-```
-
-Tabs: Media playback/blitter cycling, animated Charts/Canvas, and live
-CSI-u keyboard + SGR mouse Input inspection.
-
-## Minimal `tui.run` example
-
-```lua
-package.path = "./?.lua;./?/init.lua;" .. package.path
-local tui = require("cursed")
-
-local ok = tui.run({ alt_screen = true, mouse = true, target_fps = 30 }, {
-  setup = function(ctx)
-    ctx.hello = tui.Paragraph.new({
-      text = "Hello from Cursed! Press q to quit.",
-      block = tui.Block.new({ title = "Cursed" }),
-    })
-  end,
-  on_event = function(event, ctx)
-    if event.type == "key" and event.key == "q" then ctx:quit() end
-  end,
-  draw = function(frame, ctx)
-    frame:render_widget(ctx.hello, frame.area)
-  end,
-})
-
-if not ok then os.exit(1) end
-```

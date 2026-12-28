@@ -520,6 +520,14 @@ def run_example_tests():
     run_example("rich_charts_demo", b"Status", keys=plots)
     run_example("kgp_demo", b"hjkl/arrows:", keys=((b"l", None), (b"j", None)))
     run_example("kgp_demo", b"hjkl/arrows:", keys=((b"h", None),), kgp=True)
+    views = tuple((key, None) for key in (b"j", b"j", b"b", b" ", b"l", b"\t"))
+    run_example("dashboard_demo", b"Stats", keys=views)
+    studio = tuple((key, None) for key in (b" ", b"2", b"b", b"3", b"x", b"1"))
+    run_example("studio_demo", b"Telemetry", keys=studio)
+    # Without a file argument the video demo draws a procedural animation.
+    # The cell diff keeps the P of PLAY, so only the rest of PAUSE is written.
+    run_example("video_demo", b"procedural", keys=((b" ", b"AUSE"), (b"h", None)))
+    run_example("video_demo", b"procedural", quit_key=b"\x03", expected=130, kgp=True)
 
 
 def main():
