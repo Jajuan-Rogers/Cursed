@@ -270,7 +270,7 @@ function ChartApi:hover(x, y)
   end
   local left, top = chart._plot_x, chart._plot_y
   if x >= left and x < left + chart._plot_w and y >= top and y < top + chart._plot_h then
-    chart:set_cursor(chart:mouse_to_data(x, y))
+    chart:_set_pointer(x, y)
   else
     chart:clear_cursor()
   end
@@ -287,6 +287,11 @@ ChartApi.set_colormap = Options.guard(function(self, name)
   self.chart:set_colormap(Options.choice("chart:set_colormap", "colormap", name, Chart.colormaps))
   return self
 end)
+
+-- The backend the last draw used, which "auto" resolves to; nil before that.
+function ChartApi:active_backend()
+  return self.chart._active_backend
+end
 
 -- The cursed.raw Chart behind this one.
 function ChartApi:raw()

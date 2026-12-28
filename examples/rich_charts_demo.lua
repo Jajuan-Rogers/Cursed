@@ -184,9 +184,14 @@ local function update()
 end
 
 local function draw(g)
-  local top, bottom = g.split_v("*", 5)
+  local top, status, bottom = g.split_v("*", 1, 5)
   local plot = g.box(top, titles[plot_index])
   g.draw(charts[plot_index], plot)
+
+  g.color("cyan")
+  g.text(status, "backend: ", backends[backend_index], " (",
+    charts[plot_index]:active_backend() or "-", ")  cmap: ", colormaps[colormap_index])
+  g.color()
 
   local panel = g.box(bottom, "Status  p plot  b backend  m colormap  q quit")
   local first, second, third = g.split_v(panel, 1, 1, 1)

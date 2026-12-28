@@ -64,8 +64,8 @@ tui.run({
     local plot, status = g.split_v("*", 1)
     g.draw(chart, plot)
     g.color("cyan")
-    g.text(status, "b backend: ", backends[backend_index],
-      "  m colormap: ", colormaps[colormap_index], "  r reset  q quit")
+    g.text(status, "backend: ", backends[backend_index], " (", chart:active_backend() or "-",
+      ")  cmap: ", colormaps[colormap_index], "  | b m r reset q quit")
   end,
 
   keypressed = function(key)

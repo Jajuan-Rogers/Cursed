@@ -262,6 +262,43 @@ tests["hover"] = function()
   end, 60, 20)
 end
 
+tests["hover stays under a still pointer"] = function()
+  -- No fixed y bounds, so every data update also rescales the axis.
+  local chart = tui.chart({ x = { min = 1, max = 5 },
+    series = { { name = "a" }, { name = "b" } } })
+  chart:set_backend("ascii")
+  check(chart:active_backend() == nil)
+  local raw = chart:raw()
+  local frames = { { { 0, 5, 10, 5, 0 }, { 8, 8, 8, 8, 8 } },
+    { { 90, 2, -40, 7, 60 }, { -3, 30, 1, 30, -3 } } }
+  local r = require("cursed.raw")
+  local buffer = r.Buffer.new(60, 20)
+  local frame = r.Frame.new({ buffer = buffer, area = r.Rect.new(1, 1, 60, 20) })
+  local function draw(data)
+    chart:set("a", data[1])
+    chart:set("b", data[2])
+    check(raw:render(frame, frame.area))
+  end
+  draw(frames[1])
+  check_eq(chart:active_backend(), "ascii")
+  local mx, my = raw._plot_x + 11, raw._plot_y + raw._plot_h - 4
+  chart:hover(mx, my)
+  local previous
+  for i = 1, #frames do
+    draw(frames[i])
+    check_eq(string.char(buffer:get_cell(mx, my).ch[0]), "+", "frame " .. i)
+    local x, y = raw:mouse_to_data(mx, my)
+    check_eq(raw.cursor_x, x)
+    check_eq(raw.cursor_y, y)
+    check(y ~= previous, "the bounds changed")
+    previous = y
+    check(raw.snapped_index, "the readout still snaps")
+  end
+  chart:hover()
+  draw(frames[2])
+  check(raw.cursor_x == nil and not raw._has_cursor)
+end
+
 tests["labels cannot inject escapes"] = function()
   for i, payload in ipairs(support.PAYLOADS) do
     local chart = tui.chart({

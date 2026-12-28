@@ -607,6 +607,11 @@ function Chart.new(a, b)
     _ascii_scale_y = 0,
     _ascii_pen = { buffer = nil, x0 = 1, y0 = 1, bg = 0, attrs = 0 },
     _cursor_pixels = false,
+    _cursor_mx = 0,
+    _cursor_my = 0,
+    _line_x = 0,
+    _line_y = 0,
+    _active_backend = nil,
   }, Chart)
 
   for i = 1, #series do
@@ -1381,10 +1386,18 @@ function Chart:crosshair(mouse)
   local y1 = y0 + self._plot_h - 1
   if mx < x0 then mx = x0 elseif mx > x1 then mx = x1 end
   if my < y0 then my = y0 elseif my > y1 then my = y1 end
+  return self:_set_pointer(mx, my)
+end
+
+-- Anchors the cursor to screen cell mx, my. render() derives cursor_x/cursor_y
+-- from it again, so changing bounds cannot move it away from the pointer.
+function Chart:_set_pointer(mx, my)
   local dx, dy = self:mouse_to_data(mx, my)
   if dx == nil or dy == nil then return self:clear_cursor() end
   self.cursor_x = dx
   self.cursor_y = dy
+  self._cursor_mx = mx
+  self._cursor_my = my
   self._cursor_pixels = true
   return self
 end
@@ -1746,8 +1759,8 @@ local function update_raster_signature(self, backend, rw, rh, xmin, xmax, ymin, 
   sig_put(self, self.show_grid)
   sig_put(self, self.show_axes)
   sig_put(self, self.baseline)
-  sig_put(self, self._has_cursor and self.snapped_x)
-  sig_put(self, self._has_cursor and self.snapped_y)
+  sig_put(self, self._has_cursor and self._line_x)
+  sig_put(self, self._has_cursor and self._line_y)
   sig_put(self, self.series_count)
   for i = 1, self.series_count do
     local series = self.series[i]
@@ -1868,9 +1881,9 @@ local function draw_raster(self, raster, xmin, xmax, ymin, ymax, rw, rh)
     end
   end
 
-  if self._has_cursor and self.snapped_x and self.snapped_y then
-    local cx = (self.snapped_x - xmin) * scale_x
-    local cy = (ymax - self.snapped_y) * scale_y
+  if self._has_cursor then
+    local cx = (self._line_x - xmin) * scale_x
+    local cy = (ymax - self._line_y) * scale_y
     raster:line(cx, 0, cx, rh - 1, 255, 255, 255, 210)
     raster:line(0, cy, rw - 1, cy, 255, 255, 255, 210)
     raster:circle(cx, cy, 2.5, 255, 255, 255, 255, true)
@@ -2051,10 +2064,11 @@ function Chart:_paint_braille(ctx)
     end
   end
 
-  if self._has_cursor and self.snapped_x and self.snapped_y then
-    ctx:line(self.snapped_x, ymin, self.snapped_x, ymax, CROSSHAIR_COLOR)
-    ctx:line(xmin, self.snapped_y, xmax, self.snapped_y, CROSSHAIR_COLOR)
-    ctx:point(self.snapped_x, self.snapped_y, CROSSHAIR_COLOR)
+  if self._has_cursor then
+    local lx, ly = self._line_x, self._line_y
+    ctx:line(lx, ymin, lx, ymax, CROSSHAIR_COLOR)
+    ctx:line(xmin, ly, xmax, ly, CROSSHAIR_COLOR)
+    ctx:point(lx, ly, CROSSHAIR_COLOR)
   end
 end
 
@@ -2281,9 +2295,9 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
     end
   end
 
-  if self._has_cursor and self.snapped_x and self.snapped_y then
-    local col = ascii_map(self.snapped_x, xmin, sx, pw)
-    local row = ph - 1 - ascii_map(self.snapped_y, ymin, sy, ph)
+  if self._has_cursor then
+    local col = ascii_map(self._line_x, xmin, sx, pw)
+    local row = ph - 1 - ascii_map(self._line_y, ymin, sy, ph)
     ascii_vline(pen, col, 0, ph - 1, 124, CROSSHAIR_COLOR)
     ascii_hline(pen, 0, pw - 1, row, 45, CROSSHAIR_COLOR)
     ascii_put(pen, col, row, 43, CROSSHAIR_COLOR)
@@ -2416,12 +2430,6 @@ function Chart:render(frame, rect, state)
   if iw <= 0 or ih <= 0 then return false end
 
   local backend = resolve_backend(self, frame)
-  local cx, cy = self.cursor_x, self.cursor_y
-  if type(state) == "table" then
-    if state.cursor_x ~= nil then cx = state.cursor_x end
-    if state.cursor_y ~= nil then cy = state.cursor_y end
-  end
-
   local xmin, xmax, ymin, ymax = self:_compute_bounds()
   local margin_left, margin_bottom = 0, 0
   local top_margin = 0
@@ -2456,8 +2464,31 @@ function Chart:render(frame, rect, state)
   pr.x, pr.y, pr.width, pr.height = px0, py0, pw, ph
 
   self:_update_ticks(xmin, xmax, ymin, ymax, pw, ph)
-  self:_update_snap(cx, cy)
 
+  local cx, cy = self.cursor_x, self.cursor_y
+  if self._cursor_pixels then
+    local mx, my = self._cursor_mx, self._cursor_my
+    if mx >= px0 and mx < px0 + pw and my >= py0 and my < py0 + ph then
+      cx, cy = self:mouse_to_data(mx, my)
+      self.cursor_x, self.cursor_y = cx, cy
+    else
+      -- A resize moved the plot away from the pointer.
+      cx, cy = nil, nil
+    end
+  end
+  if type(state) == "table" then
+    if state.cursor_x ~= nil then cx = state.cursor_x end
+    if state.cursor_y ~= nil then cy = state.cursor_y end
+  end
+  self:_update_snap(cx, cy)
+  if self._has_cursor then
+    -- Lines follow the cursor; snapping only feeds the readout. An axis without
+    -- a cursor value falls back to the snapped point.
+    self._line_x = clamp(finite(cx) or self.snapped_x, xmin, xmax)
+    self._line_y = clamp(finite(cy) or self.snapped_y, ymin, ymax)
+  end
+
+  self._active_backend = backend
   local ok, err
   if backend == "pixel" or backend == "sextant" or backend == "halfblock" then
     ok, err = render_raster_backend(self, frame, backend, xmin, xmax, ymin, ymax, pw, ph)
@@ -2475,6 +2506,7 @@ function Chart:render(frame, rect, state)
     if backend == "pixel" or backend == "sextant" or backend == "halfblock" then
       -- A failed raster blit should not leave the chart blank or break a frame.
       ok = render_braille_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
+      self._active_backend = "braille"
     elseif err then
       return nil, err
     else

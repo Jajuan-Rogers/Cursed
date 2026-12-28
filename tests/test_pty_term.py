@@ -515,7 +515,7 @@ def run_example_tests():
         expected=130,
     )
     toggles = tuple((key, None) for key in (b"b", b"m", b"r", b"\x1b[<35;10;5M"))
-    run_example("chart_demo", b"colormap:", keys=toggles)
+    run_example("chart_demo", b"cmap:", keys=toggles)
     plots = tuple((key, None) for key in (b"p", b"p", b"p", b"p", b"m", b"b"))
     run_example("rich_charts_demo", b"Status", keys=plots)
     run_example("kgp_demo", b"hjkl/arrows:", keys=((b"l", None), (b"j", None)))
