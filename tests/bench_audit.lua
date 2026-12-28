@@ -717,6 +717,29 @@ local function make_buffer_string_workload(sample)
   end
 end
 
+local function make_buffer_bytes_workload(sample)
+  local buf = tui.Buffer.new(80, 4)
+  local bytes = ffi.new("uint8_t[?]", #sample)
+  ffi.copy(bytes, sample, #sample)
+  local len = #sample
+  return function()
+    buf:set_bytes(1, 1, bytes, len, 0x02FFFFFF, 0, 0, 80)
+  end
+end
+
+local function make_outbuf_numbers_workload()
+  local out = tui.OutBuf.new(512)
+  local tick = 0
+  return function()
+    tick = tick + 1
+    out:reset()
+    for i = 1, 16 do
+      out:append_int((i - 8) * tick * 37)
+      out:append_float((i - 8) * tick * 0.137, i % 7)
+    end
+  end
+end
+
 local function make_chart_640_workload()
   local ffi = require("ffi")
   local frame_buffer = tui.Buffer.new(80, 24)
@@ -814,6 +837,24 @@ workloads[#workloads + 1] = {
   warmup = 500,
   frames = 5000,
   fn = make_buffer_string_workload(string.rep("中文测试", 10)),
+}
+workloads[#workloads + 1] = {
+  name = "buffer_set_bytes_ascii",
+  warmup = 500,
+  frames = 5000,
+  fn = make_buffer_bytes_workload(string.rep("HelloWorld", 8)),
+}
+workloads[#workloads + 1] = {
+  name = "buffer_set_bytes_cjk",
+  warmup = 500,
+  frames = 5000,
+  fn = make_buffer_bytes_workload(string.rep("中文测试", 10)),
+}
+workloads[#workloads + 1] = {
+  name = "outbuf_numbers",
+  warmup = 1000,
+  frames = 5000,
+  fn = make_outbuf_numbers_workload(),
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel_640_area",

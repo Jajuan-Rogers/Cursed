@@ -6,10 +6,12 @@ local cell = require("cursed.core.cell")
 local palette = cell.palette or require("cursed.core.palette")
 local Markup = require("cursed.core.markup")
 local OutBuf = require("cursed.core.outbuf")
+local Sanitize = require("cursed.core.sanitize")
 local posix = require("cursed.ffi.posix")
 local Color = cell.Color
 local Style = cell.Style
 local byte = string.byte
+local append_sanitized_ptr = Sanitize.append_ptr
 
 local unpack = table.unpack or unpack
 
@@ -244,97 +246,13 @@ local function create_linux_watcher()
   return watcher
 end
 
-local function append_sanitized_ptr(out, ptr, len, allow_nl_tab)
-  if len == nil or len <= 0 then return out.pos end
-  out:ensure(len)
-  local buf = out.buf
-  local pos = out.pos
-  local i = 0
-  while i < len do
-    local b = ptr[i]
-    if b < 0x80 then
-      if (b >= 0x20 and b ~= 0x7F) or (allow_nl_tab and (b == 10 or b == 9)) then
-        buf[pos] = b
-        pos = pos + 1
-      end
-      i = i + 1
-    elseif b == 0xC2 and i + 1 < len then
-      local b2 = ptr[i + 1]
-      if b2 >= 0x80 and b2 <= 0x9F then
-        i = i + 2
-      elseif b2 >= 0xA0 and b2 <= 0xBF then
-        buf[pos] = b
-        buf[pos + 1] = b2
-        pos = pos + 2
-        i = i + 2
-      else
-        i = i + 1
-      end
-    elseif b >= 0xC3 and b <= 0xDF and i + 1 < len then
-      local b2 = ptr[i + 1]
-      if b2 >= 0x80 and b2 <= 0xBF then
-        buf[pos] = b
-        buf[pos + 1] = b2
-        pos = pos + 2
-        i = i + 2
-      else
-        i = i + 1
-      end
-    elseif b >= 0xE0 and b <= 0xEF and i + 2 < len then
-      local b2 = ptr[i + 1]
-      local b3 = ptr[i + 2]
-      if b2 >= 0x80 and b2 <= 0xBF and b3 >= 0x80 and b3 <= 0xBF then
-        buf[pos] = b
-        buf[pos + 1] = b2
-        buf[pos + 2] = b3
-        pos = pos + 3
-        i = i + 3
-      else
-        i = i + 1
-      end
-    elseif b >= 0xF0 and b <= 0xF4 and i + 3 < len then
-      local b2 = ptr[i + 1]
-      local b3 = ptr[i + 2]
-      local b4 = ptr[i + 3]
-      if b2 >= 0x80 and b2 <= 0xBF
-        and b3 >= 0x80 and b3 <= 0xBF
-        and b4 >= 0x80 and b4 <= 0xBF then
-        buf[pos] = b
-        buf[pos + 1] = b2
-        buf[pos + 2] = b3
-        buf[pos + 3] = b4
-        pos = pos + 4
-        i = i + 4
-      else
-        i = i + 1
-      end
-    else
-      i = i + 1
-    end
-  end
-  out.pos = pos
-  out.len = pos
-  return pos
+local function append_sanitized_slice(out, text, start_i, end_i, allow_nl_tab, allow_ansi)
+  if allow_ansi then return out:append_string_slice(text, start_i, end_i) end
+  return Sanitize.append_slice(out, text, start_i, end_i, allow_nl_tab)
 end
 
 local function append_sanitized_str(out, text, allow_nl_tab, allow_ansi)
-  if type(text) ~= "string" or #text == 0 then return out.pos end
-  if allow_ansi then return out:append_literal(text) end
-  return append_sanitized_ptr(out, ffi.cast("const uint8_t *", text), #text, allow_nl_tab)
-end
-
-local function append_sanitized_slice(out, text, start_i, end_i, allow_nl_tab, allow_ansi)
-  if type(text) ~= "string" or #text == 0 then return out.pos end
-  if allow_ansi then return out:append_string_slice(text, start_i, end_i) end
-  local len = #text
-  if start_i == nil then start_i = 1 end
-  if end_i == nil then end_i = len end
-  if start_i < 1 then start_i = 1 end
-  if end_i > len then end_i = len end
-  local slice_len = end_i - start_i + 1
-  if slice_len <= 0 then return out.pos end
-  local ptr = ffi.cast("const uint8_t *", text) + (start_i - 1)
-  return append_sanitized_ptr(out, ptr, slice_len, allow_nl_tab)
+  return append_sanitized_slice(out, text, nil, nil, allow_nl_tab, allow_ansi)
 end
 
 local function sanitized_text_width(str, allow_ansi)
@@ -354,7 +272,7 @@ local function sanitized_text_width(str, allow_ansi)
       local cp, next_i = cell.decode_utf8(str, i)
       if not cp then break end
       if not next_i or next_i <= i then next_i = i + 1 end
-      if cp == 0xFFFD then
+      if next_i == i + 1 then
         -- Raw C1 or invalid UTF-8 bytes are skipped during sanitization.
       elseif cp >= 0x20 and not (cp >= 0x7F and cp < 0xA0) then
         width = width + cell.char_width(cp)

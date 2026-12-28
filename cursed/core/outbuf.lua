@@ -143,7 +143,53 @@ function OutBuf:append_uint(value)
   return pos
 end
 
-OutBuf.append_int = OutBuf.append_uint
+-- Doubles at or above 2^53 have no fractional part and take the string.format path.
+local MAX_EXACT = 9007199254740992
+local POW10 = { [0] = 1, 10, 100, 1000, 10000, 100000, 1000000 }
+
+local function append_non_finite(self, number)
+  if number ~= number then return self:append_literal("nan") end
+  if number > 0 then return self:append_literal("inf") end
+  return self:append_literal("-inf")
+end
+
+-- Writes an integer in [0, 2^53) at `pos`. The caller reserves the space.
+local function put_digits(buf, pos, number)
+  local stop = pos + 1
+  local limit = 10
+  while number >= limit do
+    limit = limit * 10
+    stop = stop + 1
+  end
+  for i = stop - 1, pos, -1 do
+    local rest = math.floor(number / 10)
+    buf[i] = 48 + (number - rest * 10)
+    number = rest
+  end
+  return stop
+end
+
+-- Appends math.floor(value). Non-finite values become "nan", "inf" or "-inf".
+function OutBuf:append_int(value)
+  local number = tonumber(value) or 0
+  if not finite(number) then return append_non_finite(self, number) end
+  number = math.floor(number)
+  if number >= MAX_EXACT or number <= -MAX_EXACT then
+    return self:append_literal(string.format("%.0f", number))
+  end
+  self:ensure(17)
+  local buf = self.buf
+  local pos = self.pos
+  if number < 0 then
+    buf[pos] = 45
+    pos = pos + 1
+    number = -number
+  end
+  pos = put_digits(buf, pos, number)
+  self.pos = pos
+  self.len = pos
+  return pos
+end
 
 function OutBuf:append_fixed(value, decimals)
   local number = tonumber(value)
@@ -193,7 +239,53 @@ function OutBuf:append_fixed(value, decimals)
   return self.pos
 end
 
-OutBuf.append_float = OutBuf.append_fixed
+-- Rounds half away from zero to `decimals` places (0..6, default 2). A value that
+-- rounds to zero has no sign. Non-finite values become "nan", "inf" or "-inf".
+function OutBuf:append_float(value, decimals)
+  local number = tonumber(value) or 0 / 0
+  if not finite(number) then return append_non_finite(self, number) end
+  local places = math.floor(tonumber(decimals) or 2)
+  if not (places >= 0) then places = 0 elseif places > 6 then places = 6 end
+
+  local negative = number < 0
+  if negative then number = -number end
+  local int_part, frac = number, 0
+  if number < MAX_EXACT then
+    -- Scaling only the fraction keeps large values exact.
+    int_part = math.floor(number)
+    local scale = POW10[places]
+    local scaled = (number - int_part) * scale
+    frac = math.floor(scaled)
+    if scaled - frac >= 0.5 then frac = frac + 1 end
+    if frac >= scale then
+      frac = 0
+      int_part = int_part + 1
+    end
+  end
+
+  self:ensure(25)
+  if negative and (int_part > 0 or frac > 0) then self:append_byte(45) end
+  if int_part >= MAX_EXACT then
+    self:append_literal(string.format("%.0f", int_part))
+    self:ensure(7)
+  else
+    self.pos = put_digits(self.buf, self.pos, int_part)
+  end
+  local buf = self.buf
+  local pos = self.pos
+  if places > 0 then
+    buf[pos] = 46
+    for i = pos + places, pos + 1, -1 do
+      local rest = math.floor(frac / 10)
+      buf[i] = 48 + (frac - rest * 10)
+      frac = rest
+    end
+    pos = pos + places + 1
+  end
+  self.pos = pos
+  self.len = pos
+  return pos
+end
 
 local BYTE_UNITS = { "B", "KiB", "MiB", "GiB", "TiB" }
 

@@ -1,8 +1,9 @@
 local ffi = require("ffi")
 local bit = require("bit")
-local band = bit.band
+local band, bor, lshift = bit.band, bit.bor, bit.lshift
 
 local cell = require("cursed.core.cell")
+local decode_ptr = require("cursed.core.sanitize").decode
 local Color = cell.Color
 local Style = cell.Style
 
@@ -62,6 +63,19 @@ local function style_components(style, bg, attrs)
   return fg_value, bg_value, band(attrs_value, 0xFFFF)
 end
 
+-- `_u8` and `_u32` view the storage of `cells`, which keeps it alive. The per-cell
+-- writers use them because `cells[i].field` creates a cdata reference whenever it
+-- runs outside a compiled trace. Offsets follow cell.assert_abi().
+local function allocate_cells(self)
+  self.cells = ffi.new("Cell[?]", self.count > 0 and self.count or 1)
+  self._u8 = ffi.cast("uint8_t *", self.cells)
+  self._u32 = ffi.cast("uint32_t *", self.cells)
+end
+
+local CELL_WORDS = CELL_SIZE / 4
+local LEN_OFFSET = 8
+local WIDTH_OFFSET = 9
+
 function Buffer.new(width, height)
   local w, h = check_dims(width, height, "Buffer.new")
 
@@ -71,7 +85,7 @@ function Buffer.new(width, height)
     count = w * h,
   }, Buffer)
 
-  self.cells = ffi.new("Cell[?]", self.count > 0 and self.count or 1)
+  allocate_cells(self)
   self:clear()
   return self
 end
@@ -80,10 +94,24 @@ function Buffer:index(x, y)
   return index_of(self, x, y)
 end
 
-local function zero_ch(c)
-  local u32 = ffi.cast("uint32_t *", c.ch)
-  u32[0] = 0
-  u32[1] = 0
+local function set_empty(u32, idx, first_byte, ch_len, width, fg, bg, attrs)
+  local base = idx * CELL_WORDS
+  u32[base] = first_byte
+  u32[base + 1] = 0
+  u32[base + 2] = bor(ch_len, lshift(width, 8), lshift(attrs, 16))
+  u32[base + 3] = fg
+  u32[base + 4] = bg
+end
+
+-- Copies one encoded codepoint (1..4 bytes) to offset `at` of the cell's glyph.
+local function put_codepoint(u8, idx, at, ptr, i, span)
+  local base = idx * CELL_SIZE
+  local dst = base + at
+  u8[dst] = ptr[i]
+  if span > 1 then u8[dst + 1] = ptr[i + 1] end
+  if span > 2 then u8[dst + 2] = ptr[i + 2] end
+  if span > 3 then u8[dst + 3] = ptr[i + 3] end
+  u8[base + LEN_OFFSET] = at + span
 end
 
 function Buffer:clear(style, bg, attrs)
@@ -92,14 +120,7 @@ function Buffer:clear(style, bg, attrs)
   local count = self.count
   if count <= 0 then return true end
 
-  local c0 = cells[0]
-  zero_ch(c0)
-  c0.ch[0] = 32
-  c0.ch_len = 1
-  c0.width = 1
-  c0.fg = fg_value
-  c0.bg = bg_value
-  c0.attrs = attrs_value
+  set_empty(self._u32, 0, 32, 1, 1, fg_value, bg_value, attrs_value)
 
   local filled = 1
   while filled < count do
@@ -117,20 +138,14 @@ function Buffer:resize(new_w, new_h)
   self.width = w
   self.height = h
   self.count = w * h
-  self.cells = ffi.new("Cell[?]", self.count > 0 and self.count or 1)
+  allocate_cells(self)
   self:clear()
   return true
 end
 
 function Buffer:_blank_at(x, y, fg, bg, attrs)
-  local c = self.cells[index_of(self, x, y)]
-  zero_ch(c)
-  c.ch[0] = 32
-  c.ch_len = 1
-  c.width = 1
-  c.fg = fg or 0
-  c.bg = bg or 0
-  c.attrs = band(attrs or 0, 0xFFFF)
+  set_empty(self._u32, index_of(self, x, y), 32, 1, 1,
+    fg or 0, bg or 0, band(attrs or 0, 0xFFFF))
 end
 
 local function clamp_utf8_len(source, start_i, byte_len)
@@ -174,59 +189,50 @@ local function has_control_or_c1(str)
   return false
 end
 
-function Buffer:_write_glyph(idx, source, start_i, byte_len, fg, bg, attrs, width)
-  local c = self.cells[idx]
-  zero_ch(c)
-  local n = clamp_utf8_len(source, start_i, byte_len)
-  for k = 0, n - 1 do
-    c.ch[k] = source:byte(start_i + k)
-  end
-  c.ch_len = n
-  c.width = width
-  c.fg = fg or 0
-  c.bg = bg or 0
-  c.attrs = band(attrs or 0, 0xFFFF)
-end
-
-function Buffer:_set_cell_source(xi, yi, source, start_i, byte_len, fg, bg, attrs, width)
+-- Repairs any wide glyph the write splits, then styles an empty cell (plus the
+-- continuation of a wide one). The caller fills in ch and ch_len.
+function Buffer:_place_cell(xi, yi, fg, bg, attrs, width)
   local idx = index_of(self, xi, yi)
-  local cells = self.cells
+  local u8 = self._u8
+  local u32 = self._u32
+  local width_at = idx * CELL_SIZE + WIDTH_OFFSET
   local fg_value = fg or 0
   local bg_value = bg or 0
   local attrs_value = band(attrs or 0, 0xFFFF)
 
-  local old = cells[idx]
-  if old.width == 2 then
-    if xi < self.width and cells[idx + 1].width == 0 then
+  local old_width = u8[width_at]
+  if old_width == 2 then
+    if xi < self.width and u8[width_at + CELL_SIZE] == 0 then
       self:_blank_at(xi + 1, yi, fg_value, bg_value, attrs_value)
     end
-  elseif old.width == 0 then
-    if xi > 1 and cells[idx - 1].width == 2 then
+  elseif old_width == 0 then
+    if xi > 1 and u8[width_at - CELL_SIZE] == 2 then
       self:_blank_at(xi - 1, yi, fg_value, bg_value, attrs_value)
     end
   end
 
-  if width == 2 then
-    if xi < self.width then
-      local right = cells[idx + 1]
-      if right.width == 2 and xi + 1 < self.width and cells[idx + 2].width == 0 then
-        self:_blank_at(xi + 2, yi, fg_value, bg_value, attrs_value)
-      end
-    end
+  if width == 2 and xi + 1 < self.width and u8[width_at + CELL_SIZE] == 2
+    and u8[width_at + 2 * CELL_SIZE] == 0 then
+    self:_blank_at(xi + 2, yi, fg_value, bg_value, attrs_value)
   end
 
-  self:_write_glyph(idx, source, start_i, byte_len, fg_value, bg_value, attrs_value, width)
-
+  set_empty(u32, idx, 0, 0, width, fg_value, bg_value, attrs_value)
   if width == 2 then
-    local cont = cells[idx + 1]
-    zero_ch(cont)
-    cont.ch_len = 0
-    cont.width = 0
-    cont.fg = fg_value
-    cont.bg = bg_value
-    cont.attrs = attrs_value
+    set_empty(u32, idx + 1, 0, 0, 0, fg_value, bg_value, attrs_value)
   end
 
+  return idx
+end
+
+function Buffer:_set_cell_source(xi, yi, source, start_i, byte_len, fg, bg, attrs, width)
+  local idx = self:_place_cell(xi, yi, fg, bg, attrs, width)
+  local u8 = self._u8
+  local base = idx * CELL_SIZE
+  local n = clamp_utf8_len(source, start_i, byte_len)
+  for k = 0, n - 1 do
+    u8[base + k] = source:byte(start_i + k)
+  end
+  u8[base + LEN_OFFSET] = n
   return idx
 end
 
@@ -308,13 +314,14 @@ function Buffer:set_string(x, y, str, fg, bg, attrs, max_width)
 
       if width == 0 then
         if cell.is_combining(cp) and last_idx >= 0 then
-          local c = self.cells[last_idx]
-          local old_len = c.ch_len
+          local u8 = self._u8
+          local base = last_idx * CELL_SIZE
+          local old_len = u8[base + LEN_OFFSET]
           if old_len + span <= MAX_GLYPH_BYTES then
             for k = 0, span - 1 do
-              c.ch[old_len + k] = str:byte(i + k)
+              u8[base + old_len + k] = str:byte(i + k)
             end
-            c.ch_len = old_len + span
+            u8[base + LEN_OFFSET] = old_len + span
           end
         end
       else
@@ -323,6 +330,73 @@ function Buffer:set_string(x, y, str, fg, bg, attrs, max_width)
             break
           end
           last_idx = self:_set_cell_source(xi, yi, str, i, span, fg, bg, attrs, width)
+          written_cols = written_cols + width
+        end
+        xi = xi + width
+      end
+
+      i = next_i
+    end
+  end
+
+  return written_cols
+end
+
+-- Buffer:set_string for `len` bytes at `ptr` (a `const uint8_t *`), without
+-- creating a Lua string. Keep the two loops in step: strings are not read through
+-- a pointer because the cast would allocate on every call.
+function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width)
+  local yi = to_int(y, 0)
+  if yi < 1 or yi > self.height then return 0 end
+  if type(ptr) ~= "cdata" or ptr == nil then return 0 end
+  local length = to_int(len, 0)
+  if length <= 0 then return 0 end
+
+  local xi = to_int(x, 0)
+  local max_w = nil
+  if max_width ~= nil then
+    max_w = to_int(max_width, 0)
+    if max_w <= 0 then return 0 end
+  end
+
+  local limit_x = self.width
+  if max_w and xi + max_w - 1 < limit_x then
+    limit_x = xi + max_w - 1
+  end
+
+  local u8 = self._u8
+  local i = 0
+  local last_idx = -1
+  local written_cols = 0
+
+  while i < length do
+    local b1 = ptr[i]
+    if b1 >= 0x20 and b1 < 0x7F then
+      if xi >= 1 then
+        if xi > limit_x then break end
+        last_idx = self:_place_cell(xi, yi, fg, bg, attrs, 1)
+        put_codepoint(u8, last_idx, 0, ptr, i, 1)
+        written_cols = written_cols + 1
+      end
+      xi = xi + 1
+      i = i + 1
+    else
+      local cp, next_i = decode_ptr(ptr, i, length)
+      local span = next_i - i
+      local width = cell.char_width(cp)
+
+      if width == 0 then
+        if last_idx >= 0 and cell.is_combining(cp) then
+          local old_len = u8[last_idx * CELL_SIZE + LEN_OFFSET]
+          if old_len + span <= MAX_GLYPH_BYTES then
+            put_codepoint(u8, last_idx, old_len, ptr, i, span)
+          end
+        end
+      else
+        if xi >= 1 then
+          if xi + width - 1 > limit_x then break end
+          last_idx = self:_place_cell(xi, yi, fg, bg, attrs, width)
+          put_codepoint(u8, last_idx, 0, ptr, i, span)
           written_cols = written_cols + width
         end
         xi = xi + width
