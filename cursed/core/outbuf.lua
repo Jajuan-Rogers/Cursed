@@ -21,12 +21,15 @@ function OutBuf.new(cap)
   if cap > MAX_OUTBUF_CAP then
     error("OutBuf capacity overflow", 2)
   end
-  return setmetatable({
+  -- Not a tail call: LuaJIT can't record one to a builtin with side effects when it
+  -- returns below the frame where the trace started (NYI: return to lower frame).
+  local self = setmetatable({
     buf = ffi.new("uint8_t[?]", cap),
     cap = cap,
     pos = 0,
     len = 0,
   }, OutBuf)
+  return self
 end
 
 function OutBuf:reset()
@@ -308,11 +311,12 @@ function OutBuf:append_float(value, decimals)
     local scale = POW10[places]
     local scaled = (number - int_part) * scale
     frac = math.floor(scaled)
-    if scaled - frac >= 0.5 then frac = frac + 1 end
-    if frac >= scale then
-      frac = 0
-      int_part = int_part + 1
-    end
+    -- No branches: carrying into int_part is so rare that LuaJIT would compile it, and
+    -- everything after it, long after the other traces. `carry` is 0 or 1.
+    frac = frac + math.floor((scaled - frac) * 2)
+    local carry = math.floor(frac / scale)
+    frac = frac - carry * scale
+    int_part = int_part + carry
   end
 
   self:ensure(18 + DIGIT_SPACE)

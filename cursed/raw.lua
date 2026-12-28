@@ -1,6 +1,12 @@
 local ffi = require("ffi")
 local unpack = table.unpack or unpack
 
+-- LuaJIT before November 2025 limits machine code to 512 KB. A pixel chart can need
+-- more on arm64, and hitting the limit discards every trace and compiles them again.
+-- 2048 KB is the default of newer versions. This applies to the whole process, so a
+-- host that wants another limit sets it after loading cursed.
+if jit.opt then jit.opt.start("maxmcode=2048") end
+
 local Layout = require("cursed.layout.layout")
 local Constraint = Layout.Constraint
 local Rect = require("cursed.layout.rect")
