@@ -229,6 +229,49 @@ tests["heatmaps"] = function()
   check_eq(corner(), tui.Color.rgb(0, 0, 0), "an empty heatmap is not drawn")
 end
 
+tests["heatmaps stay under series declared before them"] = function()
+  local red = tui.Color.rgb(255, 0, 0)
+  local chart = tui.chart({ grid = false, legend = false,
+    x = { min = 1, max = 2 }, y = { min = 0, max = 1 },
+    series = {
+      { name = "line", color = red },
+      { name = "heat", kind = "heatmap", colormap = "grayscale" },
+    } })
+  local raw = chart:raw()
+  raw:set_axes(false)
+  chart:set("line", { 0.5, 0.5 })
+  -- Dense enough to reach every braille dot, not just a few cells.
+  local cells = {}
+  for r = 1, 64 do
+    cells[r] = {}
+    for c = 1, 128 do cells[r][c] = (r + c) % 2 end
+  end
+  chart:set_cells("heat", cells)
+  for _, backend in ipairs({ "pixel", "sextant", "halfblock", "braille", "ascii" }) do
+    chart:set_backend(backend)
+    local found = 0
+    draw_ok(function(g)
+      g.draw(chart, g.area)
+      check_eq(chart:active_backend(), backend)
+      if backend == "braille" or backend == "ascii" then
+        local buffer = support.last_buffer()
+        for y = 1, buffer.height do
+          for x = 1, buffer.width do
+            if buffer:get_cell(x, y).fg == red then found = found + 1 end
+          end
+        end
+      else
+        local raster = raw._raster
+        local px = ffi.cast("const uint8_t*", raster.u32)
+        for i = 0, (raster.width * raster.height - 1) * 4, 4 do
+          if px[i] == 255 and px[i + 1] == 0 and px[i + 2] == 0 then found = found + 1 end
+        end
+      end
+    end, 40, 12)
+    check(found > 0, backend .. ": the line is hidden by the heatmap")
+  end
+end
+
 tests["hover"] = function()
   local chart = line_chart({ x = { min = 1, max = 5 }, y = { min = 0, max = 10 } })
   chart:set("a", { 0, 5, 10, 5, 0 })

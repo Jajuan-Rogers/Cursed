@@ -1834,12 +1834,18 @@ local function draw_raster(self, raster, xmin, xmax, ymin, ymax, rw, rh)
     raster:line(0, ay, rw - 1, ay, 110, 120, 136, 255)
   end
 
+  -- Heatmaps are a background: all of them go down before any other series.
+  for si = 1, self.series_count do
+    local series = self.series[si]
+    if series.type == "heatmap" then
+      draw_heatmap_raster(self, series, raster, rw, rh, 0, 0)
+    end
+  end
+
   for si = 1, self.series_count do
     local series = self.series[si]
     local st = series.type or "line"
-    if st == "heatmap" then
-      draw_heatmap_raster(self, series, raster, rw, rh, 0, 0)
-    else
+    if st ~= "heatmap" then
       local xarr, yarr, data, n = series_xy_info(series)
       if n > 0 then
         map_series_points(self, xarr, yarr, data, n)
@@ -1920,6 +1926,44 @@ local function render_raster_backend(self, frame, backend, xmin, xmax, ymin, yma
   return raster:blit_to_frame(frame, pr, bopts)
 end
 
+local function paint_heatmap_braille(self, series, ctx, xmin, xmax, ymin, ymax)
+  local data, cols, rows, is_matrix = heatmap_info(series)
+  if not data or cols <= 0 or rows <= 0 then return end
+  local min_v = finite(series.min_v or series.min)
+  local max_v = finite(series.max_v or series.max)
+  if min_v == nil or max_v == nil then
+    min_v, max_v = math.huge, -math.huge
+    local have = false
+    for r = 1, rows do
+      for c = 1, cols do
+        local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
+        if v then
+          have = true
+          if v < min_v then min_v = v end
+          if v > max_v then max_v = v end
+        end
+      end
+    end
+    if not have then return end
+  end
+  if min_v == max_v then max_v = min_v + 1 end
+  local lp, lut_count = resolve_colormap_lut(self, series)
+  for r = 1, rows do
+    for c = 1, cols do
+      local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
+      if v then
+        local off = heat_index(v, min_v, max_v, lut_count) * 4
+        local cr = tonumber(lp[off]) or 0
+        local cg = tonumber(lp[off + 1]) or 0
+        local cb = tonumber(lp[off + 2]) or 0
+        local cx = xmin + (c - 0.5) / cols * (xmax - xmin)
+        local cy = ymax - (r - 0.5) / rows * (ymax - ymin)
+        ctx:point(cx, cy, Color.rgb(cr, cg, cb))
+      end
+    end
+  end
+end
+
 function Chart:_paint_braille(ctx)
   local xmin, xmax = self.x_min, self.x_max
   local ymin, ymax = self.y_min, self.y_max
@@ -1942,47 +1986,15 @@ function Chart:_paint_braille(ctx)
 
   for si = 1, self.series_count do
     local series = self.series[si]
+    if series.type == "heatmap" then
+      paint_heatmap_braille(self, series, ctx, xmin, xmax, ymin, ymax)
+    end
+  end
+
+  for si = 1, self.series_count do
+    local series = self.series[si]
     local st = series.type or "line"
-    if st == "heatmap" then
-      local data, cols, rows, is_matrix = heatmap_info(series)
-      if data and cols > 0 and rows > 0 then
-        local min_v = finite(series.min_v or series.min)
-        local max_v = finite(series.max_v or series.max)
-        local have = true
-        if min_v == nil or max_v == nil then
-          min_v, max_v = math.huge, -math.huge
-          have = false
-          for r = 1, rows do
-            for c = 1, cols do
-              local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
-              if v then
-                have = true
-                if v < min_v then min_v = v end
-                if v > max_v then max_v = v end
-              end
-            end
-          end
-        end
-        if have then
-          if min_v == max_v then max_v = min_v + 1 end
-          local lp, lut_count = resolve_colormap_lut(self, series)
-          for r = 1, rows do
-            for c = 1, cols do
-              local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
-              if v then
-                local off = heat_index(v, min_v, max_v, lut_count) * 4
-                local cr = tonumber(lp[off]) or 0
-                local cg = tonumber(lp[off + 1]) or 0
-                local cb = tonumber(lp[off + 2]) or 0
-                local cx = xmin + (c - 0.5) / cols * (xmax - xmin)
-                local cy = ymax - (r - 0.5) / rows * (ymax - ymin)
-                ctx:point(cx, cy, Color.rgb(cr, cg, cb))
-              end
-            end
-          end
-        end
-      end
-    else
+    if st ~= "heatmap" then
       local xarr, yarr, data, n = series_xy_info(series)
       if n > 0 then
         local color = resolve_series_color(series, si)
@@ -2175,6 +2187,43 @@ local function ascii_draw_bars(self, pen, n, fg, base_row, pw)
   end
 end
 
+local function paint_heatmap_ascii(self, series, pen, pw, ph, color)
+  local data, cols, rows, is_matrix = heatmap_info(series)
+  if not data or cols <= 0 or rows <= 0 then return end
+  local min_v = finite(series.min_v or series.min)
+  local max_v = finite(series.max_v or series.max)
+  if min_v == nil or max_v == nil then
+    min_v, max_v = math.huge, -math.huge
+    local have = false
+    for r = 1, rows do
+      for c = 1, cols do
+        local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
+        if v then
+          have = true
+          if v < min_v then min_v = v end
+          if v > max_v then max_v = v end
+        end
+      end
+    end
+    if not have then return end
+  end
+  if min_v == max_v then max_v = min_v + 1 end
+  for r = 0, ph - 1 do
+    local sr = math.floor(r * rows / ph) + 1
+    if sr > rows then sr = rows end
+    for c = 0, pw - 1 do
+      local sc = math.floor(c * cols / pw) + 1
+      if sc > cols then sc = cols end
+      local v = finite(heat_at(data, cols, rows, is_matrix, sr, sc))
+      if v then
+        local idx = heat_index(v, min_v, max_v, #ASCII_RAMP) + 1
+        local ch = byte(ASCII_RAMP, idx)
+        ascii_put(pen, c, r, ch, color)
+      end
+    end
+  end
+end
+
 local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
   local span_x = xmax - xmin
   local span_y = ymax - ymin
@@ -2218,47 +2267,17 @@ local function render_ascii_backend(self, frame, xmin, xmax, ymin, ymax, pw, ph)
 
   for si = 1, self.series_count do
     local series = self.series[si]
+    if series.type == "heatmap" then
+      paint_heatmap_ascii(self, series, pen, pw, ph,
+        resolve_series_color(series, si))
+    end
+  end
+
+  for si = 1, self.series_count do
+    local series = self.series[si]
     local st = series.type or "line"
     local color = resolve_series_color(series, si)
-    if st == "heatmap" then
-      local data, cols, rows, is_matrix = heatmap_info(series)
-      if data and cols > 0 and rows > 0 then
-        local min_v = finite(series.min_v or series.min)
-        local max_v = finite(series.max_v or series.max)
-        local have = true
-        if min_v == nil or max_v == nil then
-          min_v, max_v = math.huge, -math.huge
-          have = false
-          for r = 1, rows do
-            for c = 1, cols do
-              local v = finite(heat_at(data, cols, rows, is_matrix, r, c))
-              if v then
-                have = true
-                if v < min_v then min_v = v end
-                if v > max_v then max_v = v end
-              end
-            end
-          end
-        end
-        if have then
-          if min_v == max_v then max_v = min_v + 1 end
-          for r = 0, ph - 1 do
-            local sr = math.floor(r * rows / ph) + 1
-            if sr > rows then sr = rows end
-            for c = 0, pw - 1 do
-              local sc = math.floor(c * cols / pw) + 1
-              if sc > cols then sc = cols end
-              local v = finite(heat_at(data, cols, rows, is_matrix, sr, sc))
-              if v then
-                local idx = heat_index(v, min_v, max_v, #ASCII_RAMP) + 1
-                local ch = byte(ASCII_RAMP, idx)
-                ascii_put(pen, c, r, ch, color)
-              end
-            end
-          end
-        end
-      end
-    else
+    if st ~= "heatmap" then
       local xarr, yarr, data, n = series_xy_info(series)
       if n > 0 then
         local marker = series.marker
