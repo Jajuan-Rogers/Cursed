@@ -98,6 +98,10 @@ end
 local LIST_KEYS = Options.set_of(
   "items selected style highlight_style highlight_symbol" .. BLOCK_KEYS)
 
+--- Replaces the items of a list.
+---@param self Cursed.List
+---@param items? Cursed.Text[]
+---@return Cursed.List self
 local set_items = Options.guard(function(self, items)
   self.items = styled_texts("list", "item", array("list", "items", items))
   return self
@@ -106,10 +110,13 @@ end)
 -- tui.list({ "a", "b" }) or tui.list({ items = ..., selected = 1, ... }). Items are
 -- copied: use list:set_items to change them. g.draw(list, rect, state) keeps the
 -- selection in state.selected.
+---@param opts? Cursed.ListOpts|Cursed.Text[]
+---@return Cursed.List
 WidgetsApi.list = Options.guard(function(opts)
   local where = "tui.list"
   opts = options_or_array(where, "items", opts, LIST_KEYS)
   local symbol = opts.highlight_symbol
+  ---@class Cursed.List
   local self = List.new({
     items = styled_texts(where, "item", array(where, "items", opts.items)),
     style = Options.style(where, "style", opts.style),
@@ -136,6 +143,10 @@ local function table_rows(where, rows)
   return out
 end
 
+--- Replaces the rows of a table.
+---@param self Cursed.Table
+---@param rows? Cursed.Text[][]
+---@return Cursed.Table self
 local set_rows = Options.guard(function(self, rows)
   self.rows = table_rows("table", array("table", "rows", rows))
   return self
@@ -143,6 +154,8 @@ end)
 
 -- Widths use the sizes of g.split_h: a cell count, "*", "2*" or "30%". Rows are
 -- copied: use table:set_rows to change them.
+---@param opts? Cursed.TableOpts
+---@return Cursed.Table
 WidgetsApi.table = Options.guard(function(opts)
   local where = "tui.table"
   opts = Options.table(where, opts == nil and {} or opts, TABLE_KEYS)
@@ -162,6 +175,7 @@ WidgetsApi.table = Options.guard(function(opts)
       widths[i] = width
     end
   end
+  ---@class Cursed.Table
   local self = Table.new({
     header = opts.header ~= nil
       and styled_texts(where, "header", array(where, "header", opts.header)) or nil,
@@ -190,14 +204,21 @@ local function tab_titles(where, titles)
   return out
 end
 
+--- Replaces the tab titles.
+---@param self Cursed.Tabs
+---@param titles? (string|number)[]
+---@return Cursed.Tabs self
 local set_titles = Options.guard(function(self, titles)
   return Tabs.set_titles(self, tab_titles("tabs", array("tabs", "titles", titles)))
 end)
 
 -- tui.tabs({ "One", "Two" }) or with options. Assign tabs.selected to switch.
+---@param opts? Cursed.TabsOpts|(string|number)[]
+---@return Cursed.Tabs
 WidgetsApi.tabs = Options.guard(function(opts)
   local where = "tui.tabs"
   opts = options_or_array(where, "titles", opts, TABS_KEYS)
+  ---@class Cursed.Tabs
   local self = Tabs.new({
     titles = tab_titles(where, array(where, "titles", opts.titles)),
     selected = integer(where, "selected", opts.selected, 1),
@@ -239,17 +260,24 @@ local function paragraph_lines(where, text)
   return lines
 end
 
+--- Replaces the text of a paragraph.
+---@param self Cursed.Paragraph
+---@param text? string|number|Cursed.Line[]
+---@return Cursed.Paragraph self
 local set_text = Options.guard(function(self, text)
   return Paragraph.set_text(self, paragraph_lines("paragraph", text))
 end)
 
 -- tui.paragraph("text") or with options. Assign paragraph.scroll_y to scroll.
+---@param opts? Cursed.ParagraphOpts|string|number
+---@return Cursed.Paragraph
 WidgetsApi.paragraph = Options.guard(function(opts)
   local where = "tui.paragraph"
   if type(opts) ~= "table" then opts = { text = opts } end
   Options.table(where, opts, PARAGRAPH_KEYS)
   local align = opts.align
   if align ~= nil then Options.choice(where, "align", align, ALIGNS) end
+  ---@class Cursed.Paragraph
   local self = Paragraph.new({
     text = "",
     wrap = Options.boolean(where, "wrap", opts.wrap, false),
@@ -267,6 +295,8 @@ end)
 local GAUGE_KEYS = Options.set_of("ratio label style gauge_style label_style" .. BLOCK_KEYS)
 
 -- tui.gauge(0.5) or with options. Use gauge:set_ratio(0..1).
+---@param opts? Cursed.GaugeOpts|number
+---@return Cursed.Gauge
 WidgetsApi.gauge = Options.guard(function(opts)
   local where = "tui.gauge"
   if type(opts) ~= "table" then opts = { ratio = opts } end
@@ -284,6 +314,8 @@ end)
 local SPARKLINE_KEYS = Options.set_of("data max direction style" .. BLOCK_KEYS)
 
 -- tui.sparkline({ 1, 2, 3 }) or with options. The data table is read on every draw.
+---@param opts? Cursed.SparklineOpts|number[]
+---@return Cursed.Sparkline
 WidgetsApi.sparkline = Options.guard(function(opts)
   local where = "tui.sparkline"
   opts = options_or_array(where, "data", opts, SPARKLINE_KEYS)
@@ -321,6 +353,10 @@ local function bar_list(where, bars)
   return out
 end
 
+--- Replaces the bars of a bar chart.
+---@param self Cursed.BarChart
+---@param bars? (number|Cursed.Bar)[]
+---@return Cursed.BarChart self
 local set_bars = Options.guard(function(self, bars)
   self.bars = bar_list("barchart", array("barchart", "bars", bars))
   return self
@@ -328,12 +364,15 @@ end)
 
 -- Bars are numbers or { label = ..., value = ..., style = ... }. They are copied:
 -- assign barchart.bars[i].value or use barchart:set_bars to change them.
+---@param opts? Cursed.BarChartOpts|(number|Cursed.Bar)[]
+---@return Cursed.BarChart
 WidgetsApi.barchart = Options.guard(function(opts)
   local where = "tui.barchart"
   opts = options_or_array(where, "bars", opts, BARCHART_KEYS)
   if opts.direction ~= nil then
     Options.choice(where, "direction", opts.direction, BAR_DIRECTIONS)
   end
+  ---@class Cursed.BarChart
   local self = BarChart.new({
     bars = bar_list(where, array(where, "bars", opts.bars)),
     bar_width = integer(where, "bar_width", opts.bar_width, 1),
@@ -356,6 +395,7 @@ local RANGE_KEYS = Options.set_of("min max")
 
 -- The `c` passed to a canvas draw function. Coordinates are in canvas units, with y
 -- pointing up, and colors are those of g.color.
+---@class Cursed.Painter
 local Painter = {}
 Painter.__index = Painter
 
@@ -366,26 +406,57 @@ local function paint_color(color)
   return packed
 end
 
+---@param x number
+---@param y number
+---@param color? Cursed.Color
+---@return boolean?
 function Painter:point(x, y, color)
   return self.ctx:point(x, y, paint_color(color))
 end
 
+---@param x1 number
+---@param y1 number
+---@param x2 number
+---@param y2 number
+---@param color? Cursed.Color
+---@return boolean?
 function Painter:line(x1, y1, x2, y2, color)
   return self.ctx:line(x1, y1, x2, y2, paint_color(color))
 end
 
+---@param x number
+---@param y number
+---@param width number
+---@param height number
+---@param color? Cursed.Color
+---@return boolean?
 function Painter:rect(x, y, width, height, color)
   return self.ctx:rect(x, y, width, height, paint_color(color))
 end
 
+---@param x number
+---@param y number
+---@param radius number
+---@param color? Cursed.Color
+---@return boolean?
 function Painter:circle(x, y, radius, color)
   return self.ctx:circle(x, y, radius, paint_color(color))
 end
 
+---@param xs number[]
+---@param ys number[]
+---@param count? integer
+---@param color? Cursed.Color
+---@return boolean?
 function Painter:polyline(xs, ys, count, color)
   return self.ctx:polyline(xs, ys, count, paint_color(color))
 end
 
+---@param x number
+---@param y number
+---@param text string
+---@param color? Cursed.Color
+---@return boolean?
 function Painter:label(x, y, text, color)
   return self.ctx:label(x, y, text, paint_color(color))
 end
@@ -398,6 +469,8 @@ local function read_range(where, range)
 end
 
 -- tui.canvas(function(c) ... end) or with options. Both axes default to 0..1.
+---@param opts Cursed.CanvasOpts|fun(c: Cursed.Painter)
+---@return Cursed.Canvas
 WidgetsApi.canvas = Options.guard(function(opts)
   local where = "tui.canvas"
   if type(opts) == "function" then opts = { draw = opts } end
@@ -424,6 +497,8 @@ local PROGRESS_KEYS = Options.set_of(
 
 -- Without a total the bar is indeterminate. Use progress:update(delta),
 -- progress:set_completed(value) and progress:finish().
+---@param opts? Cursed.ProgressOpts
+---@return Cursed.Progress
 WidgetsApi.progress = Options.guard(function(opts)
   local where = "tui.progress"
   Options.table(where, opts == nil and {} or opts, PROGRESS_KEYS)
@@ -459,11 +534,14 @@ end)
 local CONSOLE_KEYS = Options.set_of("max_lines style" .. BLOCK_KEYS)
 
 -- A log pane that shows its newest lines.
+---@class Cursed.LogPane
 local LogPane = {}
 LogPane.__index = LogPane
 
 -- Joins its arguments with spaces, like print. "\n" starts a new line, and tabs become
 -- single spaces.
+---@param ... any
+---@return Cursed.LogPane self
 function LogPane:print(...)
   local parts = { ... }
   for i = 1, select("#", ...) do parts[i] = Sanitize.text(parts[i], true) end
@@ -476,6 +554,7 @@ function LogPane:print(...)
   return self
 end
 
+---@return Cursed.LogPane self
 function LogPane:clear()
   self.lines, self.last, self.count = {}, 0, 0
   return self
@@ -504,6 +583,8 @@ function LogPane:render(frame, rect, state)
   return true
 end
 
+---@param opts? Cursed.ConsoleOpts
+---@return Cursed.LogPane
 WidgetsApi.console = Options.guard(function(opts)
   local where = "tui.console"
   if opts == nil then opts = {} end

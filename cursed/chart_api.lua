@@ -29,6 +29,8 @@ local BACKENDS = {
   halfblock = "halfblock", braille = "braille", ascii = "ascii",
 }
 
+--- Created by `tui.chart`. Draw it with `g.draw(chart, rect)`.
+---@class Cursed.Chart
 local ChartApi = {}
 ChartApi.__index = ChartApi
 
@@ -71,6 +73,9 @@ local function read_axis(where, axis)
 end
 
 -- Series are drawn, and listed in the legend, in array order.
+--- Creates a chart of named series.
+---@param opts? Cursed.ChartOpts
+---@return Cursed.Chart
 ChartApi.new = Options.guard(function(opts)
   if opts == nil then opts = {} end
   Options.table("tui.chart", opts, CHART_KEYS)
@@ -165,6 +170,13 @@ end
 -- chart:set(name, ys) uses x = 1..#ys. chart:set(name, xs, ys, n) reads the first n
 -- samples, so larger tables can be reused. NaN and infinite samples leave a gap.
 -- Nothing changes if an argument is rejected.
+--- Replaces the samples of a series: `set(name, ys)` or `set(name, xs, ys, n)`.
+---@param name string
+---@param xs number[] The y values when `ys` is omitted.
+---@param ys? number[]
+---@param n? integer Number of samples to read.
+---@return Cursed.Chart self
+---@overload fun(self: Cursed.Chart, name: string, ys: number[]): Cursed.Chart
 function ChartApi:set(name, xs, ys, n)
   local store = find_store(self, "set", name)
   local series = store.series
@@ -211,6 +223,10 @@ function ChartApi:set(name, xs, ys, n)
 end
 
 -- `rows` is an array of equally long rows, the first one at the top.
+--- Replaces the cells of a heatmap series.
+---@param name string
+---@param rows number[][]
+---@return Cursed.Chart self
 function ChartApi:set_cells(name, rows)
   local store = find_store(self, "set_cells", name)
   local series = store.series
@@ -259,6 +275,9 @@ end
 
 -- Points the crosshair at screen cell x, y, as passed to mousemoved. It is hidden
 -- without arguments and outside of the plot area.
+---@param x? number
+---@param y? number
+---@return Cursed.Chart self
 function ChartApi:hover(x, y)
   local chart = self.chart
   if x == nil then
@@ -277,23 +296,32 @@ function ChartApi:hover(x, y)
   return self
 end
 
+--- Switches the renderer.
+---@param self Cursed.Chart
+---@param name Cursed.ChartBackend
+---@return Cursed.Chart self
 ChartApi.set_backend = Options.guard(function(self, name)
   self.chart:set_backend(BACKENDS[Options.choice("chart:set_backend", "backend", name, BACKENDS)])
   return self
 end)
 
 -- Applies to every series that was created without its own colormap.
+---@param self Cursed.Chart
+---@param name Cursed.Colormap
+---@return Cursed.Chart self
 ChartApi.set_colormap = Options.guard(function(self, name)
   self.chart:set_colormap(Options.choice("chart:set_colormap", "colormap", name, Chart.colormaps))
   return self
 end)
 
 -- The backend the last draw used, which "auto" resolves to; nil before that.
+---@return Cursed.ActiveChartBackend?
 function ChartApi:active_backend()
   return self.chart._active_backend
 end
 
 -- The cursed.raw Chart behind this one.
+---@return table
 function ChartApi:raw()
   return self.chart
 end
@@ -303,6 +331,7 @@ function ChartApi:render(frame, rect)
   return self.chart:render(frame, rect)
 end
 
+--- Frees the chart before the session ends.
 function ChartApi:close()
   if self.session then self.session:unregister_resource(self) end
   self.session = nil

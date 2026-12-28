@@ -67,6 +67,7 @@ end
 
 -- Images ------------------------------------------------------------------------
 
+---@class Cursed.Image
 local Image = {}
 Image.__index = Image
 
@@ -133,6 +134,13 @@ end
 
 -- Pixels are 1-indexed from the top left, and channels are 0..255 with an opaque
 -- alpha by default. Pixels outside of the image are ignored.
+---@param x number
+---@param y number
+---@param r number
+---@param g number
+---@param b number
+---@param a? number Default 255.
+---@return Cursed.Image self
 function Image:set_pixel(x, y, r, g, b, a)
   check_open(self)
   local width = self.width
@@ -147,6 +155,12 @@ function Image:set_pixel(x, y, r, g, b, a)
 end
 
 -- Returns r, g, b, a, or nil outside of the image.
+---@param x number
+---@param y number
+---@return integer? r
+---@return integer? g
+---@return integer? b
+---@return integer? a
 function Image:get_pixel(x, y)
   check_open(self)
   local width = self.width
@@ -156,6 +170,11 @@ function Image:get_pixel(x, y)
   return pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3]
 end
 
+---@param r number
+---@param g number
+---@param b number
+---@param a? number Default 255.
+---@return Cursed.Image self
 function Image:fill(r, g, b, a)
   check_open(self)
   r, g, b, a = channel(r), channel(g), channel(b), channel(a or 255)
@@ -169,6 +188,8 @@ function Image:fill(r, g, b, a)
 end
 
 -- Sets every pixel to the r, g, b[, a] returned by fn(x, y).
+---@param fn fun(x: integer, y: integer): number, number, number, number?
+---@return Cursed.Image self
 function Image:fill_fn(fn)
   check_open(self)
   if type(fn) ~= "function" then error("image:fill_fn expects a function", 2) end
@@ -206,6 +227,7 @@ function Image:render(frame, rect)
 end
 
 -- Frees the image before the session ends.
+---@return boolean
 function Image:close()
   if self.pixels == nil then return true end
   local widget = self.widget
@@ -220,6 +242,7 @@ end
 
 -- tui.image(path, opts) decodes a file, and tui.image.blank(width, height, opts) starts
 -- with transparent pixels.
+---@type Cursed.ImageConstructor
 MediaApi.image = setmetatable({
   blank = Options.guard(blank_image),
 }, {
@@ -228,11 +251,16 @@ MediaApi.image = setmetatable({
 
 -- Videos ------------------------------------------------------------------------
 
+---@class Cursed.Video
 local Video = {}
 Video.__index = Video
 
 -- tui.video(path, opts). The video plays, with loop = true by default, while it is
 -- being drawn.
+--- Opens a video. Only usable while `tui.run` is running.
+---@param path string|Cursed.VideoOpts
+---@param opts? Cursed.VideoOpts
+---@return Cursed.Video
 MediaApi.video = Options.guard(function(path, opts)
   local where = "tui.video"
   local session = require_session(where)
@@ -266,11 +294,13 @@ function Video:render(frame, rect)
   return self.widget:render(frame, rect)
 end
 
+---@return boolean
 function Video:is_playing()
   return self.player.playing
 end
 
 -- Starts over if the video had ended.
+---@return Cursed.Video self
 function Video:play()
   local player = self.player
   if player.playing then return self end
@@ -278,22 +308,28 @@ function Video:play()
   return self
 end
 
+---@return Cursed.Video self
 function Video:pause()
   if self.player.playing then self.player:toggle_pause() end
   return self
 end
 
+---@return Cursed.Video self
 function Video:toggle()
   if self.player.playing then return self:pause() end
   return self:play()
 end
 
 -- Seconds from the start of the video.
+---@return number
 function Video:position()
   return self.player.current_pts
 end
 
 -- Returns true, or false and an error message.
+---@param seconds number
+---@return boolean ok
+---@return string? err
 function Video:seek(seconds)
   if not Options.is_finite(seconds) then error("video:seek expects a finite number", 2) end
   local ok, err = self.player:seek(seconds, Session.time())
@@ -302,11 +338,13 @@ function Video:seek(seconds)
 end
 
 -- The error that stopped playback, or nil.
+---@return string?
 function Video:last_error()
   return self.player.error
 end
 
 -- Closes the decoder before the session ends.
+---@return boolean?
 function Video:close()
   if self.player.closed then return true end
   self.session:unregister_resource(self)

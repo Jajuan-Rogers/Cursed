@@ -5,6 +5,7 @@ local WidgetsApi = require("cursed.widgets_api")
 local raw = require("cursed.raw")
 local Session = require("cursed.session")
 
+---@class Cursed
 local TUI = { raw = raw }
 
 -- Every cursed.raw export stays available here until 1.0, except that `run` also

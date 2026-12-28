@@ -53,6 +53,7 @@ local function resolve_color(color)
 end
 
 function DrawContext.new()
+  ---@class Cursed.DrawContext
   local g = { width = 0, height = 0, area = Rect.new(1, 1, 0, 0) }
   local frame, buffer = nil, nil
   local out = OutBuf.new(1024)
@@ -96,12 +97,17 @@ function DrawContext.new()
   -- Styling -------------------------------------------------------------------
 
   -- Omitted colors are the terminal defaults.
+  --- Sets the colors used by later drawing calls.
+  ---@param new_fg? Cursed.Color
+  ---@param new_bg? Cursed.Color
   function g.color(new_fg, new_bg)
     check_live()
     fg, bg = resolve_color(new_fg), resolve_color(new_bg)
   end
 
   -- Attributes accumulate. g.attr() or g.attr("none") clears them.
+  --- Adds a text attribute. Attributes accumulate; no argument or "none" clears them.
+  ---@param name? Cursed.Attr|"none"
   function g.attr(name)
     check_live()
     if name == nil or name == "none" then
@@ -114,6 +120,7 @@ function DrawContext.new()
   end
 
   -- Digits after the point for non-integer numbers.
+  ---@param n integer From 0 to 6, default 2.
   function g.decimals(n)
     check_live()
     if type(n) ~= "number" or not (n >= 0 and n <= 6) or n ~= math.floor(n) then
@@ -194,15 +201,75 @@ function DrawContext.new()
   end
 
   -- g.split_v([rect,] s1..s8) stacks parts from top to bottom.
+  --- Splits `rect` (default: the whole frame) into 1 to 8 rows, top to bottom.
+  ---@param a1 Cursed.RectLike|Cursed.Size
+  ---@param a2? Cursed.Size
+  ---@param a3? Cursed.Size
+  ---@param a4? Cursed.Size
+  ---@param a5? Cursed.Size
+  ---@param a6? Cursed.Size
+  ---@param a7? Cursed.Size
+  ---@param a8? Cursed.Size
+  ---@param a9? Cursed.Size
+  ---@param a10? nil
+  ---@return Cursed.Rect ...
+  ---@overload fun(s1: Cursed.Size): Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size): Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size, s8: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size): Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size): Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size, s8: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
   function g.split_v(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
     return split("vertical", a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
   end
 
   -- g.split_h([rect,] s1..s8) places parts from left to right.
+  --- Splits `rect` (default: the whole frame) into 1 to 8 columns, left to right.
+  ---@param a1 Cursed.RectLike|Cursed.Size
+  ---@param a2? Cursed.Size
+  ---@param a3? Cursed.Size
+  ---@param a4? Cursed.Size
+  ---@param a5? Cursed.Size
+  ---@param a6? Cursed.Size
+  ---@param a7? Cursed.Size
+  ---@param a8? Cursed.Size
+  ---@param a9? Cursed.Size
+  ---@param a10? nil
+  ---@return Cursed.Rect ...
+  ---@overload fun(s1: Cursed.Size): Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size): Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size, s8: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size): Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size): Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+  ---@overload fun(rect: Cursed.RectLike, s1: Cursed.Size, s2: Cursed.Size, s3: Cursed.Size, s4: Cursed.Size, s5: Cursed.Size, s6: Cursed.Size, s7: Cursed.Size, s8: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
   function g.split_h(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
     return split("horizontal", a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
   end
 
+  --- Returns `rect` shrunk by `n` cells on every side.
+  ---@param rect Cursed.RectLike
+  ---@param n number
+  ---@return Cursed.Rect
   function g.inset(rect, n)
     check_live()
     local x, y, w, h = read_rect(rect)
@@ -291,6 +358,24 @@ function DrawContext.new()
   end
 
   -- Joins up to 16 values, stopping at the first nil. Clears the rest of `rect`.
+  --- Draws up to 16 joined values into `rect`, stopping at the first nil.
+  ---@param rect Cursed.RectLike
+  ---@param a1? Cursed.Value
+  ---@param a2? Cursed.Value
+  ---@param a3? Cursed.Value
+  ---@param a4? Cursed.Value
+  ---@param a5? Cursed.Value
+  ---@param a6? Cursed.Value
+  ---@param a7? Cursed.Value
+  ---@param a8? Cursed.Value
+  ---@param a9? Cursed.Value
+  ---@param a10? Cursed.Value
+  ---@param a11? Cursed.Value
+  ---@param a12? Cursed.Value
+  ---@param a13? Cursed.Value
+  ---@param a14? Cursed.Value
+  ---@param a15? Cursed.Value
+  ---@param a16? Cursed.Value
   function g.text(rect, a1, a2, a3, a4, a5, a6, a7, a8,
     a9, a10, a11, a12, a13, a14, a15, a16)
     check_live()
@@ -301,6 +386,25 @@ function DrawContext.new()
     write_rows(x, y, w, h)
   end
 
+  --- Prints up to 16 joined values at cell x, y (1-indexed), stopping at the first nil.
+  ---@param x number
+  ---@param y number
+  ---@param a1? Cursed.Value
+  ---@param a2? Cursed.Value
+  ---@param a3? Cursed.Value
+  ---@param a4? Cursed.Value
+  ---@param a5? Cursed.Value
+  ---@param a6? Cursed.Value
+  ---@param a7? Cursed.Value
+  ---@param a8? Cursed.Value
+  ---@param a9? Cursed.Value
+  ---@param a10? Cursed.Value
+  ---@param a11? Cursed.Value
+  ---@param a12? Cursed.Value
+  ---@param a13? Cursed.Value
+  ---@param a14? Cursed.Value
+  ---@param a15? Cursed.Value
+  ---@param a16? Cursed.Value
   function g.print(x, y, a1, a2, a3, a4, a5, a6, a7, a8,
     a9, a10, a11, a12, a13, a14, a15, a16)
     check_live()
@@ -313,6 +417,8 @@ function DrawContext.new()
 
   -- Shapes and widgets --------------------------------------------------------
 
+  --- Fills `rect` with the current colors.
+  ---@param rect Cursed.RectLike
   function g.fill(rect)
     check_live()
     local x, y, w, h = read_rect(rect)
@@ -320,6 +426,10 @@ function DrawContext.new()
   end
 
   -- Returns the rect inside the border.
+  --- Draws a border with an optional title.
+  ---@param rect Cursed.RectLike
+  ---@param title? Cursed.Value
+  ---@return Cursed.Rect inner
   function g.box(rect, title)
     check_live()
     local x, y, w, h = read_rect(rect)
@@ -335,6 +445,9 @@ function DrawContext.new()
   end
 
   -- Renders a widget into the part of `rect` that is inside the frame.
+  ---@param widget table|function A widget, chart, image, video or log pane.
+  ---@param rect Cursed.RectLike
+  ---@param state? Cursed.SelectState|Cursed.LogState|Cursed.ProgressState|any
   function g.draw(widget, rect, state)
     check_live()
     local kind = type(widget)

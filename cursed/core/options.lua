@@ -29,6 +29,9 @@ function Options.set_of(names)
 end
 
 -- Wraps a constructor so that its errors point at the caller.
+---@generic F: function
+---@param fn F
+---@return F
 function Options.guard(fn)
   return function(...)
     local ok, result = pcall(fn, ...)

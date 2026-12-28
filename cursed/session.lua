@@ -13,6 +13,7 @@ local raw = require("cursed.raw")
 
 local unpack = table.unpack or unpack
 
+---@class Cursed.Session
 local Session = {}
 Session.__index = Session
 
@@ -69,6 +70,7 @@ local function is_finite(value)
   return type(value) == "number" and value - value == 0
 end
 
+---@return number seconds Monotonic time.
 local function clock()
   return posix.monotonic_sec() or 0
 end
@@ -512,6 +514,11 @@ end
 
 -- tui.run(opts, app) and a single table with cursed.raw callbacks go to
 -- cursed.raw.run. Any other single table is a Layer 1 app.
+--- Runs an app until it quits, then restores the terminal.
+---@param opts Cursed.App
+---@return integer? code Only returned with `exit = false`.
+---@return string? err
+---@overload fun(opts: Cursed.Raw.RunOptions, app: Cursed.Raw.App): boolean?, any, integer?
 function Session.dispatch(opts, app)
   if active then error("tui.run: a session is already running", 2) end
   if app ~= nil then return run_raw(opts, app) end
@@ -548,6 +555,7 @@ local function require_session(name)
 end
 
 -- Ends the app after the current callback.
+---@param code? integer Exit code from 0 to 255, default 0.
 function Session.quit(code)
   if code == nil then code = 0 end
   if not is_finite(code) or code < 0 or code > 255 or code ~= math.floor(code) then
@@ -566,6 +574,8 @@ end
 Session.time = clock
 
 -- Returns early when a signal is about to end the session.
+--- Blocks for a while.
+---@param seconds number Finite and not negative.
 function Session.sleep(seconds)
   if not is_finite(seconds) or seconds < 0 then
     error("tui.sleep expects a finite number of seconds that is not negative", 2)
