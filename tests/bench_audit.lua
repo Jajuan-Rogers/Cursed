@@ -99,7 +99,9 @@ local function reset_events()
   abort_list = {}
 end
 
-local function run_workload(name, warmup, frames, fn, post_warmup)
+-- `max_alloc_kb` limits everything allocated by the measured frames with the
+-- collector stopped, which gc_delta cannot see because it is taken after a collect.
+local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
   reset_events()
   if type(jit.flush) == "function" then pcall(jit.flush) end
   for _ = 1, warmup do fn() end
@@ -145,6 +147,12 @@ local function run_workload(name, warmup, frames, fn, post_warmup)
   end
   check(#nyi_list == 0, name .. ": hot path has NYI trace aborts")
   check(gc_delta < 128, name .. ": GC delta too large: " .. tostring(gc_delta) .. "KB")
+  if max_alloc_kb then
+    print(string.format("[AUDIT] %s: gc_stopped_alloc=%.1fKB limit=%dKB",
+      name, alloc_delta_kb, max_alloc_kb))
+    check(alloc_delta_kb <= max_alloc_kb, name .. ": GC-stopped allocation too large: "
+      .. tostring(alloc_delta_kb) .. "KB")
+  end
 end
 
 local function discard_write(ptr, len)
@@ -863,10 +871,92 @@ workloads[#workloads + 1] = {
   fn = make_chart_640_workload(),
 }
 
+-- Drives a real Layer 1 session; only the terminal is fake. Every step is due.
+local function make_layer1_workload(app, input)
+  app.terminal = {
+    get_size = function() return 24, 80, 640, 384 end,
+    poll_events = function()
+      if input then return "input", input end
+      return nil
+    end,
+  }
+  app.write_fn = discard_write
+  app.detect_capabilities = false
+  app.image_manager_opts = { tmux_mode = false }
+  local session = require("cursed.session").new(app)
+  session:start()
+  bench_cleanups[#bench_cleanups + 1] = function() session:close() end
+  local now = 0
+  return function()
+    now = now + 0.02
+    session:step(now)
+  end
+end
+
+local function make_layer1_text_layout_workload()
+  local ticks, elapsed = 0, 0
+  return make_layer1_workload({
+    update = function(dt)
+      ticks = ticks + 1
+      elapsed = elapsed + dt
+    end,
+    draw = function(g)
+      local header, body, footer = g.split_v(3, "*", 1)
+      g.color("cyan")
+      g.text(g.box(header, "Layer 1"), "ticks ", ticks, "  elapsed ", elapsed, "s")
+      local left, right = g.split_h(body, "30%", "2*")
+      local top, bottom = g.split_v(g.inset(left, 1), "*", "*")
+      g.color("white", "navy")
+      g.attr("bold")
+      g.text(top, "int ", ticks * 7, "\nneg ", -ticks, "\nflag ", ticks % 2 == 0)
+      g.attr()
+      g.decimals(3)
+      g.text(bottom, "sin ", math.sin(ticks * 0.1), "\ncos ", math.cos(ticks * 0.1))
+      g.color("orange")
+      local inner = g.box(right, "Values")
+      g.text(inner, "a ", ticks * 0.25, "\nb ", ticks * 1.5, "\nc ", ticks % 100)
+      g.color("black", "white")
+      g.fill(footer)
+      g.print(footer.x, footer.y, "frame ", ticks, " of ", g.width, "x", g.height)
+    end,
+  })
+end
+
+local function make_layer1_events_workload()
+  local presses, releases, moved, wheel = 0, 0, 0, 0
+  return make_layer1_workload({
+    auto_redraw = false,
+    keypressed = function(_, mods)
+      if not mods.is_repeat then presses = presses + 1 end
+    end,
+    keyreleased = function() releases = releases + 1 end,
+    mousemoved = function(x, _, dx) moved = moved + x + dx end,
+    wheelmoved = function(_, dy) wheel = wheel + dy end,
+    draw = function(g)
+      g.print(1, 1, presses, " ", releases, " ", moved, " ", wheel)
+    end,
+  }, "\x1b[97;1:1u\x1b[97;1:3u\x1b[<35;12;7M\x1b[<35;14;8M\x1b[<64;14;8M\x1b[<65;14;8M")
+end
+
+workloads[#workloads + 1] = {
+  name = "layer1_text_layout",
+  warmup = 3000,
+  frames = 5000,
+  fn = make_layer1_text_layout_workload(),
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
+  name = "layer1_events",
+  warmup = 3000,
+  frames = 5000,
+  fn = make_layer1_events_workload(),
+  max_alloc_kb = 128,
+}
+
 local audit_ok, audit_err = xpcall(function()
   for i = 1, #workloads do
     local w = workloads[i]
-    run_workload(w.name, w.warmup, w.frames, w.fn, w.post_warmup)
+    run_workload(w.name, w.warmup, w.frames, w.fn, w.post_warmup, w.max_alloc_kb)
   end
 end, debug.traceback)
 

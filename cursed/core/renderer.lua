@@ -20,6 +20,8 @@ local SGR_RESET = "\x1b[0m"
 local STRING_TERMINATOR = "\x1b\\"
 local MOUSE_ENABLE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 local MOUSE_DISABLE = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
+local MOUSE_MOTION_ENABLE = "\x1b[?1003h"
+local MOUSE_MOTION_DISABLE = "\x1b[?1003l"
 local KITTY_KEYBOARD_ENABLE_PREFIX = "\x1b[>"
 local KITTY_KEYBOARD_ENABLE_SUFFIX = "u"
 local KITTY_KEYBOARD_DISABLE = "\x1b[<u"
@@ -294,6 +296,7 @@ function Renderer.new(a, b, c, d)
     force_full = true,
     image_manager = image_manager,
     mouse_enabled = false,
+    mouse_motion = false,
     caps = type(caps) == "table" and caps or nil,
     blitter = "kgp",
     kitty_keyboard_enabled = false,
@@ -474,13 +477,11 @@ function Renderer:invalidate()
   return true
 end
 
-function Renderer:resize(new_w, new_h)
-  local width = to_int(new_w, 0)
-  local height = to_int(new_h, 0)
+-- Limits a size to the Buffer cell cap so an oversized terminal report cannot OOM.
+function Renderer.clamp_size(width, height)
   if width < 0 then width = 0 end
   if height < 0 then height = 0 end
 
-  -- Clamp to the Buffer cell cap so an oversized terminal report cannot OOM.
   if width * height > RENDERER_MAX_CELLS then
     local scale = math.sqrt(RENDERER_MAX_CELLS / (width * height))
     width = math.floor(width * scale)
@@ -488,6 +489,11 @@ function Renderer:resize(new_w, new_h)
     if width < 1 then width = 1 end
     if height < 1 then height = 1 end
   end
+  return width, height
+end
+
+function Renderer:resize(new_w, new_h)
+  local width, height = Renderer.clamp_size(to_int(new_w, 0), to_int(new_h, 0))
 
   self.width = width
   self.height = height
@@ -570,16 +576,20 @@ function Renderer:show_cursor()
   return pos
 end
 
-function Renderer:enable_mouse()
-  local pos, err = emit_now(self, MOUSE_ENABLE)
+-- `motion` also reports movement while no button is held.
+function Renderer:enable_mouse(motion)
+  local pos, err = emit_now(self, motion and MOUSE_ENABLE .. MOUSE_MOTION_ENABLE or MOUSE_ENABLE)
   if not pos then return nil, err end
+  self.mouse_motion = motion == true
   self.mouse_enabled = true
   return pos
 end
 
 function Renderer:disable_mouse()
-  local pos, err = emit_now(self, MOUSE_DISABLE)
+  local pos, err = emit_now(self,
+    self.mouse_motion and MOUSE_MOTION_DISABLE .. MOUSE_DISABLE or MOUSE_DISABLE)
   self.mouse_enabled = false
+  self.mouse_motion = false
   if not pos then return nil, err end
   return pos
 end
@@ -809,8 +819,9 @@ function Renderer:flush()
   local force = self.force_full
   local curr_cells = curr.cells
   local prev_cells = prev.cells
-  local curr_u32 = ffi.cast("const uint32_t *", curr_cells)
-  local prev_u32 = ffi.cast("const uint32_t *", prev_cells)
+  -- Read through the views, because `curr_cells[idx]` creates a cdata reference
+  -- whenever it runs outside a compiled trace.
+  local curr_u8, curr_u32, prev_u32 = curr._u8, curr._u32, prev._u32
   local pos = 0
   local active = false
   if self._output_desync then
@@ -826,13 +837,12 @@ function Renderer:flush()
     local row_base = y * width
     for x = 0, width - 1 do
       local idx = row_base + x
-      local c = curr_cells[idx]
-      local cell_width = c.width
+      local u = idx * 5
+      local glyph = idx * CELL_SIZE
 
-      if cell_width ~= 0 then
+      if curr_u8[glyph + 9] ~= 0 then
         local changed = force
         if not changed then
-          local u = idx * 5
           changed = curr_u32[u] ~= prev_u32[u]
             or curr_u32[u + 1] ~= prev_u32[u + 1]
             or curr_u32[u + 2] ~= prev_u32[u + 2]
@@ -853,9 +863,9 @@ function Renderer:flush()
             cur_y = cy
           end
 
-          local fg = c.fg
-          local bg = c.bg
-          local attrs = c.attrs
+          local fg = curr_u32[u + 3]
+          local bg = curr_u32[u + 4]
+          local attrs = rshift(curr_u32[u + 2], 16)
 
           if fg ~= cur_fg or bg ~= cur_bg or attrs ~= cur_attrs then
             pos = append_literal(self, pos, "\x1b[")
@@ -873,14 +883,14 @@ function Renderer:flush()
             cur_fg, cur_bg, cur_attrs = fg, bg, attrs
           end
 
-          local ch_len = c.ch_len
+          local ch_len = curr_u8[glyph + 8]
           if ch_len > 8 then ch_len = 8 end
           local non_ascii = false
           if ch_len > 0 then
             ensure_cap(self, pos, ch_len)
             local out_buf = self.out_buf
             if ch_len == 1 then
-              local b = c.ch[0]
+              local b = curr_u8[glyph]
               if b >= 0x20 and b < 0x7F then
                 out_buf[pos] = b
               else
@@ -891,7 +901,7 @@ function Renderer:flush()
               local j = 0
               local emitted = 0
               while j < ch_len do
-                local b = c.ch[j]
+                local b = curr_u8[glyph + j]
                 if b < 0x80 then
                   if b >= 0x20 and b ~= 0x7F then
                     out_buf[pos] = b
@@ -900,7 +910,7 @@ function Renderer:flush()
                   end
                   j = j + 1
                 elseif b == 0xC2 and j + 1 < ch_len then
-                  local b2 = c.ch[j + 1]
+                  local b2 = curr_u8[glyph + j + 1]
                   if b2 >= 0x80 and b2 <= 0x9F then
                     j = j + 2
                   elseif b2 >= 0xA0 and b2 <= 0xBF then
@@ -914,7 +924,7 @@ function Renderer:flush()
                     j = j + 1
                   end
                 elseif b >= 0xC3 and b <= 0xDF and j + 1 < ch_len then
-                  local b2 = c.ch[j + 1]
+                  local b2 = curr_u8[glyph + j + 1]
                   if b2 >= 0x80 and b2 <= 0xBF then
                     out_buf[pos] = b
                     out_buf[pos + 1] = b2
@@ -926,8 +936,8 @@ function Renderer:flush()
                     j = j + 1
                   end
                 elseif b >= 0xE0 and b <= 0xEF and j + 2 < ch_len then
-                  local b2 = c.ch[j + 1]
-                  local b3 = c.ch[j + 2]
+                  local b2 = curr_u8[glyph + j + 1]
+                  local b3 = curr_u8[glyph + j + 2]
                   if b2 >= 0x80 and b2 <= 0xBF and b3 >= 0x80 and b3 <= 0xBF then
                     out_buf[pos] = b
                     out_buf[pos + 1] = b2
@@ -940,9 +950,9 @@ function Renderer:flush()
                     j = j + 1
                   end
                 elseif b >= 0xF0 and b <= 0xF4 and j + 3 < ch_len then
-                  local b2 = c.ch[j + 1]
-                  local b3 = c.ch[j + 2]
-                  local b4 = c.ch[j + 3]
+                  local b2 = curr_u8[glyph + j + 1]
+                  local b3 = curr_u8[glyph + j + 2]
+                  local b4 = curr_u8[glyph + j + 3]
                   if b2 >= 0x80 and b2 <= 0xBF
                     and b3 >= 0x80 and b3 <= 0xBF
                     and b4 >= 0x80 and b4 <= 0xBF then

@@ -116,18 +116,9 @@ end
 
 function Buffer:clear(style, bg, attrs)
   local fg_value, bg_value, attrs_value = style_components(style, bg, attrs)
-  local cells = self.cells
-  local count = self.count
-  if count <= 0 then return true end
-
-  set_empty(self._u32, 0, 32, 1, 1, fg_value, bg_value, attrs_value)
-
-  local filled = 1
-  while filled < count do
-    local chunk = count - filled
-    if chunk > filled then chunk = filled end
-    ffi.copy(cells + filled, cells, chunk * CELL_SIZE)
-    filled = filled + chunk
+  local u32 = self._u32
+  for idx = 0, self.count - 1 do
+    set_empty(u32, idx, 32, 1, 1, fg_value, bg_value, attrs_value)
   end
   return true
 end
@@ -344,13 +335,17 @@ end
 
 -- Buffer:set_string for `len` bytes at `ptr` (a `const uint8_t *`), without
 -- creating a Lua string. Keep the two loops in step: strings are not read through
--- a pointer because the cast would allocate on every call.
-function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width)
+-- a pointer because the cast would allocate on every call. `offset` (default 0) is
+-- where the bytes start, which spares callers an allocating `ptr + offset`.
+function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width, offset)
   local yi = to_int(y, 0)
   if yi < 1 or yi > self.height then return 0 end
   if type(ptr) ~= "cdata" or ptr == nil then return 0 end
   local length = to_int(len, 0)
   if length <= 0 then return 0 end
+  local i = to_int(offset, 0)
+  if i < 0 then return 0 end
+  length = i + length
 
   local xi = to_int(x, 0)
   local max_w = nil
@@ -365,7 +360,6 @@ function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width)
   end
 
   local u8 = self._u8
-  local i = 0
   local last_idx = -1
   local written_cols = 0
 
@@ -407,6 +401,35 @@ function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width)
   end
 
   return written_cols
+end
+
+-- Blanks the cells of an inclusive range, clipped to the buffer. Wide glyphs cut
+-- by the left or right edge are repaired.
+function Buffer:fill(x1, y1, x2, y2, fg, bg, attrs)
+  x1, y1, x2, y2 = to_int(x1, 1), to_int(y1, 1), to_int(x2, 0), to_int(y2, 0)
+  if x1 < 1 then x1 = 1 end
+  if y1 < 1 then y1 = 1 end
+  if x2 > self.width then x2 = self.width end
+  if y2 > self.height then y2 = self.height end
+  if x2 < x1 or y2 < y1 then return end
+
+  local u8, u32 = self._u8, self._u32
+  local fg_value, bg_value, attrs_value = fg or 0, bg or 0, band(attrs or 0, 0xFFFF)
+  for y = y1, y2 do
+    local first = index_of(self, x1, y)
+    local last = first + x2 - x1
+    local first_width = first * CELL_SIZE + WIDTH_OFFSET
+    local last_width = last * CELL_SIZE + WIDTH_OFFSET
+    if x1 > 1 and u8[first_width] == 0 and u8[first_width - CELL_SIZE] == 2 then
+      self:_blank_at(x1 - 1, y, fg_value, bg_value, attrs_value)
+    end
+    if x2 < self.width and u8[last_width] == 2 and u8[last_width + CELL_SIZE] == 0 then
+      self:_blank_at(x2 + 1, y, fg_value, bg_value, attrs_value)
+    end
+    for idx = first, last do
+      set_empty(u32, idx, 32, 1, 1, fg_value, bg_value, attrs_value)
+    end
+  end
 end
 
 function Buffer:get_cell(x, y)

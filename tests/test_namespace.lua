@@ -92,8 +92,10 @@ local ok, err = xpcall(function()
   local raw = require("cursed.raw")
   check(tui.raw == raw, "tui.raw must be cursed.raw")
   for name, value in pairs(raw) do
-    check(tui[name] == value, "missing alias for cursed.raw." .. name)
+    -- tui.run dispatches between Layer 1 and cursed.raw.run.
+    check(name == "run" or tui[name] == value, "missing alias for cursed.raw." .. name)
   end
+  check(tui.run == require("cursed.session").dispatch, "tui.run must be the dispatcher")
   local buffer = tui.Buffer.new(4, 1)
   buffer:set_string(1, 1, "ok")
 

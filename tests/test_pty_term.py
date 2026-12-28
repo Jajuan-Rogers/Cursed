@@ -291,8 +291,129 @@ def run_test():
         os.close(slave_fd)
 
 
+LAYER1_PRELUDE = r"""
+local root = assert(os.getenv("CURSED_ROOT"), "CURSED_ROOT is not set")
+package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
+local tui = require("cursed")
+local function ready(g) g.print(1, 1, "READY") end
+"""
+
+
+def run_layer1(name, code, expected, sig=None, keys=None, message=None):
+    """Runs a tui.run app on a PTY and checks its exit code and the restored state."""
+    master_fd, slave_fd = pty.openpty()
+    proc = None
+    try:
+        set_winsize(slave_fd, 24, 80)
+        orig_attrs = termios.tcgetattr(master_fd)
+        env = dict(os.environ, CURSED_ROOT=str(ROOT))
+        proc = subprocess.Popen(
+            ["luajit", "-e", LAYER1_PRELUDE + code],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            cwd=str(ROOT),
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        reader = PtyReader(master_fd)
+        out = reader.read_until(b"READY", proc, 10)
+        if termios.tcgetattr(master_fd)[3] & (termios.ECHO | termios.ICANON):
+            raise AssertionError(f"{name}: the app does not run in raw mode")
+        if sig is not None:
+            os.kill(proc.pid, sig)
+        if keys is not None:
+            os.write(master_fd, keys)
+        out += reader.read_until(b"\x1b[?1049l", proc, 10)
+        # Darwin can't finish the exit while terminal output is unread.
+        deadline = time.monotonic() + 10
+        while proc.poll() is None:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"{name}: the app did not exit")
+            if select.select([master_fd], [], [], 0.05)[0]:
+                reader.buf.extend(os.read(master_fd, 4096))
+        while select.select([master_fd], [], [], 0.05)[0]:
+            try:
+                chunk = os.read(master_fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            reader.buf.extend(chunk)
+        after = bytes(reader.buf)
+
+        if proc.returncode != expected:
+            raise AssertionError(
+                f"{name}: exit code {proc.returncode}, expected {expected}; {after!r}"
+            )
+        if termios.tcgetattr(master_fd) != orig_attrs:
+            raise AssertionError(f"{name}: termios was not restored")
+        if out.rfind(b"\x1b[?25h") < out.rfind(b"\x1b[?25l"):
+            raise AssertionError(f"{name}: the cursor is still hidden")
+        if message is None and after:
+            raise AssertionError(f"{name}: unexpected output {after!r}")
+        if message is not None and (message not in after or b"\x1b" in after):
+            raise AssertionError(f"{name}: bad error output {after!r}")
+    finally:
+        os.close(master_fd)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave_fd)
+
+
+def run_layer1_without_tty():
+    result = subprocess.run(
+        ["luajit", "-e", LAYER1_PRELUDE + "tui.run({ draw = ready })"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        cwd=str(ROOT),
+        env=dict(os.environ, CURSED_ROOT=str(ROOT)),
+        timeout=10,
+    )
+    if result.returncode != 1 or b"must be a terminal" not in result.stderr or result.stdout:
+        raise AssertionError(f"no TTY: {result!r}")
+
+
+def run_layer1_tests():
+    app = "tui.run({ draw = ready })"
+    run_layer1("SIGINT", app, 130, sig=signal.SIGINT)
+    run_layer1("SIGTERM", app, 143, sig=signal.SIGTERM)
+    run_layer1("Ctrl+C", app, 130, keys=b"\x03")
+    run_layer1(
+        "blocking poll",
+        "tui.run({ auto_redraw = false, draw = ready })",
+        143,
+        sig=signal.SIGTERM,
+    )
+    run_layer1(
+        "signal during sleep",
+        "local n = 0; tui.run({ draw = ready, update = function()"
+        " n = n + 1; if n == 2 then tui.sleep(60) end end })",
+        143,
+        sig=signal.SIGTERM,
+    )
+    run_layer1(
+        "quit code",
+        "tui.run({ draw = ready, keypressed = function() tui.quit(7) end })",
+        7,
+        keys=b"x",
+    )
+    run_layer1(
+        "error",
+        "tui.run({ draw = ready, keypressed = function()"
+        ' error("boom \\27[31m\\27]0;title\\7 end") end })',
+        1,
+        keys=b"x",
+        message=b"boom [31m]0;title end",
+    )
+    run_layer1_without_tty()
+
+
 def main():
     run_test()
+    run_layer1_tests()
     print("[PASS] test_pty_term.py")
     return 0
 

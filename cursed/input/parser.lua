@@ -17,6 +17,7 @@ local STATE_X10 = 8
 
 local MAX_ACC = 64
 local MAX_STRING_LEN = 4096
+local INPUT_CAP = 4096
 
 local ASCII = {}
 for i = 0, 127 do
@@ -135,6 +136,8 @@ function Parser.new()
     params_invalid = false,
     event_code = 0,
     events = {},
+    _input = ffi.new("uint8_t[?]", INPUT_CAP),
+    _input_cap = INPUT_CAP,
     _pool = {},
     _pool_idx = 0,
   }, Parser)
@@ -752,7 +755,6 @@ function Parser:feed(buf_or_str, len, out_events)
   local ptr = nil
   local input_len = 0
   if type(buf_or_str) == "string" then
-    ptr = ffi.cast("const uint8_t *", buf_or_str)
     if len ~= nil then
       local n = tonumber(len)
       if not n or n ~= n or n == math.huge or n == -math.huge then return 0 end
@@ -761,6 +763,14 @@ function Parser:feed(buf_or_str, len, out_events)
       input_len = #buf_or_str
     end
     if input_len > #buf_or_str then input_len = #buf_or_str end
+    if input_len <= 0 then return 0 end
+    -- Copied, because a cast pointer would allocate on every call.
+    if input_len > self._input_cap then
+      self._input_cap = math.max(input_len, self._input_cap * 2)
+      self._input = ffi.new("uint8_t[?]", self._input_cap)
+    end
+    ptr = self._input
+    ffi.copy(ptr, buf_or_str, input_len)
   elseif type(buf_or_str) == "cdata" then
     ptr = ffi.cast("const uint8_t *", buf_or_str)
     local n = tonumber(len)
