@@ -411,9 +411,121 @@ def run_layer1_tests():
     run_layer1_without_tty()
 
 
+def shm_segments():
+    shm = Path("/dev/shm")
+    return {entry.name for entry in shm.glob("lt_*")} if shm.is_dir() else set()
+
+
+# Answers the capability probe like a terminal with Kitty graphics and SHM support.
+KGP_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62c"
+
+
+def run_example(name, marker, keys=(), quit_key=b"q", expected=0, kgp=False):
+    """Runs examples/<name>.lua on a PTY, sends keys, then quits it."""
+    master_fd, slave_fd = pty.openpty()
+    proc = None
+    out = bytearray()
+
+    def pump(timeout):
+        if not select.select([master_fd], [], [], timeout)[0]:
+            return
+        try:
+            out.extend(os.read(master_fd, 65536))
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                raise
+            time.sleep(timeout)
+
+    def wait_for(done, what):
+        deadline = time.monotonic() + 10
+        while not done():
+            if time.monotonic() > deadline or proc.poll() not in (None, expected):
+                raise AssertionError(
+                    f"{name}: no {what}; status={proc.poll()}; output={bytes(out[-2000:])!r}"
+                )
+            pump(0.05)
+
+    try:
+        set_winsize(slave_fd, 24, 80, 800, 480)
+        orig_attrs = termios.tcgetattr(master_fd)
+        before = shm_segments()
+        proc = subprocess.Popen(
+            ["luajit", f"examples/{name}.lua"],
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            cwd=str(ROOT),
+            env=dict(os.environ, TERM="xterm-256color"),
+            start_new_session=True,
+            close_fds=True,
+        )
+        if kgp:
+            wait_for(lambda: b"\x1b[c" in out, "capability probe")
+            os.write(master_fd, KGP_REPLY)
+        wait_for(lambda: marker in out, repr(marker))
+        if kgp:
+            wait_for(lambda: b"\x1b_G" in out.split(b"\x1b[?1049h", 1)[-1], "KGP image")
+
+        for key, seen in keys:
+            start = len(out)
+            os.write(master_fd, key)
+            if seen is not None:
+                wait_for(lambda: seen in out[start:], repr(seen))
+            deadline = time.monotonic() + 0.2
+            while time.monotonic() < deadline:
+                pump(0.05)
+            if proc.poll() is not None:
+                raise AssertionError(f"{name}: exited after {key!r}; {bytes(out[-2000:])!r}")
+
+        os.write(master_fd, quit_key)
+        wait_for(lambda: proc.poll() is not None, "exit")
+        for _ in range(3):
+            pump(0.05)
+
+        if proc.returncode != expected:
+            raise AssertionError(
+                f"{name}: exit code {proc.returncode}, expected {expected}"
+            )
+        if b"traceback" in out or b"cursed: " in out:
+            raise AssertionError(f"{name}: Lua error: {bytes(out[-2000:])!r}")
+        if termios.tcgetattr(master_fd) != orig_attrs:
+            raise AssertionError(f"{name}: termios was not restored")
+        if b"\x1b[?1049l" not in out or out.rfind(b"\x1b[?25h") < out.rfind(b"\x1b[?25l"):
+            raise AssertionError(f"{name}: the screen was not restored")
+        if kgp and b"\x1b_Ga=d" not in out:
+            raise AssertionError(f"{name}: KGP images were not deleted")
+        leaked = shm_segments() - before
+        if leaked:
+            raise AssertionError(f"{name}: leaked shm segments {sorted(leaked)}")
+    finally:
+        os.close(master_fd)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        os.close(slave_fd)
+
+
+def run_example_tests():
+    run_example("bouncing_box", "╔".encode())
+    run_example(
+        "raw_echo",
+        b"Inspector",
+        keys=((b"q", b"keypressed"), (b"\x1b", None)),
+        quit_key=b"\x03",
+        expected=130,
+    )
+    toggles = tuple((key, None) for key in (b"b", b"m", b"r", b"\x1b[<35;10;5M"))
+    run_example("chart_demo", b"colormap:", keys=toggles)
+    plots = tuple((key, None) for key in (b"p", b"p", b"p", b"p", b"m", b"b"))
+    run_example("rich_charts_demo", b"Status", keys=plots)
+    run_example("kgp_demo", b"hjkl/arrows:", keys=((b"l", None), (b"j", None)))
+    run_example("kgp_demo", b"hjkl/arrows:", keys=((b"h", None),), kgp=True)
+
+
 def main():
     run_test()
     run_layer1_tests()
+    run_example_tests()
     print("[PASS] test_pty_term.py")
     return 0
 

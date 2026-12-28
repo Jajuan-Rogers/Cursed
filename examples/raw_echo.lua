@@ -1,69 +1,56 @@
-local function find_root()
-  local script = (arg and arg[0]) or "examples/raw_echo.lua"
-  local dir = script:match("^(.*)[/\\][^/\\]+$") or "."
-  for _, candidate in ipairs({ ".", dir .. "/..", dir }) do
-    local f = io.open(candidate .. "/cursed/ffi/terminal.lua", "r")
-    if f then
-      f:close()
-      return candidate
-    end
-  end
-  return "."
+-- Input inspector: logs every Layer 1 input callback. Ctrl+C quits, so q and Esc
+-- can be inspected. Key releases need a terminal with the Kitty keyboard protocol.
+--   luajit examples/raw_echo.lua
+local tui = require("cursed")
+
+local log
+
+local function prefix(mods)
+  local text = ""
+  if mods.ctrl then text = text .. "ctrl+" end
+  if mods.alt then text = text .. "alt+" end
+  if mods.shift then text = text .. "shift+" end
+  if mods.super then text = text .. "super+" end
+  return text
 end
 
-local root = find_root()
-package.path = root .. "/?.lua;" .. root .. "/?/init.lua;" .. package.path
-
-local Terminal = require("cursed.ffi.terminal")
-local term, term_err = Terminal.new(0, 1)
-if not term then
-  io.stderr:write("failed to initialize terminal: " .. tostring(term_err) .. "\n")
-  os.exit(1)
+local function position(x, y)
+  return "x=" .. x .. " y=" .. y
 end
 
-local function out(s)
-  local ok, err = term:write_all(s, #s)
-  if not ok then
-    io.stderr:write("write failed: " .. tostring(err) .. "\n")
-  end
-end
+tui.run({
+  target_fps = 30,
+  auto_redraw = false,
 
-local ok, run_err = term:with_raw_mode(function()
-  out("Press keys to see their bytes; press q to quit.\r\n")
+  load = function()
+    log = tui.console({ title = "Input Inspector", max_lines = 500 })
+  end,
 
-  local rows, cols = term:get_size()
-  if rows then
-    out(string.format("size: rows=%d cols=%d\r\n", rows, cols))
-  end
+  draw = function(g)
+    local header, body = g.split_v(1, "*")
+    g.text(header, "size: ", g.width, "x", g.height, "  Ctrl+C quits")
+    g.draw(log, body)
+  end,
 
-  while true do
-    local event, a, b = term:poll_events(1000)
-    if event == "resize" and type(a) == "number" then
-      out(string.format("resize: rows=%d cols=%d\r\n", a, b))
-    elseif event == "signal" then
-      out("signal\r\n")
-      return
-    elseif event == "input" then
-      for i = 1, #a do
-        local byte = a:byte(i)
-        if byte == 113 then
-          out("quit\r\n")
-          return
-        end
-        local shown = (byte >= 32 and byte <= 126) and string.char(byte) or "."
-        out(string.format("key: 0x%02x '%s'\r\n", byte, shown))
-      end
-    elseif event == nil and a ~= nil then
-      out("event error: " .. tostring(a) .. "\r\n")
-      return
-    end
-  end
-end)
-
-if not ok then
-  io.stderr:write("terminal error: " .. tostring(run_err) .. "\n")
-  term:close()
-  os.exit(1)
-end
-
-term:close()
+  keypressed = function(key, mods)
+    log:print("keypressed", prefix(mods) .. key, mods.is_repeat and "(repeat)" or "")
+  end,
+  keyreleased = function(key, mods)
+    log:print("keyreleased", prefix(mods) .. key)
+  end,
+  mousepressed = function(x, y, button, mods)
+    log:print("mousepressed", position(x, y), prefix(mods) .. tostring(button))
+  end,
+  mousereleased = function(x, y, button, mods)
+    log:print("mousereleased", position(x, y), prefix(mods) .. tostring(button))
+  end,
+  mousemoved = function(x, y, dx, dy)
+    log:print("mousemoved", position(x, y), "dx=" .. dx, "dy=" .. dy)
+  end,
+  wheelmoved = function(dx, dy)
+    log:print("wheelmoved", "dx=" .. dx, "dy=" .. dy)
+  end,
+  resize = function(width, height)
+    log:print("resize", width .. "x" .. height)
+  end,
+})
