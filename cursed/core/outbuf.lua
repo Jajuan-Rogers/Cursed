@@ -125,7 +125,8 @@ function OutBuf:append_uint(value)
   local start = self.pos
   local pos = start
   while number >= 1 do
-    local digit = number % 10
+    -- See put_digits for the math.floor.
+    local digit = math.floor(number % 10)
     out[pos] = 48 + digit
     pos = pos + 1
     number = math.floor(number / 10)
@@ -154,6 +155,9 @@ local function append_non_finite(self, number)
 end
 
 -- Writes an integer in [0, 2^53) at `pos`. The caller reserves the space.
+-- Each digit goes through math.floor before it is stored. Without it LuaJIT may
+-- narrow the operands of the subtraction to int32 instead of its result, and on
+-- arm64 that conversion saturates, which corrupts digits of numbers >= 2^31.
 local function put_digits(buf, pos, number)
   local stop = pos + 1
   local limit = 10
@@ -163,7 +167,7 @@ local function put_digits(buf, pos, number)
   end
   for i = stop - 1, pos, -1 do
     local rest = math.floor(number / 10)
-    buf[i] = 48 + (number - rest * 10)
+    buf[i] = 48 + math.floor(number - rest * 10)
     number = rest
   end
   return stop

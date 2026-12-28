@@ -203,6 +203,24 @@ local function test_append_int()
   for _, case in ipairs(cases) do
     check(int(case[1]) == case[2], "append_int " .. case[2] .. " gave " .. int(case[1]))
   end
+  -- arm64 traces once wrote wrong digits for magnitudes from 2^31 up. Which loop
+  -- got compiled varied between runs, so each window is swept until it is hot.
+  check(int(-20127601287811) == "-20127601287811", "append_int -20127601287811")
+  for _, method in ipairs({ "append_int", "append_uint", "append_float" }) do
+    local append = out[method]
+    for _, base in ipairs({ 2 ^ 31, 2 ^ 32, 1e13, 20127601287811, 2 ^ 52 }) do
+      for d = -500, 500 do
+        for sign = -1, 1, 2 do
+          local v = sign * (base + d)
+          out:reset()
+          append(out, v, 0)
+          local want = string.format("%.0f", v)
+          check(out:get_string() == want, method .. " " .. want .. " gave " .. hex(out:get_string()))
+        end
+      end
+    end
+  end
+  math.randomseed(20261228)
   for _ = 1, 20000 do
     local v = math.floor((math.random() - 0.5) * 10 ^ math.random(1, 16))
     if v == 0 then v = 0 end
