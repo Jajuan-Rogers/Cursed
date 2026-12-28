@@ -522,6 +522,11 @@ function Session.dispatch(opts, app)
   os.exit(code)
 end
 
+-- The running Layer 1 session, or nil.
+function Session.current()
+  return type(active) == "table" and active or nil
+end
+
 local function require_session(name)
   if type(active) ~= "table" then
     error(name .. " can only be used while a tui.run app is running", 3)

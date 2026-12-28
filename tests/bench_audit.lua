@@ -938,6 +938,45 @@ local function make_layer1_events_workload()
   }, "\x1b[97;1:1u\x1b[97;1:3u\x1b[<35;12;7M\x1b[<35;14;8M\x1b[<64;14;8M\x1b[<65;14;8M")
 end
 
+local function make_layer1_chart_workload(blitter)
+  local n, two_pi = 240, 2 * math.pi
+  local xs, signal, envelope, samples = {}, {}, {}, {}
+  local chart = tui.chart({
+    title = "Cursed live telemetry",
+    x = { label = "time", min = 0, max = two_pi },
+    y = { label = "value", min = -1.3, max = 1.3 },
+    series = {
+      { name = "envelope", kind = "area", color = "orange", alpha = 160 },
+      { name = "signal", kind = "line", color = "cyan" },
+      { name = "samples", kind = "scatter", color = "spring_green", marker = "circle", size = 2 },
+    },
+  })
+  bench_cleanups[#bench_cleanups + 1] = function() chart:close() end
+  for i = 1, n do xs[i] = (i - 1) * two_pi / (n - 1) end
+  local ticks, phase = 0, 0
+  return make_layer1_workload({
+    blitter = blitter,
+    update = function(dt)
+      ticks = ticks + 1
+      phase = (phase + dt) % two_pi
+      for i = 1, n do
+        local x = xs[i]
+        signal[i] = math.sin(x * 3 + phase)
+        envelope[i] = 0.6 + 0.4 * math.sin(x + phase)
+        samples[i] = math.cos(x * 2 - phase) * 0.8
+      end
+      chart:set("envelope", xs, envelope)
+      chart:set("signal", xs, signal)
+      chart:set("samples", xs, samples, n)
+    end,
+    draw = function(g)
+      local plot, status = g.split_v("*", 3)
+      g.draw(chart, plot)
+      g.text(status, "frame ", ticks, "  phase ", phase)
+    end,
+  })
+end
+
 workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,
@@ -950,6 +989,14 @@ workloads[#workloads + 1] = {
   warmup = 3000,
   frames = 5000,
   fn = make_layer1_events_workload(),
+  max_alloc_kb = 128,
+}
+
+workloads[#workloads + 1] = {
+  name = "layer1_chart",
+  warmup = 3000,
+  frames = 5000,
+  fn = make_layer1_chart_workload("kgp"),
   max_alloc_kb = 128,
 }
 

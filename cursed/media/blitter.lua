@@ -10,6 +10,14 @@ local RGB_FLAG = cell.Color.FLAG_RGB
 local FX = 65536
 local ALPHA_THRESHOLD = 128
 
+local BYTE_ARRAY = ffi.typeof("uint8_t[?]")
+
+-- Byte arrays are read directly, because a cast allocates in interpreted code.
+local function byte_source(rgba)
+  if ffi.istype(BYTE_ARRAY, rgba) then return rgba end
+  return ffi.cast("const uint8_t *", rgba)
+end
+
 local SEXTANT_GLYPHS = ffi.new("uint8_t[64][4]")
 local SEXTANT_LENGTHS = ffi.new("uint8_t[64]")
 
@@ -193,7 +201,7 @@ function Blitter.halfblock(buffer, rect, rgba, src_w, src_h, opts)
   local sw = to_int(src_w, 0)
   local sh = to_int(src_h, 0)
   if sw <= 0 or sh <= 0 or type(rgba) ~= "cdata" then return false end
-  local ptr = ffi.cast("const uint8_t *", rgba)
+  local ptr = byte_source(rgba)
 
   local rx, ry, cols, rows = resolve_dest_rect(rect, sw, sh, opts)
   if not rx or cols <= 0 or rows <= 0 then return false end
@@ -379,7 +387,7 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
   local sw = to_int(src_w, 0)
   local sh = to_int(src_h, 0)
   if sw <= 0 or sh <= 0 or type(rgba) ~= "cdata" then return false end
-  local ptr = ffi.cast("const uint8_t *", rgba)
+  local ptr = byte_source(rgba)
 
   local rx, ry, cols, rows = resolve_dest_rect(rect, sw, sh, opts)
   if not rx or cols <= 0 or rows <= 0 then return false end

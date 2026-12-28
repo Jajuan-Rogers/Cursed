@@ -1,3 +1,4 @@
+local ChartApi = require("cursed.chart_api")
 local raw = require("cursed.raw")
 local Session = require("cursed.session")
 
@@ -12,5 +13,7 @@ TUI.quit = Session.quit
 TUI.redraw = Session.redraw
 TUI.time = Session.time
 TUI.sleep = Session.sleep
+
+TUI.chart = ChartApi.new
 
 return TUI

@@ -257,6 +257,19 @@ local function lookup_name(name)
   return lookup_bytes(name, 1, #name)
 end
 
+local MAX_PACKED = 0x03FFFFFF
+
+-- Resolves a palette name, "default" or a packed color. Returns nil for anything else.
+local function resolve(color)
+  if type(color) == "number" then
+    if color >= 0 and color <= MAX_PACKED and color == math.floor(color) then return color end
+  elseif type(color) == "string" then
+    if color == "default" then return 0 end
+    return M.colors[color] or lookup_name(color)
+  end
+  return nil
+end
+
 local function install(Color, Style)
   if type(Color) == "table" then
     for i = 1, #M.named do
@@ -312,6 +325,7 @@ M.blink = 0x10
 M.reverse = 0x20
 M.strike = 0x40
 M.lookup = lookup_name
+M.resolve = resolve
 M.lookup_bytes = lookup_bytes
 M.install = install
 M.pack = pack

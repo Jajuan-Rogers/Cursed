@@ -20,7 +20,6 @@ local MAX_CACHED_SIZES = 256
 local DEFAULT_DECIMALS = 2
 -- Keeps coordinate sums within the 32-bit integers used by Layout.
 local MAX_COORD = 1e9
-local MAX_COLOR = 0x03FFFFFF
 local NO_SPACING = { spacing = 0 }
 
 local ATTRS = {
@@ -62,14 +61,9 @@ end
 
 local function resolve_color(color)
   if color == nil then return 0 end
-  if type(color) == "number" then
-    if color >= 0 and color <= MAX_COLOR and color == math.floor(color) then return color end
-  elseif type(color) == "string" then
-    if color == "default" then return 0 end
-    local packed = palette.colors[color] or palette.lookup(color)
-    if packed then return packed end
-  end
-  error("unknown color: " .. tostring(color), 3)
+  local packed = palette.resolve(color)
+  if packed == nil then error("unknown color: " .. tostring(color), 3) end
+  return packed
 end
 
 -- "*" (fill), "2*" (weighted fill) or "30%".

@@ -337,6 +337,8 @@ local function resolve_params(width, height, opts)
   return fmt, id, width, height
 end
 
+local BYTE_ARRAY = ffi.typeof("uint8_t[?]")
+
 local function resolve_data(data, width, height, opts, fmt)
   local explicit_len = opts.byte_size or opts.len or opts.data_len
   if type(data) == "string" then
@@ -353,7 +355,9 @@ local function resolve_data(data, width, height, opts, fmt)
     end
     return ffi.cast("const uint8_t *", data), len
   elseif type(data) == "cdata" then
-    local ptr = ffi.cast("const uint8_t *", data)
+    -- A cast allocates in interpreted code, and byte arrays don't need one.
+    local ptr = data
+    if not ffi.istype(BYTE_ARRAY, data) then ptr = ffi.cast("const uint8_t *", data) end
     local len = explicit_len
     if len == nil then
       local bpp = nil
@@ -467,7 +471,7 @@ local function write_direct(out, sequences, data, width, height, opts)
   local use_tmux = Protocol.should_use_tmux(opts.tmux_mode)
   local template = CONTINUATION[action == "f"][use_tmux]
   local head, head_len, more_at = template.bytes, template.len, template.more_at
-  local buf = ffi.cast("uint8_t *", out.buf)
+  local buf = out.buf
 
   for i = 0, chunk_count - 1 do
     local raw_pos = i * raw_size
