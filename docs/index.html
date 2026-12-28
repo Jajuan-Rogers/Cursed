@@ -1,0 +1,1542 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Cursed — Layer 1 API Reference</title>
+<style>
+  :root{
+    --bg:#0b0f17;
+    --bg-2:#0f1623;
+    --surface:#111827;
+    --surface-2:#0d1420;
+    --hairline:#1e2a3a;
+    --hairline-soft:#16202e;
+    --text:#d6dde8;
+    --muted:#8a99b0;
+    --faint:#5c6b82;
+    --accent:#22d3ee;
+    --accent-soft:rgba(34,211,238,.12);
+    --accent-2:#34d399;
+    --accent-3:#fbbf24;
+    --accent-4:#f472b6;
+    --code-bg:#0a0f18;
+    --code-fg:#e6edf3;
+    --code-line:#0d1420;
+    --inline-code:#0d1420;
+    --scrollbar:#223047;
+    --shadow:0 10px 30px rgba(0,0,0,.35);
+    --kw:#ff7b72; --str:#a5d6ff; --num:#79c0ff; --com:#7a8ba1; --fn:#d2a8ff; --punc:#8b949e;
+    --sig-bg:linear-gradient(180deg,#0d1420,#0a0f18);
+  }
+  html[data-theme="light"]{
+    --bg:#f5f7fa;
+    --bg-2:#eef1f6;
+    --surface:#ffffff;
+    --surface-2:#f9fafc;
+    --hairline:#dfe5ee;
+    --hairline-soft:#e8edf4;
+    --text:#1c2733;
+    --muted:#5b6b80;
+    --faint:#8a97a8;
+    --accent:#0891b2;
+    --accent-soft:rgba(8,145,178,.10);
+    --accent-2:#059669;
+    --accent-3:#b45309;
+    --accent-4:#be185d;
+    --code-bg:#f1f4f9;
+    --code-fg:#1f2a37;
+    --code-line:#e9edf4;
+    --inline-code:#edf1f7;
+    --scrollbar:#c4cdda;
+    --shadow:0 8px 24px rgba(15,23,42,.08);
+    --kw:#d73a49; --str:#0a7ea4; --num:#0550ae; --com:#6e7781; --fn:#8250df; --punc:#57606a;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:var(--bg);color:var(--text);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  ::-webkit-scrollbar{width:11px;height:11px}
+  ::-webkit-scrollbar-thumb{background:var(--scrollbar);border-radius:8px;border:3px solid var(--bg)}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* Top bar */
+  .topbar{
+    position:sticky;top:0;z-index:50;height:56px;
+    display:flex;align-items:center;gap:14px;padding:0 18px;
+    background:color-mix(in srgb,var(--bg) 82%,transparent);
+    backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+    border-bottom:1px solid var(--hairline-soft);
+  }
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;letter-spacing:-.01em}
+  .brand .mark{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#04121a;box-shadow:0 0 0 1px rgba(255,255,255,.08) inset}
+  .pill{font:600 11px/1 ui-monospace,monospace;padding:4px 8px;border-radius:999px;
+    background:var(--accent-soft);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 30%,transparent);letter-spacing:.02em}
+  .topbar .spacer{flex:1}
+  .jump{display:flex;gap:6px;align-items:center}
+  .jump a{font-size:12.5px;color:var(--muted);padding:5px 9px;border-radius:7px;border:1px solid transparent}
+  .jump a:hover{color:var(--text);background:var(--surface);border-color:var(--hairline);text-decoration:none}
+  .iconbtn{
+    display:grid;place-items:center;width:34px;height:34px;border-radius:8px;cursor:pointer;
+    border:1px solid var(--hairline);background:var(--surface);color:var(--text);transition:.15s;
+  }
+  .iconbtn:hover{border-color:var(--accent);color:var(--accent)}
+
+  /* Layout */
+  .layout{display:grid;grid-template-columns:258px minmax(0,1fr)}
+  .sidebar{
+    position:sticky;top:56px;height:calc(100vh - 56px);overflow-y:auto;
+    padding:18px 12px 40px;border-right:1px solid var(--hairline-soft);background:var(--bg-2);
+  }
+  .sidebar .group{margin-bottom:18px}
+  .sidebar .group-title{
+    font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--faint);padding:0 10px;margin:0 0 6px;
+  }
+  .sidebar a{
+    display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;
+    color:var(--muted);font-size:13.5px;border-left:2px solid transparent;
+  }
+  .sidebar a:hover{color:var(--text);background:var(--surface);text-decoration:none}
+  .sidebar a.active{color:var(--accent);background:var(--accent-soft);border-left-color:var(--accent)}
+  .sidebar .tick{font-size:9px;color:var(--faint);margin-left:auto;opacity:.7}
+
+  main{min-width:0;max-width:1080px;padding:34px 46px 120px}
+  @media(max-width:900px){
+    .layout{grid-template-columns:1fr}
+    .sidebar{position:fixed;left:0;top:56px;z-index:40;width:270px;transform:translateX(-105%);
+      transition:transform .22s ease;height:calc(100vh - 56px);box-shadow:var(--shadow)}
+    body.sidebar-open .sidebar{transform:translateX(0)}
+    body.sidebar-open .scrim{display:block}
+    main{padding:24px 18px 100px}
+    .jump{display:none}
+  }
+  .scrim{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:35}
+
+  /* Headings */
+  h1,h2,h3,h4{line-height:1.25;font-weight:700;letter-spacing:-.02em}
+  h1{font-size:30px;margin:0 0 8px}
+  h2{font-size:22px;margin:64px 0 6px;display:flex;align-items:center;gap:10px;scroll-margin-top:76px}
+  h2 .hnum{font:600 12px ui-monospace,monospace;color:var(--accent);background:var(--accent-soft);
+    padding:2px 7px;border-radius:6px}
+  h3{font-size:15px;margin:26px 0 8px;scroll-margin-top:76px}
+  .lede{color:var(--muted);font-size:16px;max-width:70ch}
+  .section-desc{color:var(--muted);margin:2px 0 22px;max-width:80ch}
+
+  /* API cards */
+  .api{
+    border:1px solid var(--hairline);border-radius:12px;background:var(--surface);
+    margin:18px 0;overflow:hidden;scroll-margin-top:76px;
+  }
+  .api-head{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--hairline-soft);
+    background:var(--surface-2)}
+  .api-head h4{margin:0;font-size:16px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-weight:600}
+  .api-head .anchor{margin-left:auto;opacity:0;transition:.15s}
+  .api:hover .anchor{opacity:1}
+  .badge{
+    font:600 10.5px/1 ui-monospace,monospace;padding:3px 8px;border-radius:6px;letter-spacing:.04em;
+    text-transform:uppercase;border:1px solid;
+  }
+  .badge.function{color:var(--accent);background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
+  .badge.method{color:var(--accent-2);background:color-mix(in srgb,var(--accent-2) 12%,transparent);border-color:color-mix(in srgb,var(--accent-2) 35%,transparent)}
+  .badge.callback{color:var(--accent-3);background:color-mix(in srgb,var(--accent-3) 12%,transparent);border-color:color-mix(in srgb,var(--accent-3) 35%,transparent)}
+  .badge.widget{color:var(--accent-4);background:color-mix(in srgb,var(--accent-4) 12%,transparent);border-color:color-mix(in srgb,var(--accent-4) 35%,transparent)}
+  .badge.media{color:#a78bfa;background:rgba(167,139,250,.12);border-color:rgba(167,139,250,.35)}
+  .badge.property{color:var(--muted);background:var(--surface);border-color:var(--hairline)}
+  .api-body{padding:16px 18px}
+  .api-body > p{margin:0 0 12px;color:var(--text)}
+  .sig{
+    margin:0 0 12px;padding:10px 14px;border-radius:9px;background:var(--sig-bg);
+    border:1px solid var(--hairline-soft);font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;
+    color:var(--code-fg);overflow-x:auto;white-space:pre;
+  }
+  .sig .ret{color:var(--accent-2)}
+
+  /* Options tables */
+  table.opt{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0 14px}
+  table.opt th{
+    text-align:left;font:600 11px ui-monospace,monospace;color:var(--faint);
+    padding:7px 10px;border-bottom:1px solid var(--hairline);letter-spacing:.04em;text-transform:uppercase;
+  }
+  table.opt td{padding:7px 10px;border-bottom:1px solid var(--hairline-soft);vertical-align:top}
+  table.opt td:first-child{font-family:ui-monospace,monospace;color:var(--accent);white-space:nowrap}
+  table.opt td.type{font-family:ui-monospace,monospace;color:var(--accent-4);white-space:nowrap}
+  table.opt td.def{font-family:ui-monospace,monospace;color:var(--accent-3);white-space:nowrap}
+  table.opt tr:last-child td{border-bottom:none}
+
+  .note{
+    margin:12px 0;padding:10px 14px;border-radius:9px;font-size:13px;color:var(--muted);
+    background:var(--surface-2);border:1px solid var(--hairline-soft);
+  }
+  .note strong{color:var(--text)}
+  .note.warn{border-color:color-mix(in srgb,var(--accent-3) 35%,transparent);
+    background:color-mix(in srgb,var(--accent-3) 6%,transparent)}
+  .note.ok{border-color:color-mix(in srgb,var(--accent-2) 35%,transparent);
+    background:color-mix(in srgb,var(--accent-2) 6%,transparent)}
+  .returns{font-size:13px;color:var(--muted)}
+  .returns b{color:var(--accent-2)}
+
+  /* Code blocks */
+  .code{margin:14px 0;border:1px solid var(--hairline);border-radius:10px;overflow:hidden;background:var(--code-bg)}
+  .code-head{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--hairline-soft);
+    background:var(--code-line);font-size:11px;color:var(--muted)}
+  .code-head .lang{font:600 10.5px ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+  .code-head .copy{
+    margin-left:auto;font:600 11px ui-monospace,monospace;cursor:pointer;color:var(--muted);
+    border:1px solid var(--hairline);background:transparent;padding:3px 9px;border-radius:6px;transition:.12s;
+  }
+  .code-head .copy:hover{color:var(--accent);border-color:var(--accent)}
+  .code-head .copy.done{color:var(--accent-2);border-color:var(--accent-2)}
+  pre.code-body{margin:0;padding:14px 16px;overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--code-fg)}
+  pre.code-body code{font:inherit}
+  .tok-kw{color:var(--kw)} .tok-str{color:var(--str)} .tok-num{color:var(--num)}
+  .tok-com{color:var(--com);font-style:italic} .tok-fn{color:var(--fn)} .tok-punc{color:var(--punc)}
+  p code,li code,td code{
+    font:12.5px ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--code-fg);
+    background:var(--inline-code);padding:1px 5px;border-radius:5px;border:1px solid var(--hairline-soft);
+  }
+
+  /* Media / SVG frames */
+  .figure{
+    display:grid;gap:18px;margin:22px 0;align-items:start;
+  }
+  .figure.two{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr)}
+  .figure.wide{grid-template-columns:1fr}
+  @media(max-width:860px){.figure.two{grid-template-columns:1fr}}
+  .fig{margin:0}
+  .fig .term{width:100%;height:auto;display:block;border:1px solid var(--hairline);border-radius:10px;background:var(--code-bg)}
+  .fig figcaption{font-size:12.5px;color:var(--muted);margin-top:8px}
+  .fig figcaption b{color:var(--text)}
+
+  /* Examples table */
+  table.ex{width:100%;border-collapse:collapse;font-size:13.5px;margin:14px 0}
+  table.ex th{text-align:left;font:600 11px ui-monospace,monospace;color:var(--faint);padding:9px 12px;
+    border-bottom:1px solid var(--hairline);letter-spacing:.04em;text-transform:uppercase}
+  table.ex td{padding:10px 12px;border-bottom:1px solid var(--hairline-soft);vertical-align:top}
+  table.ex td code{white-space:nowrap}
+  table.ex td.desc{color:var(--muted)}
+  table.ex td.keys{font-size:12.5px;color:var(--muted)}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+  @media(max-width:760px){.grid2{grid-template-columns:1fr}}
+  .mini{border:1px solid var(--hairline);border-radius:10px;background:var(--surface);padding:14px 16px}
+  .mini h5{margin:0 0 8px;font-size:13px}
+  .mini p{margin:0;font-size:13px;color:var(--muted)}
+
+  .kbd{display:inline-block;font:600 11px ui-monospace,monospace;color:var(--text);
+    border:1px solid var(--hairline);border-bottom-width:2px;border-radius:5px;padding:1px 6px;background:var(--surface-2)}
+
+  /* Search overlay */
+  .search-mask{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:60;display:none;backdrop-filter:blur(2px)}
+  .search-box{position:fixed;top:14vh;left:50%;transform:translateX(-50%);width:min(620px,92vw);z-index:61;
+    background:var(--surface);border:1px solid var(--hairline);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
+  .search-box input{width:100%;padding:16px 18px;font-size:16px;color:var(--text);background:transparent;border:none;outline:none}
+  .search-box input::placeholder{color:var(--faint)}
+  .search-results{max-height:52vh;overflow-y:auto;border-top:1px solid var(--hairline-soft)}
+  .search-results a{display:flex;gap:10px;align-items:center;padding:11px 18px;color:var(--text);border-bottom:1px solid var(--hairline-soft)}
+  .search-results a:hover,.search-results a.sel{background:var(--accent-soft);text-decoration:none}
+  .search-results .cat{font:600 10px ui-monospace,monospace;color:var(--faint);text-transform:uppercase;min-width:88px}
+  .search-results .empty{padding:22px;color:var(--muted);text-align:center}
+  .srch-hint{font:600 11px ui-monospace,monospace;color:var(--faint)}
+
+  footer{margin-top:70px;padding-top:20px;border-top:1px solid var(--hairline-soft);color:var(--faint);font-size:12.5px}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2.5" fill="#04121a"/>
+        <path d="M7 9h4M7 13h3M14 9h3M14 13h3" stroke="#22d3ee" stroke-width="1.7" stroke-linecap="round"/>
+        <path d="M7 16.5h10" stroke="#34d399" stroke-width="1.7" stroke-linecap="round"/>
+      </svg>
+    </span>
+    <span>Cursed</span>
+    <span class="pill">v0.8.0</span>
+  </div>
+  <div class="spacer"></div>
+  <nav class="jump" aria-label="Quick jump">
+    <a href="#getting-started">Quickstart</a>
+    <a href="#lifecycle">Lifecycle</a>
+    <a href="#draw-context">Draw&nbsp;Context</a>
+    <a href="#charts">Charts</a>
+    <a href="#widgets">Widgets</a>
+    <a href="#media">Media</a>
+    <a href="#raw">cursed.raw</a>
+  </nav>
+  <button class="iconbtn" id="menuBtn" title="Toggle sidebar" aria-label="Toggle sidebar">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+  <button class="iconbtn" id="searchBtn" title="Search (Ctrl+K or /)" aria-label="Search">
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </button>
+  <button class="iconbtn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme">
+    <svg id="sunIcon" width="17" height="17" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <svg id="moonIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" style="display:none"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+  </button>
+</header>
+
+<div class="scrim" id="scrim"></div>
+
+<div class="layout">
+  <nav class="sidebar" id="sidebar" aria-label="API sections">
+    <div class="group">
+      <div class="group-title">Introduction</div>
+      <a href="#getting-started">Getting Started</a>
+    </div>
+    <div class="group">
+      <div class="group-title">Core</div>
+      <a href="#lifecycle">Application Lifecycle</a>
+      <a href="#draw-context">Draw Context (g)</a>
+      <a href="#input">Input &amp; Modifiers</a>
+      <a href="#performance">Performance &amp; Safety</a>
+    </div>
+    <div class="group">
+      <div class="group-title">Layer 1 API</div>
+      <a href="#charts">Charts</a>
+      <a href="#widgets">Widgets</a>
+      <a href="#media">Media</a>
+    </div>
+    <div class="group">
+      <div class="group-title">Reference</div>
+      <a href="#examples">Examples Gallery</a>
+      <a href="#raw">cursed.raw Escape Hatch</a>
+    </div>
+  </nav>
+
+  <main>
+    <h1>Cursed — Layer 1 API Reference</h1>
+    <p class="lede">An immediate-mode terminal UI engine for LuaJIT 2.1. This page documents the complete public Layer 1 surface — the LÖVE2D-style <code>tui.run</code> API and its widgets, charts, and media — plus the <code>cursed.raw</code> escape hatch.</p>
+
+    <section id="getting-started">
+      <h2><span class="hnum">01</span>Getting Started</h2>
+      <p class="section-desc">Cursed apps follow the LÖVE2D shape: pass callbacks to <code>tui.run</code>. Rects are <strong>1-indexed</strong> (<code>x=1, y=1</code> is the top-left cell), drawing is immediate-mode, and only changed cells are emitted to the terminal.</p>
+
+      <div class="figure two">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 640 330" role="img" aria-label="Quickstart terminal preview">
+            <defs>
+              <linearGradient id="qsHeat" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#0891b2"/><stop offset="1" stop-color="#7c3aed"/>
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="638" height="328" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <rect x="1" y="1" width="638" height="30" rx="12" fill="#161b22"/>
+            <rect x="1" y="19" width="638" height="12" fill="#161b22"/>
+            <circle cx="22" cy="16" r="5" fill="#f85149"/><circle cx="40" cy="16" r="5" fill="#dbab0a"/><circle cx="58" cy="16" r="5" fill="#3fb950"/>
+            <text x="320" y="20" text-anchor="middle" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">luajit app.lua — cursed</text>
+            <text x="18" y="56" font-family="ui-monospace,monospace" font-size="13" fill="#7ee787" font-weight="bold">┌─ Load ──────────────────────────────────────────┐</text>
+            <rect x="18" y="66" width="304" height="64" rx="4" fill="url(#qsHeat)" opacity="0.28"/>
+            <text x="18" y="118" font-family="ui-monospace,monospace" font-size="12" fill="#56d4dd">┌─ Wave ─────────────────────────┐</text>
+            <path d="M26 196 C 60 150 80 210 110 176 S 160 140 190 168 S 250 200 280 150 S 314 130 314 130" fill="none" stroke="#56d4dd" stroke-width="2"/>
+            <text x="18" y="220" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">value: 0.97</text>
+            <text x="18" y="236" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">backend: pixel</text>
+            <rect x="18" y="252" width="304" height="58" rx="4" fill="#0d1117" stroke="#30363d"/>
+            <text x="30" y="276" font-family="ui-monospace,monospace" font-size="12" fill="#d2a8ff">key  q   → quit</text>
+            <text x="30" y="296" font-family="ui-monospace,monospace" font-size="12" fill="#d2a8ff">key  b   → braille backend</text>
+            <rect x="332" y="66" width="290" height="244" rx="4" fill="#0d1117" stroke="#30363d"/>
+            <text x="346" y="90" font-family="ui-monospace,monospace" font-size="12" fill="#f0b429" font-weight="bold">┌─ Status ──────────┐</text>
+            <text x="346" y="114" font-family="ui-monospace,monospace" font-size="12" fill="#c9d1d9">size: 80 x 24</text>
+            <text x="346" y="134" font-family="ui-monospace,monospace" font-size="12" fill="#c9d1d9">fps:  60</text>
+            <text x="346" y="160" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">[00:04.2] pressed q</text>
+            <text x="346" y="180" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">[00:05.0] backend → braille</text>
+            <rect x="18" y="318" width="604" height="6" rx="3" fill="#30363d" opacity="0.5"/>
+          </svg>
+          <figcaption><b>Figure 1.</b> A clean Layer 1 app: header gauge, split panes, a live chart and a status footer.</figcaption>
+        </figure>
+        <figure class="fig">
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+
+local gauge, log, chart
+local xs, ys, phase = {}, {}, 0
+
+tui.run({
+  load = function()
+    gauge = tui.gauge({ ratio = 0.5, label = "CPU", border = "rounded" })
+    log   = tui.console({ title = "Status", border = "rounded" })
+    chart = tui.chart({ x = { min = 1, max = 64 }, y = { min = -1, max = 1 },
+      series = { { name = "wave", kind = "line", color = "cyan" } } })
+  end,
+  update = function(dt)
+    phase = phase + dt
+    for i = 1, 64 do xs[i], ys[i] = i, math.sin(i / 8 + phase) end
+    chart:set("wave", xs, ys, 64)
+  end,
+  draw = function(g)
+    local top, bottom = g.split_v(3, "*")
+    local left, right = g.split_h(top, "50%", "*")
+    g.draw(gauge, g.box(left, "Load"))
+    g.draw(chart, g.box(right, "Wave"))
+    g.draw(log, bottom)
+  end,
+  keypressed = function(key)
+    if key == "q" then tui.quit() end
+    if key == "b" then chart:set_backend("braille") end
+  end,
+  mousemoved = function(x, y) chart:hover(x, y) end,
+})</code></pre>
+          </div>
+          <figcaption><b>Example 1.</b> The minimal <code>tui.run</code> shape that produces Figure 1.</figcaption>
+        </figure>
+      </div>
+
+      <div class="grid2">
+        <div class="mini">
+          <h5>Install &amp; build</h5>
+          <p>Requires LuaJIT 2.1, a C toolchain, and FFmpeg dev libraries. Run <code>make shim</code> to build <code>libmedia_shim.so</code> (Linux) or <code>.dylib</code> (macOS), then <code>luajit app.lua</code> from the repository root. Optional LuaRocks install: <code>luarocks make</code>.</p>
+        </div>
+        <div class="mini">
+          <h5>Module isolation</h5>
+          <p>Every module lives under <code>cursed.*</code>, so a host app may define its own <code>buffer</code> / <code>core.buffer</code> without clashing. Set <code>CURSED_MEDIA_SHIM</code> to override shim discovery; it then fails closed instead of searching.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="lifecycle">
+      <h2><span class="hnum">02</span>Application Lifecycle</h2>
+      <p class="section-desc"><code>tui.run(opts)</code> owns the terminal from start to finish. Every code path — normal quit, a Lua error, <code>SIGINT</code>, or <code>SIGTERM</code> — guarantees a cooked-terminal restore and reverse-order resource teardown.</p>
+
+      <div class="figure wide">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 240" role="img" aria-label="Lifecycle and teardown flow diagram">
+            <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0L7 3L0 6z" fill="#8b949e"/></marker></defs>
+            <rect x="1" y="1" width="958" height="238" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <g font-family="ui-monospace,monospace" font-size="11.5">
+              <rect x="18" y="20" width="132" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="84" y="42" text-anchor="middle" fill="#56d4dd">Terminal init</text>
+              <text x="84" y="58" text-anchor="middle" fill="#8b949e">raw mode · size</text>
+              <rect x="18" y="120" width="132" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="84" y="142" text-anchor="middle" fill="#56d4dd">Capabilities</text>
+              <text x="84" y="158" text-anchor="middle" fill="#8b949e">KGP · mouse · kitty</text>
+              <rect x="18" y="196" width="132" height="32" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="84" y="216" text-anchor="middle" fill="#56d4dd">ImageManager</text>
+              <rect x="196" y="196" width="120" height="32" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="256" y="216" text-anchor="middle" fill="#f0b429">load()</text>
+              <rect x="362" y="120" width="220" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="472" y="140" text-anchor="middle" fill="#f0b429">frame loop</text>
+              <text x="472" y="158" text-anchor="middle" fill="#8b949e">events → update(dt) → draw(g)</text>
+              <rect x="362" y="196" width="220" height="32" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="472" y="216" text-anchor="middle" fill="#f0b429">poll_events · step</text>
+              <rect x="640" y="20" width="150" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="715" y="42" text-anchor="middle" fill="#f85149">quit(reason)</text>
+              <text x="715" y="58" text-anchor="middle" fill="#8b949e">error / SIGINT / quit</text>
+              <rect x="640" y="120" width="150" height="52" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="715" y="140" text-anchor="middle" fill="#f85149">close resources</text>
+              <text x="715" y="158" text-anchor="middle" fill="#8b949e">reverse order</text>
+              <rect x="640" y="196" width="150" height="32" rx="8" fill="#161b22" stroke="#30363d"/>
+              <text x="715" y="216" text-anchor="middle" fill="#f85149">restore terminal</text>
+              <rect x="830" y="120" width="112" height="52" rx="8" fill="#1a2e22" stroke="#3fb950"/>
+              <text x="886" y="140" text-anchor="middle" fill="#7ee787">cooked mode</text>
+              <text x="886" y="158" text-anchor="middle" fill="#7ee787">cursor · alt off</text>
+              <line x1="150" y1="46" x2="196" y2="212" stroke="#8b949e" stroke-width="1.4" marker-end="url(#arr)"/>
+              <line x1="316" y1="212" x2="362" y2="146" stroke="#8b949e" stroke-width="1.4" marker-end="url(#arr)"/>
+              <line x1="582" y1="146" x2="640" y2="146" stroke="#8b949e" stroke-width="1.4" marker-end="url(#arr)"/>
+              <line x1="582" y1="212" x2="640" y2="46" stroke="#f85149" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr)"/>
+              <line x1="790" y1="146" x2="830" y2="146" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arr)"/>
+            </g>
+          </svg>
+          <figcaption><b>Figure 2.</b> Lifecycle flow: capability probe and image-manager init → <code>load()</code> → frame loop → reverse-order close + guaranteed cooked-terminal restore.</figcaption>
+        </figure>
+      </div>
+
+      <div class="api" id="tui.run">
+        <div class="api-head">
+          <span class="badge function">function</span>
+          <h4>tui.run(opts)</h4>
+          <a class="anchor" href="#tui.run">#</a>
+        </div>
+        <div class="api-body">
+          <p>Starts the application and blocks until it exits. <code>opts</code> mixes lifecycle callbacks with configuration options. Only <code>draw</code> is required. When <code>exit ~= false</code> the process terminates with <code>os.exit(code)</code> after the loop ends.</p>
+          <pre class="sig">tui.run(opts)
+--   opts: table of callbacks (load, update, draw, ...) and options below</pre>
+
+          <h4 style="margin-top:18px">Options</h4>
+          <table class="opt">
+            <tr><th>Name</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>target_fps</td><td class="type">number</td><td class="def">60</td><td>Target frames per second, clamped to <code>1..240</code>.</td></tr>
+            <tr><td>auto_redraw</td><td class="type">boolean</td><td class="def">true</td><td>Redraw every frame. Set <code>false</code> and call <code>tui.redraw()</code> on change.</td></tr>
+            <tr><td>mouse</td><td class="type">boolean</td><td class="def">true</td><td>Enable mouse reporting (move events enabled when <code>mousemoved</code> is set).</td></tr>
+            <tr><td>alt_screen</td><td class="type">boolean</td><td class="def">true</td><td>Enter the alternate screen buffer.</td></tr>
+            <tr><td>kitty_keyboard</td><td class="type">boolean</td><td class="def">true</td><td>Enable the Kitty keyboard protocol when supported (full key release events).</td></tr>
+            <tr><td>blitter</td><td class="type">string</td><td class="def">"auto"</td><td>Media/chart blitter: <code>"auto"</code>, <code>"kgp"</code>, <code>"sextant"</code>, <code>"halfblock"</code>.</td></tr>
+            <tr><td>ctrl_c_quits</td><td class="type">boolean</td><td class="def">true</td><td><code>Ctrl+C</code> stops the app with exit code <code>130</code>.</td></tr>
+            <tr><td>exit</td><td class="type">boolean</td><td class="def">true</td><td>If <code>false</code>, return <code>(code, err)</code> instead of calling <code>os.exit</code>.</td></tr>
+            <tr><td>esc_timeout_ms</td><td class="type">number</td><td class="def">25</td><td>Milliseconds to wait before flushing a lone <code>Esc</code> prefix.</td></tr>
+          </table>
+          <p class="returns"><b>Returns:</b> normally nothing (process exits). With <code>exit = false</code>, returns <code>(code, err)</code> where <code>code</code> is the exit code and <code>err</code> a sanitized error string or <code>nil</code>.</p>
+          <div class="note warn"><strong>Advanced keys</strong> (test-injection hooks, any type): <code>terminal</code>, <code>write_fn</code>, <code>renderer</code>, <code>caps</code>, <code>image_manager</code>, <code>image_manager_opts</code>, <code>detect_capabilities</code>, <code>capabilities_opts</code>, <code>capability_timeout_ms</code>, <code>capability_write_fn</code>, <code>capability_poll_fn</code>, <code>poll_fn</code>, <code>colorterm</code>, <code>term</code>, <code>tmux</code>, <code>fd_in</code>, <code>fd_out</code>, <code>rows</code>, <code>cols</code>, <code>close_terminal</code>. Unknown keys are rejected.</div>
+        </div>
+      </div>
+
+      <div class="api" id="callbacks">
+        <div class="api-head">
+          <span class="badge callback">callback</span>
+          <h4>Lifecycle callbacks</h4>
+          <a class="anchor" href="#callbacks">#</a>
+        </div>
+        <div class="api-body">
+          <p>All callbacks are optional except <code>draw</code>. They are invoked by the engine on the main thread.</p>
+          <table class="opt">
+            <tr><th>Callback</th><th>Signature</th><th>Description</th></tr>
+            <tr><td>load</td><td class="type">load()</td><td>Once, after capability probe and renderer setup, before the alt screen.</td></tr>
+            <tr><td>update</td><td class="type">update(dt)</td><td>Once per frame; <code>dt</code> is seconds since last frame (clamped to <code>0.25</code>).</td></tr>
+            <tr><td>draw</td><td class="type">draw(g)</td><td><strong>Required.</strong> Render the frame into the <code>g</code> draw context.</td></tr>
+            <tr><td>keypressed</td><td class="type">keypressed(key, mods)</td><td>Key press / auto-repeat.</td></tr>
+            <tr><td>keyreleased</td><td class="type">keyreleased(key, mods)</td><td>Key release (needs Kitty keyboard protocol).</td></tr>
+            <tr><td>mousepressed</td><td class="type">mousepressed(x, y, button, mods)</td><td>Mouse button down (1-indexed cell coordinates).</td></tr>
+            <tr><td>mousereleased</td><td class="type">mousereleased(x, y, button, mods)</td><td>Mouse button up.</td></tr>
+            <tr><td>mousemoved</td><td class="type">mousemoved(x, y, dx, dy, mods)</td><td>Mouse move / drag; <code>dx, dy</code> are the delta.</td></tr>
+            <tr><td>wheelmoved</td><td class="type">wheelmoved(dx, dy, mods)</td><td>Scroll wheel; up/right are positive (LÖVE convention).</td></tr>
+            <tr><td>resize</td><td class="type">resize(cols, rows)</td><td>Terminal resize (also fires on startup when size changes).</td></tr>
+            <tr><td>quit</td><td class="type">quit(reason)</td><td>Once during teardown; <code>reason</code> is <code>"quit"</code>, <code>"interrupt"</code>, <code>"signal"</code>, <code>"error"</code>, or <code>"closed"</code>.</td></tr>
+          </table>
+          <div class="note ok"><strong>Guarantee:</strong> resources are closed in reverse registration order and the terminal is restored to cooked mode even on errors, <code>SIGINT</code>, and <code>SIGTERM</code>.</div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.quit">
+        <div class="api-head"><span class="badge function">function</span><h4>tui.quit([code])</h4><a class="anchor" href="#tui.quit">#</a></div>
+        <div class="api-body">
+          <p>Ends the app after the current callback returns. <code>code</code> is an integer from <code>0</code> to <code>255</code> (default <code>0</code>). A quit cannot hide a prior failure.</p>
+          <pre class="sig">tui.quit()            -- exit code 0
+tui.quit(2)           -- exit code 2</pre>
+        </div>
+      </div>
+
+      <div class="api" id="tui.redraw">
+        <div class="api-head"><span class="badge function">function</span><h4>tui.redraw()</h4><a class="anchor" href="#tui.redraw">#</a></div>
+        <div class="api-body">
+          <p>Requests a draw on the next frame. Useful when <code>auto_redraw = false</code>. Must be called while a <code>tui.run</code> app is running.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.time">
+        <div class="api-head"><span class="badge function">function</span><h4>tui.time()</h4><a class="anchor" href="#tui.time">#</a></div>
+        <div class="api-body">
+          <p>Returns the current monotonic clock in seconds (usable outside a running app too).</p>
+          <pre class="sig">tui.time()            -- → number, monotonic seconds</pre>
+        </div>
+      </div>
+
+      <div class="api" id="tui.sleep">
+        <div class="api-head"><span class="badge function">function</span><h4>tui.sleep(seconds)</h4><a class="anchor" href="#tui.sleep">#</a></div>
+        <div class="api-body">
+          <p>Sleeps for a non-negative number of seconds. Returns early if a signal is about to end the session.</p>
+          <pre class="sig">tui.sleep(0.018)</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="draw-context">
+      <h2><span class="hnum">03</span>Draw Context (g)</h2>
+      <p class="section-desc">The <code>g</code> table is passed to <code>draw(g)</code> and only valid during that call. It is reused across frames, so drawing does not allocate. Coordinates are 1-indexed cells; the full area is <code>g.area</code>.</p>
+
+      <div class="figure wide">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 300" role="img" aria-label="Draw context layout geometry">
+            <rect x="1" y="1" width="958" height="298" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <text x="18" y="30" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">g.split_v(3, "*") → top (3 rows) + bottom (rest)</text>
+            <rect x="18" y="42" width="924" height="44" fill="#1a2e22" stroke="#3fb950"/>
+            <text x="30" y="70" font-family="ui-monospace,monospace" font-size="12" fill="#7ee787">top   ← g.split_v returns first rect (3 rows)</text>
+            <text x="18" y="106" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">g.split_h(top, "40%", "*") → left (40%) + right (flex)</text>
+            <rect x="18" y="118" width="360" height="120" fill="#161b22" stroke="#56d4dd"/>
+            <text x="30" y="142" font-family="ui-monospace,monospace" font-size="12" fill="#56d4dd">left  ← 40% width</text>
+            <text x="30" y="162" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">g.inset(left, 1) pads inward</text>
+            <rect x="30" y="170" width="336" height="56" fill="#0d1117" stroke="#f0b429" stroke-dasharray="4 3"/>
+            <text x="42" y="192" font-family="ui-monospace,monospace" font-size="12" fill="#f0b429">g.box(inner, "Pane") → border + inner rect</text>
+            <rect x="392" y="118" width="550" height="120" fill="#161b22" stroke="#d2a8ff"/>
+            <text x="404" y="142" font-family="ui-monospace,monospace" font-size="12" fill="#d2a8ff">right ← "*" flex region</text>
+            <text x="404" y="164" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">g.text(rect, "multi", "-", 3.142, "\nnext line")</text>
+            <text x="404" y="186" font-family="ui-monospace,monospace" font-size="12" fill="#c9d1d9">multi-3.142</text>
+            <text x="404" y="208" font-family="ui-monospace,monospace" font-size="12" fill="#c9d1d9">next line</text>
+            <text x="18" y="266" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">sizes: cell count · "*" · "2*" (weighted) · "30%" (percent) — max 8 parts</text>
+            <text x="18" y="286" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">g.area = { x=1, y=1, width=g.width, height=g.height }</text>
+          </svg>
+          <figcaption><b>Figure 3.</b> Nested splits (<code>g.split_v</code> / <code>g.split_h</code>), <code>g.inset</code> padding, <code>g.box</code> borders, and <code>g.text</code> multi-arg formatting.</figcaption>
+        </figure>
+      </div>
+
+      <div class="api" id="g.props">
+        <div class="api-head"><span class="badge property">property</span><h4>g.width · g.height · g.area</h4><a class="anchor" href="#g.props">#</a></div>
+        <div class="api-body">
+          <p>Read-only dimensions and the full-draw rectangle. <code>g.area</code> is <code>{ x = 1, y = 1, width = g.width, height = g.height }</code>. Style state (<code>g.color</code>, <code>g.attr</code>, <code>g.decimals</code>) resets every frame.</p>
+        </div>
+      </div>
+
+      <div class="api" id="g.split_v">
+        <div class="api-head"><span class="badge function">function</span><h4>g.split_v([rect,] s1..s8)</h4><a class="anchor" href="#g.split_v">#</a></div>
+        <div class="api-body">
+          <p>Splits <code>rect</code> (default <code>g.area</code>) vertically, stacking parts top-to-bottom, and returns the resulting rects. Accepts 1 to 8 sizes. <code>g.split_h</code> is the horizontal equivalent.</p>
+          <table class="opt">
+            <tr><th>Size</th><th>Type</th><th>Meaning</th></tr>
+            <tr><td><code>5</code></td><td class="type">number</td><td>Fixed cell count.</td></tr>
+            <tr><td><code>"*"</code></td><td class="type">string</td><td>Flexible, weight 1 (fills remaining space).</td></tr>
+            <tr><td><code>"2*"</code></td><td class="type">string</td><td>Flexible with weight 2.</td></tr>
+            <tr><td><code>"30%"</code></td><td class="type">string</td><td>Percentage of the container (≤ 100).</td></tr>
+          </table>
+          <p class="returns"><b>Returns:</b> one rect per part. More than 8 parts, or a negative/non-finite size, raises an error.</p>
+        </div>
+      </div>
+
+      <div class="api" id="g.split_h">
+        <div class="api-head"><span class="badge function">function</span><h4>g.split_h([rect,] s1..s8)</h4><a class="anchor" href="#g.split_h">#</a></div>
+        <div class="api-body"><p>Horizontal split placing parts left-to-right. Same size grammar and limits as <code>g.split_v</code>.</p></div>
+      </div>
+
+      <div class="api" id="g.inset">
+        <div class="api-head"><span class="badge function">function</span><h4>g.inset(rect, n)</h4><a class="anchor" href="#g.inset">#</a></div>
+        <div class="api-body"><p>Returns <code>rect</code> shrunk by <code>n</code> cells on every side (<code>n</code> must be a finite, non-negative number). The result is clamped to a non-negative size.</p></div>
+      </div>
+
+      <div class="api" id="g.box">
+        <div class="api-head"><span class="badge function">function</span><h4>g.box(rect[, title])</h4><a class="anchor" href="#g.box">#</a></div>
+        <div class="api-body">
+          <p>Draws a border around <code>rect</code> (with an optional <code>title</code> printed into the top border) and returns the inner rect.</p>
+          <pre class="sig">local inner = g.box(rect, "Panel")   -- → rect inside the border</pre>
+        </div>
+      </div>
+
+      <div class="api" id="g.fill">
+        <div class="api-head"><span class="badge function">function</span><h4>g.fill(rect)</h4><a class="anchor" href="#g.fill">#</a></div>
+        <div class="api-body"><p>Fills <code>rect</code> with the current <code>g.color</code> background and attributes.</p></div>
+      </div>
+
+      <div class="api" id="g.text">
+        <div class="api-head"><span class="badge function">function</span><h4>g.text(rect, ...)</h4><a class="anchor" href="#g.text">#</a></div>
+        <div class="api-body">
+          <p>Joins up to <strong>16 values</strong> (strings, numbers, booleans), stopping at the first <code>nil</code>, and writes them into <code>rect</code>, clearing the rest of the rect. Numbers use <code>g.decimals</code>; <code>"\n"</code> starts a new row.</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>g.text(rect, "size: ", g.width, "x", g.height, "\nfps: ", 60.0)</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="g.print">
+        <div class="api-head"><span class="badge function">function</span><h4>g.print(x, y, ...)</h4><a class="anchor" href="#g.print">#</a></div>
+        <div class="api-body"><p>Like <code>g.text</code> but writes at absolute cell coordinates <code>x, y</code> without clearing a rect, joining up to 16 values.</p></div>
+      </div>
+
+      <div class="api" id="g.color">
+        <div class="api-head"><span class="badge function">function</span><h4>g.color([fg[, bg]])</h4><a class="anchor" href="#g.color">#</a></div>
+        <div class="api-body"><p>Sets the current foreground/background color for subsequent drawing. Colors are palette names (e.g. <code>"cyan"</code>, <code>"bright_white"</code>), <code>"default"</code>, or packed 24-bit colors from <code>tui.Color.rgb(r,g,b)</code>. Omitted values reset to terminal defaults.</p></div>
+      </div>
+
+      <div class="api" id="g.attr">
+        <div class="api-head"><span class="badge function">function</span><h4>g.attr([name])</h4><a class="anchor" href="#g.attr">#</a></div>
+        <div class="api-body">
+          <p>Adds a text attribute; attributes accumulate. Calling <code>g.attr()</code> or <code>g.attr("none")</code> clears them.</p>
+          <p>Accepted: <code>bold</code>, <code>dim</code>/<code>faint</code>, <code>italic</code>, <code>underline</code>, <code>blink</code>, <code>reverse</code>/<code>inverse</code>, <code>strike</code>/<code>strikethrough</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="g.decimals">
+        <div class="api-head"><span class="badge function">function</span><h4>g.decimals(n)</h4><a class="anchor" href="#g.decimals">#</a></div>
+        <div class="api-body"><p>Sets digits after the decimal point for non-integer numbers (integer <code>0..6</code>, default <code>2</code>).</p></div>
+      </div>
+
+      <div class="api" id="g.draw">
+        <div class="api-head"><span class="badge function">function</span><h4>g.draw(widget, rect[, state])</h4><a class="anchor" href="#g.draw">#</a></div>
+        <div class="api-body">
+          <p>Renders a widget into the part of <code>rect</code> inside the frame. <code>state</code> is an optional table of widget-specific state (e.g. <code>{ selected = 1 }</code>, <code>{ scroll = n }</code>). Widgets created by the Layer 1 constructors are also plain <code>cursed.raw</code> widgets.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="charts">
+      <h2><span class="hnum">04</span>Charts</h2>
+      <p class="section-desc"><code>tui.chart</code> builds multi-series plots — <code>line</code>, <code>step</code>, <code>area</code>, <code>scatter</code>, <code>histogram</code>, and <code>heatmap</code> — filled from plain Lua tables, with a swappable rendering backend and a mouse crosshair.</p>
+
+      <div class="figure wide">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 330" role="img" aria-label="Multi-backend chart showcase">
+            <rect x="1" y="1" width="958" height="328" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <text x="18" y="30" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">┌─ Telemetry ──────────────────────────────────────────────────┐</text>
+            <defs>
+              <linearGradient id="heatA" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#7c3aed"/><stop offset=".5" stop-color="#0891b2"/><stop offset="1" stop-color="#f0b429"/>
+              </linearGradient>
+            </defs>
+            <rect x="52" y="44" width="560" height="190" fill="url(#heatA)" opacity="0.35"/>
+            <path d="M52 200 C 120 130 160 220 210 150 S 300 90 340 170 S 430 210 470 120 S 560 150 612 90" fill="none" stroke="#56d4dd" stroke-width="2"/>
+            <path d="M52 234 C 120 200 160 244 210 200 S 300 160 340 210 S 430 240 470 180 S 560 200 612 150 L 612 234 Z" fill="#d29922" opacity="0.35"/>
+            <path d="M52 200 C 120 130 160 220 210 150 S 300 90 340 170 S 430 210 470 120 S 560 150 612 90 L 612 234 L 52 234 Z" fill="#d29922" opacity="0.18"/>
+            <g fill="#7ee787">
+              <circle cx="90" cy="176" r="3"/><circle cx="180" cy="140" r="3"/><circle cx="280" cy="120" r="3"/>
+              <circle cx="380" cy="188" r="3"/><circle cx="500" cy="104" r="3"/><circle cx="590" cy="110" r="3"/>
+            </g>
+            <line x1="52" y1="234" x2="612" y2="234" stroke="#8b949e"/>
+            <line x1="52" y1="44" x2="52" y2="234" stroke="#8b949e"/>
+            <line x1="340" y1="44" x2="340" y2="234" stroke="#f0b429" stroke-dasharray="3 3"/>
+            <line x1="52" y1="160" x2="612" y2="160" stroke="#f0b429" stroke-dasharray="3 3"/>
+            <rect x="334" y="150" width="72" height="20" rx="4" fill="#0d1117" stroke="#f0b429"/>
+            <text x="370" y="164" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11" fill="#f0b429">wave=0.52</text>
+            <text x="52" y="252" font-family="ui-monospace,monospace" font-size="11" fill="#8b949e">─ time ──────────────</text>
+            <text x="24" y="150" font-family="ui-monospace,monospace" font-size="11" fill="#8b949e" transform="rotate(-90 24 150)">value</text>
+            <g font-family="ui-monospace,monospace" font-size="11.5">
+              <text x="640" y="60" fill="#56d4dd">─ wave   (line)</text>
+              <text x="640" y="78" fill="#d29922">─ area   (area)</text>
+              <text x="640" y="96" fill="#7ee787">● samples (scatter)</text>
+              <text x="640" y="118" fill="#8b949e">heatmap background</text>
+              <text x="640" y="148" fill="#f0b429">backend: auto (pixel)</text>
+              <text x="640" y="166" fill="#f0b429">cmap: viridis</text>
+            </g>
+          </svg>
+          <figcaption><b>Figure 4a.</b> Multi-series chart with a heatmap underlay, <code>line</code>/<code>area</code>/<code>scatter</code> curves, legend, and hover crosshair readout.</figcaption>
+        </figure>
+      </div>
+
+      <div class="figure wide">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 190" role="img" aria-label="Chart backend comparison strip">
+            <rect x="1" y="1" width="958" height="188" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <g font-family="ui-monospace,monospace" font-size="11">
+              <g>
+                <rect x="14" y="14" width="180" height="120" rx="6" fill="#161b22" stroke="#30363d"/>
+                <text x="104" y="30" text-anchor="middle" fill="#56d4dd">pixel (KGP)</text>
+                <path d="M20 110 C 60 40 90 120 130 60 S 180 90 190 50" fill="none" stroke="#56d4dd" stroke-width="2"/>
+              </g>
+              <g>
+                <rect x="206" y="14" width="180" height="120" rx="6" fill="#161b22" stroke="#30363d"/>
+                <text x="296" y="30" text-anchor="middle" fill="#7ee787">sextant</text>
+                <text x="216" y="60" fill="#7ee787" font-size="20">▀▌▐▀▘▜▛▞▚▄</text>
+                <text x="216" y="92" fill="#7ee787" font-size="20">▖▗▝▛▜▟▙▀▌▄</text>
+                <text x="216" y="124" fill="#7ee787" font-size="20">▙▟▚▞▘▗▖▜▛▄▀</text>
+              </g>
+              <g>
+                <rect x="398" y="14" width="180" height="120" rx="6" fill="#161b22" stroke="#30363d"/>
+                <text x="488" y="30" text-anchor="middle" fill="#d2a8ff">halfblock</text>
+                <text x="408" y="58" fill="#d2a8ff" font-size="14">▀▄▀▄▀▄▀▄▀▄▀▄</text>
+                <text x="408" y="84" fill="#a5d6ff" font-size="14">▄▀▄▀▄▀▄▀▄▀▄▀</text>
+                <text x="408" y="110" fill="#d2a8ff" font-size="14">▀▄▀▄▀▄▀▄▀▄▀▄</text>
+              </g>
+              <g>
+                <rect x="590" y="14" width="180" height="120" rx="6" fill="#161b22" stroke="#30363d"/>
+                <text x="680" y="30" text-anchor="middle" fill="#f0b429">braille</text>
+                <text x="600" y="58" fill="#f0b429" font-size="16">⣀⣠⣤⣶⣿⣾⣷⣧⣇⣀</text>
+                <text x="600" y="86" fill="#f0b429" font-size="16">⣀⣤⣶⣿⣾⣷⣧⣇⣀⣀</text>
+                <text x="600" y="114" fill="#f0b429" font-size="16">⣶⣿⣾⣷⣧⣇⣀⣀⣤⣶</text>
+              </g>
+              <g>
+                <rect x="782" y="14" width="164" height="120" rx="6" fill="#161b22" stroke="#30363d"/>
+                <text x="864" y="30" text-anchor="middle" fill="#8b949e">ascii</text>
+                <text x="792" y="58" fill="#8b949e" font-size="14">....,---,,,...,</text>
+                <text x="792" y="84" fill="#8b949e" font-size="14">--....,.,---..,</text>
+                <text x="792" y="110" fill="#8b949e" font-size="14">,----,..,...,-.</text>
+              </g>
+            </g>
+          </svg>
+          <figcaption><b>Figure 4b.</b> Five rendering backends side by side: <code>pixel</code> (KGP), <code>sextant</code>, <code>halfblock</code>, <code>braille</code>, and <code>ascii</code>.</figcaption>
+        </figure>
+      </div>
+
+      <div class="api" id="tui.chart">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.chart(opts)</h4><a class="anchor" href="#tui.chart">#</a></div>
+        <div class="api-body">
+          <p>Creates a chart. Series are drawn — and listed in the legend — in array order. A chart created before <code>tui.run</code> is adopted by its first draw; it is automatically closed when the session ends.</p>
+          <pre class="sig">local chart = tui.chart({ title, x, y, series, grid, legend, backend, colormap })</pre>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>title</td><td class="type">string</td><td class="def">nil</td><td>Optional chart title.</td></tr>
+            <tr><td>x</td><td class="type">table</td><td class="def">nil</td><td>Axis: <code>{ label, min, max }</code> (<code>min</code>/<code>max</code> must both be set).</td></tr>
+            <tr><td>y</td><td class="type">table</td><td class="def">nil</td><td>Axis: <code>{ label, min, max }</code>.</td></tr>
+            <tr><td>series</td><td class="type">table</td><td class="def">{}</td><td>Array of series tables (see below). Max <code>64</code>.</td></tr>
+            <tr><td>grid</td><td class="type">boolean</td><td class="def">true</td><td>Draw the grid.</td></tr>
+            <tr><td>legend</td><td class="type">boolean</td><td class="def">true</td><td>Draw the legend.</td></tr>
+            <tr><td>backend</td><td class="type">string</td><td class="def">"auto"</td><td><code>auto</code>, <code>pixel</code>, <code>kgp</code>, <code>sextant</code>, <code>halfblock</code>, <code>braille</code>, <code>ascii</code>.</td></tr>
+            <tr><td>colormap</td><td class="type">string</td><td class="def">"viridis"</td><td><code>viridis</code>, <code>magma</code>, <code>plasma</code>, <code>inferno</code>, <code>grayscale</code>.</td></tr>
+          </table>
+
+          <h4 style="margin-top:16px">Series kinds &amp; keys</h4>
+          <table class="opt">
+            <tr><th>Kind</th><th>Keys</th><th>Notes</th></tr>
+            <tr><td><code>line</code></td><td class="type">name, kind, color, alpha</td><td>Default kind. <code>alpha</code> is 0..255.</td></tr>
+            <tr><td><code>step</code></td><td class="type">name, kind, color, alpha</td><td>Step plot.</td></tr>
+            <tr><td><code>area</code></td><td class="type">name, kind, color, alpha, baseline</td><td>Filled area down to <code>baseline</code>.</td></tr>
+            <tr><td><code>scatter</code></td><td class="type">name, kind, color, alpha, marker, size</td><td><code>marker</code>: dot, cross, x, diamond, circle, square.</td></tr>
+            <tr><td><code>histogram</code></td><td class="type">name, kind, color, alpha, baseline, bar_width</td><td>Vertical bars.</td></tr>
+            <tr><td><code>heatmap</code></td><td class="type">name, kind, colormap, min, max</td><td>Cell grid; use <code>set_cells</code>.</td></tr>
+          </table>
+          <div class="note">Every series needs a non-empty <code>name</code>. Names must be unique. NaN / ±Inf samples render as a gap.</div>
+        </div>
+      </div>
+
+      <div class="api" id="chart.set">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:set(name, ys) · chart:set(name, xs, ys[, n])</h4><a class="anchor" href="#chart.set">#</a></div>
+        <div class="api-body">
+          <p>Sets samples for a non-heatmap series. With only <code>ys</code>, x is <code>1..#ys</code>. With <code>xs, ys</code>, <code>n</code> reads the first <code>n</code> samples so larger tables can be reused. Nothing changes if an argument is rejected.</p>
+          <pre class="sig">chart:set("wave", ys)
+chart:set("wave", xs, ys, 64)   -- → self</pre>
+          <p class="returns"><b>Returns:</b> <code>self</code>. Max <code>2^20</code> samples per series.</p>
+        </div>
+      </div>
+
+      <div class="api" id="chart.set_cells">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:set_cells(name, rows)</h4><a class="anchor" href="#chart.set_cells">#</a></div>
+        <div class="api-body">
+          <p>Sets a heatmap series from <code>rows</code> — an array of equally long rows, the first at the top. Max <code>2^22</code> cells.</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>chart:set_cells("heat", {
+  { 0.1, 0.5, 0.9 },
+  { 0.2, 0.7, 0.3 },
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="chart.hover">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:hover(x, y)</h4><a class="anchor" href="#chart.hover">#</a></div>
+        <div class="api-body">
+          <p>Points the crosshair at screen cell <code>x, y</code> (as passed to <code>mousemoved</code>). It is hidden when called with no arguments or when the point is outside the plot area.</p>
+          <pre class="sig">chart:hover(x, y)      -- show
+chart:hover()          -- hide</pre>
+        </div>
+      </div>
+
+      <div class="api" id="chart.set_backend">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:set_backend(name)</h4><a class="anchor" href="#chart.set_backend">#</a></div>
+        <div class="api-body"><p>Switches the rendering backend (<code>auto</code>, <code>pixel</code>, <code>kgp</code>, <code>sextant</code>, <code>halfblock</code>, <code>braille</code>, <code>ascii</code>). Returns <code>self</code>.</p></div>
+      </div>
+
+      <div class="api" id="chart.set_colormap">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:set_colormap(name)</h4><a class="anchor" href="#chart.set_colormap">#</a></div>
+        <div class="api-body"><p>Sets the colormap applied to every series created without its own. Returns <code>self</code>.</p></div>
+      </div>
+
+      <div class="api" id="chart.active_backend">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:active_backend()</h4><a class="anchor" href="#chart.active_backend">#</a></div>
+        <div class="api-body"><p>Returns the backend the last draw actually used (what <code>"auto"</code> resolved to), or <code>nil</code> before the first draw.</p></div>
+      </div>
+
+      <div class="api" id="chart.raw">
+        <div class="api-head"><span class="badge method">method</span><h4>chart:raw()</h4><a class="anchor" href="#chart.raw">#</a></div>
+        <div class="api-body"><p>Returns the underlying <code>cursed.raw</code> Chart object behind this Layer 1 chart.</p></div>
+      </div>
+    </section>
+
+    <section id="widgets">
+      <h2><span class="hnum">05</span>Widgets</h2>
+      <p class="section-desc">Ten Layer 1 constructors, all created once (usually in <code>load</code>) and drawn with <code>g.draw(widget, rect)</code>. Every bordered widget shares <code>title</code>, <code>border</code>, and <code>border_style</code>.</p>
+
+      <div class="figure wide">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 330" role="img" aria-label="Widgets gallery dashboard">
+            <rect x="1" y="1" width="958" height="328" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <g font-family="ui-monospace,monospace" font-size="11">
+              <rect x="14" y="14" width="460" height="40" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="26" y="30" fill="#56d4dd">tabs      </text><text x="90" y="30" fill="#d2a8ff">[Chart]</text><text x="140" y="30" fill="#8b949e">| Log | Input</text>
+              <text x="26" y="46" fill="#8b949e">divider "|" · padding · selected</text>
+
+              <rect x="14" y="64" width="220" height="150" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="26" y="80" fill="#7ee787">list</text>
+              <text x="26" y="98" fill="#c9d1d9">  • alpha</text>
+              <text x="26" y="114" fill="#f0b429">▸ beta   (selected)</text>
+              <text x="26" y="130" fill="#c9d1d9">  • gamma</text>
+              <text x="26" y="146" fill="#c9d1d9">  • delta</text>
+
+              <rect x="246" y="64" width="228" height="150" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="258" y="80" fill="#7ee787">table</text>
+              <text x="258" y="98" fill="#8b949e">header_style bold</text>
+              <text x="258" y="114" fill="#d2a8ff">┌ Name     │ Value ┐</text>
+              <text x="258" y="130" fill="#c9d1d9">│ FPS      │ 60.0  │</text>
+              <text x="258" y="146" fill="#c9d1d9">│ Blitter  │ auto  │</text>
+              <text x="258" y="162" fill="#c9d1d9">│ Chart    │ pixel │</text>
+
+              <rect x="486" y="14" width="460" height="40" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="498" y="30" fill="#56d4dd">paragraph</text><text x="568" y="30" fill="#8b949e">wrap=false · align=left</text>
+              <text x="498" y="46" fill="#8b949e">"Multi-line\nscroll_y"</text>
+
+              <rect x="486" y="64" width="220" height="90" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="498" y="80" fill="#7ee787">gauge  (0.72)</text>
+              <text x="498" y="100" fill="#56d4dd">[██████████████░░░░░]</text>
+              <text x="498" y="120" fill="#8b949e">label · ratio · set_ratio</text>
+
+              <rect x="718" y="64" width="228" height="90" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="730" y="80" fill="#7ee787">sparkline / barchart</text>
+              <text x="730" y="96" fill="#d2a8ff">▁▂▃▅▇█▆▄▂▁  (spark)</text>
+              <text x="730" y="116" fill="#f0b429">▅ ▆ █ ▄ ▃ █  (bars)</text>
+
+              <rect x="486" y="164" width="220" height="50" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="498" y="180" fill="#7ee787">canvas</text>
+              <text x="498" y="198" fill="#8b949e">point · line · circle · label</text>
+
+              <rect x="718" y="164" width="228" height="50" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="730" y="180" fill="#7ee787">progress</text>
+              <text x="730" y="198" fill="#8b949e">⠋ loading  42%  [▮▮▮▮▯▯▯]</text>
+
+              <rect x="14" y="224" width="928" height="90" rx="5" fill="#161b22" stroke="#30363d"/>
+              <text x="26" y="240" fill="#7ee787">console</text>
+              <text x="26" y="258" fill="#8b949e">[00:01.2] loaded</text>
+              <text x="26" y="274" fill="#8b949e">[00:01.5] key q</text>
+              <text x="26" y="290" fill="#8b949e">[00:02.0] backend → braille</text>
+              <text x="26" y="306" fill="#8b949e">print(...) · clear() · { scroll = n }</text>
+            </g>
+          </svg>
+          <figcaption><b>Figure 5.</b> All ten Layer 1 widgets on one dashboard: <code>list</code>, <code>table</code>, <code>tabs</code>, <code>paragraph</code>, <code>gauge</code>, <code>sparkline</code>, <code>barchart</code>, <code>canvas</code>, <code>progress</code>, <code>console</code>.</figcaption>
+        </figure>
+      </div>
+
+      <div class="api" id="widgets.shared">
+        <div class="api-head"><span class="badge property">shared options</span><h4>Block options (bordered widgets)</h4><a class="anchor" href="#widgets.shared">#</a></div>
+        <div class="api-body">
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>title</td><td class="type">string</td><td class="def">nil</td><td>Optional title (implies a border).</td></tr>
+            <tr><td>border</td><td class="type">bool|string</td><td class="def">title~=nil</td><td><code>true</code>/<code>false</code>, or <code>"plain"</code>, <code>"rounded"</code>, <code>"double"</code>, <code>"thick"</code>.</td></tr>
+            <tr><td>border_style</td><td class="type">style</td><td class="def">nil</td><td>Style <code>{ fg, bg, attrs }</code> for the border.</td></tr>
+          </table>
+          <p class="returns">A <code>style</code> is a color string, or <code>{ fg = color, bg = color, attrs = "bold" | {"bold", ...} }</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.list">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.list(opts)</h4><a class="anchor" href="#tui.list">#</a></div>
+        <div class="api-body">
+          <p>Selectable list. <code>tui.list({"a","b"})</code> or <code>tui.list({ items = ..., selected = 1 })</code>. Items are copied; use <code>list:set_items</code> to change them. <code>g.draw(list, rect, state)</code> keeps the selection in <code>state.selected</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>items</td><td class="type">table</td><td class="def">{}</td><td>Array of strings or <code>{ text, style }</code>.</td></tr>
+            <tr><td>selected</td><td class="type">integer</td><td class="def">1</td><td>Initial selection index (≥ 1).</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>highlight_style</td><td class="type">style</td><td class="def">reverse</td><td>Selected row style (default <code>{ attrs = "reverse" }</code>).</td></tr>
+            <tr><td>highlight_symbol</td><td class="type">string</td><td class="def">nil</td><td>Symbol prefixing the selected row.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Method:</b> <code>list:set_items(items)</code> returns <code>self</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.table">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.table(opts)</h4><a class="anchor" href="#tui.table">#</a></div>
+        <div class="api-body">
+          <p>Tabular data. Rows are copied; use <code>table:set_rows</code>. Widths use the <code>g.split_h</code> size grammar (<code>5</code>, <code>"*"</code>, <code>"2*"</code>, <code>"30%"</code>).</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>header</td><td class="type">table</td><td class="def">nil</td><td>Header row cells.</td></tr>
+            <tr><td>rows</td><td class="type">table</td><td class="def">{}</td><td>Array of row arrays (strings or <code>{ text, style }</code>).</td></tr>
+            <tr><td>widths</td><td class="type">table</td><td class="def">nil</td><td>Column widths (split size grammar).</td></tr>
+            <tr><td>spacing</td><td class="type">integer</td><td class="def">0</td><td>Column spacing.</td></tr>
+            <tr><td>selected</td><td class="type">integer</td><td class="def">1</td><td>Initial selection.</td></tr>
+            <tr><td>style / header_style / highlight_style</td><td class="type">style</td><td class="def">—</td><td>Header defaults to <code>{ attrs = "bold" }</code>, highlight to <code>{ attrs = "reverse" }</code>.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Method:</b> <code>table:set_rows(rows)</code> returns <code>self</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.tabs">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.tabs(opts)</h4><a class="anchor" href="#tui.tabs">#</a></div>
+        <div class="api-body">
+          <p>Tab bar. <code>tui.tabs({"One","Two"})</code> or with options. Assign <code>tabs.selected</code> to switch.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>titles</td><td class="type">table</td><td class="def">{}</td><td>Array of tab titles.</td></tr>
+            <tr><td>selected</td><td class="type">integer</td><td class="def">1</td><td>Selected tab index.</td></tr>
+            <tr><td>divider</td><td class="type">string</td><td class="def">nil</td><td>Divider between tabs.</td></tr>
+            <tr><td>padding</td><td class="type">integer</td><td class="def">0</td><td>Padding around labels.</td></tr>
+            <tr><td>style / highlight_style</td><td class="type">style</td><td class="def">—</td><td>Highlight defaults to reverse.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Method:</b> <code>tabs:set_titles(titles)</code> returns <code>self</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.paragraph">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.paragraph(text | opts)</h4><a class="anchor" href="#tui.paragraph">#</a></div>
+        <div class="api-body">
+          <p>Wrapped, aligned, scrollable text. Text has <code>"\n"</code>, or is an array of lines — each line text, <code>{ text, style }</code>, or an array of those. Assign <code>paragraph.scroll_y</code> to scroll.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>text</td><td class="type">string|table</td><td class="def">nil</td><td>Text content.</td></tr>
+            <tr><td>wrap</td><td class="type">boolean</td><td class="def">false</td><td>Wrap at the rect width.</td></tr>
+            <tr><td>align</td><td class="type">string</td><td class="def">nil</td><td><code>left</code>, <code>center</code>, <code>right</code>.</td></tr>
+            <tr><td>scroll</td><td class="type">integer</td><td class="def">0</td><td>Initial <code>scroll_y</code>.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Method:</b> <code>paragraph:set_text(text)</code> returns <code>self</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.gauge">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.gauge(ratio | opts)</h4><a class="anchor" href="#tui.gauge">#</a></div>
+        <div class="api-body">
+          <p>A filled ratio bar. <code>tui.gauge(0.5)</code> or with options. Use <code>gauge:set_ratio(0..1)</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>ratio</td><td class="type">number</td><td class="def">0</td><td>Fill ratio (0..1).</td></tr>
+            <tr><td>label</td><td class="type">string</td><td class="def">nil</td><td>Optional label.</td></tr>
+            <tr><td>style / gauge_style / label_style</td><td class="type">style</td><td class="def">—</td><td>Base, bar, and label styles.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Method:</b> <code>gauge:set_ratio(ratio)</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.sparkline">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.sparkline(data | opts)</h4><a class="anchor" href="#tui.sparkline">#</a></div>
+        <div class="api-body">
+          <p>Tiny line graph. <code>tui.sparkline({1,2,3})</code> or with options. The data table is read on every draw.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>data</td><td class="type">table</td><td class="def">{}</td><td>Array of numbers.</td></tr>
+            <tr><td>max</td><td class="type">number</td><td class="def">0</td><td>Scale maximum.</td></tr>
+            <tr><td>direction</td><td class="type">string</td><td class="def">nil</td><td><code>ltr</code> or <code>rtl</code>.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="api" id="tui.barchart">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.barchart(bars | opts)</h4><a class="anchor" href="#tui.barchart">#</a></div>
+        <div class="api-body">
+          <p>Bar chart. Bars are numbers or <code>{ label, value, style }</code>; they are copied — assign <code>barchart.bars[i].value</code> or use <code>set_bars</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>bars</td><td class="type">table</td><td class="def">{}</td><td>Array of numbers or bar tables.</td></tr>
+            <tr><td>bar_width</td><td class="type">integer</td><td class="def">1</td><td>Bar width in cells.</td></tr>
+            <tr><td>bar_gap</td><td class="type">integer</td><td class="def">0</td><td>Gap between bars.</td></tr>
+            <tr><td>max</td><td class="type">number</td><td class="def">0</td><td>Scale maximum.</td></tr>
+            <tr><td>direction</td><td class="type">string</td><td class="def">nil</td><td><code>vertical</code> or <code>horizontal</code>.</td></tr>
+            <tr><td>style / value_style / label_style</td><td class="type">style</td><td class="def">—</td><td>Bar, value, and label styles.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Method:</b> <code>barchart:set_bars(bars)</code> returns <code>self</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="tui.canvas">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.canvas(draw | opts)</h4><a class="anchor" href="#tui.canvas">#</a></div>
+        <div class="api-body">
+          <p>Vector canvas. <code>tui.canvas(function(c) ... end)</code> or with <code>opts.draw</code>. Both axes default to <code>0..1</code>; coordinates are canvas units with y pointing up. The painter <code>c</code> exposes:</p>
+          <table class="opt">
+            <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
+            <tr><td>point</td><td class="type">c:point(x, y, color)</td><td>Single point.</td></tr>
+            <tr><td>line</td><td class="type">c:line(x1, y1, x2, y2, color)</td><td>Line segment.</td></tr>
+            <tr><td>rect</td><td class="type">c:rect(x, y, w, h, color)</td><td>Rectangle.</td></tr>
+            <tr><td>circle</td><td class="type">c:circle(x, y, r, color)</td><td>Circle.</td></tr>
+            <tr><td>polyline</td><td class="type">c:polyline(xs, ys, count, color)</td><td>Polyline through <code>count</code> points.</td></tr>
+            <tr><td>label</td><td class="type">c:label(x, y, text, color)</td><td>Text label.</td></tr>
+          </table>
+          <p class="returns"><b>Options:</b> <code>x = { min, max }</code>, <code>y = { min, max }</code>, <code>draw</code>, <code>style</code>, plus block options.</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>tui.canvas({ x = { min = 0, max = 10 }, y = { min = -1, max = 1 },
+  draw = function(c)
+    c:line(0, 0, 10, 0, "cyan")
+    c:circle(5, 0.5, 1.0, "orange")
+    c:label(0, 0.8, "sin", "spring_green")
+  end })</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.progress">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.progress(opts)</h4><a class="anchor" href="#tui.progress">#</a></div>
+        <div class="api-body">
+          <p>Progress bar. Without <code>total</code> the bar is indeterminate. Use <code>progress:update(delta)</code>, <code>progress:set_completed(value)</code>, and <code>progress:finish()</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>total</td><td class="type">number</td><td class="def">0</td><td>Total units (0 → indeterminate).</td></tr>
+            <tr><td>completed</td><td class="type">number</td><td class="def">0</td><td>Completed units.</td></tr>
+            <tr><td>label</td><td class="type">string</td><td class="def">nil</td><td>Description text.</td></tr>
+            <tr><td>width</td><td class="type">integer</td><td class="def">0</td><td>Bar width.</td></tr>
+            <tr><td>unit</td><td class="type">string</td><td class="def">nil</td><td>Unit suffix.</td></tr>
+            <tr><td>ascii</td><td class="type">boolean</td><td class="def">false</td><td>ASCII-only rendering.</td></tr>
+            <tr><td>spinner</td><td class="type">bool|string</td><td class="def">true</td><td>Spinner preset name (e.g. <code>"dots"</code>).</td></tr>
+            <tr><td>columns</td><td class="type">table</td><td class="def">nil</td><td>Column subset of <code>spinner</code>, <code>description</code>, <code>bar</code>, <code>percentage</code>, <code>count</code>, <code>speed</code>, <code>eta</code>.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="api" id="tui.console">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.console(opts)</h4><a class="anchor" href="#tui.console">#</a></div>
+        <div class="api-body">
+          <p>A log pane showing its newest lines. <code>print(...)</code> joins arguments with spaces (like Lua's <code>print</code>); <code>"\n"</code> starts a new line and tabs become spaces. <code>g.draw(console, rect, { scroll = n })</code> shows lines from <code>n</code> further up.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>max_lines</td><td class="type">integer</td><td class="def">1000</td><td>Retained lines (max 65536).</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>console:print(...)</code> and <code>console:clear()</code>, both returning <code>self</code>.</p>
+          <div class="note"><strong>Note:</strong> <code>tui.console</code> is also the default <code>cursed.raw</code> console instance that prints to stdout. Calling it — <code>tui.console(opts)</code> — creates a Layer 1 log pane.</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="media">
+      <h2><span class="hnum">06</span>Media</h2>
+      <p class="section-desc">Images and videos belong to the running session, which closes them when it ends for any reason. Decoding files needs the media shim; the media blitter is chosen at startup via the <code>blitter</code> option.</p>
+
+      <div class="figure wide">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 300" role="img" aria-label="Media and Kitty graphics preview">
+            <rect x="1" y="1" width="958" height="298" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <defs>
+              <linearGradient id="kgpImg" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#22d3ee"/><stop offset=".5" stop-color="#7c3aed"/><stop offset="1" stop-color="#34d399"/>
+              </linearGradient>
+            </defs>
+            <rect x="18" y="26" width="420" height="180" rx="6" fill="url(#kgpImg)" opacity="0.85"/>
+            <text x="228" y="112" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" fill="#04121a" font-weight="bold">KGP t=s · shared memory</text>
+            <text x="228" y="132" text-anchor="middle" font-family="ui-monospace,monospace" font-size="12" fill="#04121a">RGBA zero-copy</text>
+            <text x="18" y="226" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">video:play() / :pause() / :toggle() / :seek() / :position()</text>
+            <text x="18" y="244" font-family="ui-monospace,monospace" font-size="12" fill="#8b949e">image:set_pixel() / :get_pixel() / :fill() / :fill_fn()</text>
+            <text x="18" y="268" font-family="ui-monospace,monospace" font-size="12" fill="#3fb950">auto SHM cleanup: d=A on teardown · unlink /dev/shm/lt_*</text>
+            <g font-family="ui-monospace,monospace" font-size="11">
+              <rect x="452" y="26" width="490" height="120" rx="6" fill="#161b22" stroke="#30363d"/>
+              <text x="464" y="46" fill="#d2a8ff">blitter fallback (sextant / halfblock)</text>
+              <text x="464" y="68" fill="#7ee787" font-size="16">▀▌▐▘▜▛▞▚▄▖▗▝▛▜▟▙</text>
+              <text x="464" y="96" fill="#a5d6ff" font-size="16">▄▀▄▀▄▀▄▀▄▀▄▀▄▀</text>
+              <text x="464" y="124" fill="#7ee787" font-size="16">▙▟▚▞▘▗▖▜▛▄▀▌▐▄</text>
+              <rect x="452" y="158" width="490" height="48" rx="6" fill="#161b22" stroke="#30363d"/>
+              <text x="464" y="178" fill="#8b949e">⏮ h/l seek 5s   ⏯ space pause   ⏹ r restart   00:12 / 01:34</text>
+              <rect x="464" y="186" width="300" height="8" rx="4" fill="#30363d"/><rect x="464" y="186" width="96" height="8" rx="4" fill="#56d4dd"/>
+              <rect x="452" y="226" width="490" height="52" rx="6" fill="#161b22" stroke="#30363d"/>
+              <text x="464" y="246" fill="#8b949e">tui.image(path) · tui.image.blank(w, h) · tui.video(path)</text>
+              <text x="464" y="264" fill="#8b949e">CURSED_MEDIA_SHIM → fail-closed shim override</text>
+            </g>
+          </svg>
+          <figcaption><b>Figure 6.</b> KGP shared-memory playback with blitter fallback, playback controls, and automatic SHM cleanup.</figcaption>
+        </figure>
+      </div>
+
+      <div class="api" id="tui.image">
+        <div class="api-head"><span class="badge media">media</span><h4>tui.image(path, opts) · tui.image.blank(w, h, opts)</h4><a class="anchor" href="#tui.image">#</a></div>
+        <div class="api-body">
+          <p>Decodes an image file, or starts with transparent pixels via <code>tui.image.blank</code>. Accepts <code>(path, opts)</code> or a single table with <code>opts.path</code>. Fields: <code>width</code>, <code>height</code>. Pixels are 1-indexed from the top-left; channels are 0..255 with opaque alpha by default.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>path</td><td class="type">string</td><td class="def">—</td><td>File path (required for <code>tui.image</code>).</td></tr>
+            <tr><td>width / height</td><td class="type">integer</td><td class="def">source</td><td>Optional decode size (1..<code>Decoder.MAX_DIM</code>).</td></tr>
+            <tr><td>fit</td><td class="type">string</td><td class="def">"contain"</td><td><code>contain</code> or <code>stretch</code>.</td></tr>
+            <tr><td>z</td><td class="type">number</td><td class="def">nil</td><td>KGP z-index (−2^31..2^31−1).</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <table class="opt">
+            <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
+            <tr><td>set_pixel</td><td class="type">image:set_pixel(x, y, r, g, b[, a])</td><td>Sets one pixel; out-of-bounds ignored.</td></tr>
+            <tr><td>get_pixel</td><td class="type">image:get_pixel(x, y)</td><td>Returns <code>r, g, b, a</code>, or <code>nil</code> outside.</td></tr>
+            <tr><td>fill</td><td class="type">image:fill(r, g, b[, a])</td><td>Fills every pixel.</td></tr>
+            <tr><td>fill_fn</td><td class="type">image:fill_fn(fn)</td><td>Sets each pixel from <code>fn(x, y)</code> → <code>r, g, b[, a]</code>.</td></tr>
+            <tr><td>close</td><td class="type">image:close()</td><td>Frees the image before the session ends (auto too).</td></tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="api" id="tui.video">
+        <div class="api-head"><span class="badge media">media</span><h4>tui.video(path, opts)</h4><a class="anchor" href="#tui.video">#</a></div>
+        <div class="api-body">
+          <p>Plays a video (with <code>loop = true</code> by default) while it is drawn. Fields: <code>width</code>, <code>height</code>, <code>duration</code>, <code>fps</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>path</td><td class="type">string</td><td class="def">—</td><td>File path.</td></tr>
+            <tr><td>loop</td><td class="type">boolean</td><td class="def">true</td><td>Loop playback.</td></tr>
+            <tr><td>playing</td><td class="type">boolean</td><td class="def">true</td><td>Start playing.</td></tr>
+            <tr><td>fit / z / title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Same as <code>tui.image</code>.</td></tr>
+          </table>
+          <table class="opt">
+            <tr><th>Method</th><th>Signature</th><th>Description</th></tr>
+            <tr><td>is_playing</td><td class="type">video:is_playing()</td><td>Returns playing state.</td></tr>
+            <tr><td>play</td><td class="type">video:play()</td><td>Play (restarts if at end).</td></tr>
+            <tr><td>pause</td><td class="type">video:pause()</td><td>Pause.</td></tr>
+            <tr><td>toggle</td><td class="type">video:toggle()</td><td>Toggle play/pause.</td></tr>
+            <tr><td>position</td><td class="type">video:position()</td><td>Seconds from the start.</td></tr>
+            <tr><td>seek</td><td class="type">video:seek(seconds)</td><td>Seek; returns <code>true</code>, or <code>false, err</code>.</td></tr>
+            <tr><td>last_error</td><td class="type">video:last_error()</td><td>Error that stopped playback, or <code>nil</code>.</td></tr>
+            <tr><td>close</td><td class="type">video:close()</td><td>Closes the decoder (auto too).</td></tr>
+          </table>
+          <div class="note warn"><strong>Security:</strong> media decoding restricts to the FFmpeg <code>file</code> protocol whitelist by default. Override the shim via <code>CURSED_MEDIA_SHIM</code>, which fails closed if it points to an invalid library.</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="input">
+      <h2><span class="hnum">07</span>Input &amp; Modifiers</h2>
+      <p class="section-desc">Keyboard and mouse events are dispatched to callbacks. The shared <code>mods</code> table describes held modifiers.</p>
+
+      <div class="api" id="mods">
+        <div class="api-head"><span class="badge property">property</span><h4>The mods table</h4><a class="anchor" href="#mods">#</a></div>
+        <div class="api-body">
+          <table class="opt">
+            <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+            <tr><td>ctrl</td><td class="type">boolean</td><td>Control held.</td></tr>
+            <tr><td>alt</td><td class="type">boolean</td><td>Alt held.</td></tr>
+            <tr><td>shift</td><td class="type">boolean</td><td>Shift held.</td></tr>
+            <tr><td>super</td><td class="type">boolean</td><td>Super/Windows/Command held.</td></tr>
+            <tr><td>is_repeat</td><td class="type">boolean</td><td>This key event is an auto-repeat.</td></tr>
+          </table>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>keypressed = function(key, mods)
+  if mods.ctrl and key == "c" then tui.quit() end
+  local s = ""
+  if mods.ctrl  then s = s .. "ctrl+"  end
+  if mods.alt   then s = s .. "alt+"   end
+  if mods.shift then s = s .. "shift+" end
+  if mods.super then s = s .. "super+" end
+  log:print(s .. key, mods.is_repeat and "(repeat)" or "")
+end,
+wheelmoved = function(dx, dy, mods)  -- up/right positive
+  log:print("wheel", dx, dy)
+end</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="performance">
+      <h2><span class="hnum">08</span>Performance &amp; Safety</h2>
+      <p class="section-desc">Cursed is built around a zero-allocation, JIT-clean hot path: per-frame cell diffing, immediate-mode rendering, and reusable C-backed buffers.</p>
+      <div class="grid2">
+        <div class="mini"><h5>Zero-allocation drawing</h5><p>The <code>g</code> context and its split-rect pool are allocated once per session and reused. <code>g.text</code>/<code>g.print</code> join values into a reusable byte buffer — no per-frame heap allocations on the draw path.</p></div>
+        <div class="mini"><h5>Cell diffing</h5><p>Only changed cells are emitted as ANSI escapes between double-buffered <code>prev</code>/<code>curr</code> grids. Idle frames produce no output.</p></div>
+        <div class="mini"><h5>Zero-copy media</h5><p>KGP frames stream directly from reusable C-backed RGBA buffers (<code>t=s</code> shared memory, <code>t=d</code> fallback). Raw pixels are never copied through Lua strings on the video path.</p></div>
+        <div class="mini"><h5>Terminal safety</h5><p>Every path guarantees cooked-mode restore, alt-screen exit, cursor restore, disabled mouse/Kitty modes, and deleted KGP images (<code>d=A</code>) — even on Lua errors, <code>SIGINT</code>, and <code>SIGTERM</code>.</p></div>
+        <div class="mini"><h5>Defensive boundaries</h5><p>Survives <code>0×0</code>/<code>1×1</code> and oversized resizes, <code>SIGWINCH</code> storms, <code>NaN</code>/<code>±Inf</code> coordinates, full <code>/dev/shm</code>, truncated escapes, and malformed UTF-8.</p></div>
+        <div class="mini"><h5>Benchmark gate</h5><p><code>luajit tests/bench_audit.lua</code> must pass with 0 NYI aborts and a bounded GC delta. Keybindings: <span class="kbd">Ctrl+C</span> quits (code 130).</p></div>
+      </div>
+    </section>
+
+    <section id="examples">
+      <h2><span class="hnum">09</span>Examples Gallery</h2>
+      <p class="section-desc">Eight runnable scripts in <code>examples/</code>, executed from the repository root. The studio, dashboard, and video demos accept <code>--blitter=auto|kgp|sextant|halfblock</code>.</p>
+      <table class="ex">
+        <tr><th>Command</th><th>Description</th><th>Flags &amp; keys</th></tr>
+        <tr>
+          <td><code>luajit examples/studio_demo.lua</code></td>
+          <td class="desc">Media, charts and input tabs.</td>
+          <td class="keys"><code>--blitter=&lt;mode&gt;</code> <code>[video-file]</code> · <span class="kbd">1</span>/<span class="kbd">2</span>/<span class="kbd">3</span> tabs, <span class="kbd">q</span> quit, <span class="kbd">space</span> pause, <span class="kbd">r</span> restart, <span class="kbd">h</span>/<span class="kbd">l</span> seek, <span class="kbd">b</span> backend, <span class="kbd">j</span>/<span class="kbd">k</span> select</td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/dashboard_demo.lua</code></td>
+          <td class="desc">Widget dashboard around a media viewport.</td>
+          <td class="keys"><code>--blitter=&lt;mode&gt;</code> <code>[video-file]</code> · <span class="kbd">tab</span>/<span class="kbd">1</span>/<span class="kbd">2</span> tabs, <span class="kbd">j</span>/<span class="kbd">k</span> select, <span class="kbd">space</span>, <span class="kbd">h</span>/<span class="kbd">l</span>, <span class="kbd">r</span>, <span class="kbd">b</span>, <span class="kbd">q</span></td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/video_demo.lua</code></td>
+          <td class="desc">Procedural animation, or play a video file.</td>
+          <td class="keys"><code>--blitter=&lt;mode&gt;</code> <code>[video-file]</code> · <span class="kbd">space</span> play/pause, <span class="kbd">h</span>/<span class="kbd">l</span>/<span class="kbd">←</span>/<span class="kbd">→</span> seek 5s, <span class="kbd">r</span>, <span class="kbd">q</span></td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/rich_charts_demo.lua</code></td>
+          <td class="desc">Multi-series charts and a heatmap with a progress panel.</td>
+          <td class="keys"><code>--cli</code> inline scrollback · <span class="kbd">p</span> plot, <span class="kbd">b</span> backend, <span class="kbd">m</span> colormap, <span class="kbd">q</span> quit</td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/chart_demo.lua</code></td>
+          <td class="desc">Animated telemetry chart.</td>
+          <td class="keys"><span class="kbd">b</span> backend, <span class="kbd">m</span> colormap, <span class="kbd">r</span> reset, <span class="kbd">q</span> quit</td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/kgp_demo.lua</code></td>
+          <td class="desc">Movable KGP image with cell-blitter fallback.</td>
+          <td class="keys"><code>--direct</code> (t=d) <code>[image-file]</code> · <span class="kbd">h</span>/<span class="kbd">j</span>/<span class="kbd">k</span>/<span class="kbd">l</span>/arrows move, <span class="kbd">q</span> quit</td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/bouncing_box.lua</code></td>
+          <td class="desc">A box that bounces and cycles colors.</td>
+          <td class="keys"><span class="kbd">q</span> quit</td>
+        </tr>
+        <tr>
+          <td><code>luajit examples/raw_echo.lua</code></td>
+          <td class="desc">Input inspector logging every Layer 1 callback.</td>
+          <td class="keys"><span class="kbd">Ctrl+C</span> quits; releases need Kitty keyboard protocol</td>
+        </tr>
+      </table>
+    </section>
+
+    <section id="raw">
+      <h2><span class="hnum">10</span>cursed.raw Escape Hatch</h2>
+      <p class="section-desc"><code>require("cursed.raw")</code> (also exposed as <code>tui.raw</code>) exposes the low-level primitives. The Layer 1 constructors return these <code>cursed.raw</code> objects, so you can drop down seamlessly. The existing top-level aliases (<code>tui.Buffer</code>, <code>tui.Paragraph</code>, …) remain supported until 1.0.</p>
+
+      <div class="api" id="raw.run">
+        <div class="api-head"><span class="badge function">function</span><h4>raw.run(opts, app)</h4><a class="anchor" href="#raw.run">#</a></div>
+        <div class="api-body">
+          <p>The low-level loop with <code>setup</code>/<code>on_event</code>/<code>draw(frame, ctx)</code> callbacks and a rich <code>ctx</code> (terminal, renderer, buffer, frame, image manager, parser, capabilities, blitter, dimensions, and run controls). <code>ctx</code> exposes <code>quit()</code>, <code>stop()</code>, <code>mark_dirty()</code>, <code>request_redraw()</code>, <code>invalidate()</code>, <code>set_blitter(mode)</code>, and <code>set_video(player)</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="raw.modules">
+        <div class="api-head"><span class="badge property">modules</span><h4>Exposed modules</h4><a class="anchor" href="#raw.modules">#</a></div>
+        <div class="api-body">
+          <p><code>raw.version</code> reports the version string (<code>"0.8.0"</code>). The complete export surface:</p>
+          <p>
+            <strong>Layout &amp; geometry:</strong> <code>Layout</code>, <code>Constraint</code>, <code>Rect</code> ·
+            <strong>Cells &amp; style:</strong> <code>Cell</code>, <code>Color</code>, <code>Style</code> ·
+            <strong>Animation:</strong> <code>Ease</code>, <code>Tween</code>, <code>Spring</code>, <code>AnimGroup</code> ·
+            <strong>Widgets:</strong> <code>Block</code>, <code>Paragraph</code>, <code>List</code>, <code>ListState</code>, <code>Table</code>, <code>TableState</code>, <code>Gauge</code>, <code>Tabs</code>, <code>Sparkline</code>, <code>BarChart</code>, <code>Canvas</code>, <code>Image</code>, <code>Video</code> ·
+            <strong>Chart &amp; media:</strong> <code>Chart</code> (<code>Plot</code>), <code>RasterCanvas</code>, <code>Blitter</code>, <code>Media</code>, <code>VideoPlayer</code>, <code>Decoder</code> ·
+            <strong>Progress:</strong> <code>Spinner</code>, <code>ProgressBar</code>, <code>IndeterminateBar</code>, <code>ProgressTask</code>, <code>MultiProgress</code>, <code>Progress</code> ·
+            <strong>Console &amp; text:</strong> <code>Console</code> (<code>console</code> instance), <code>Markup</code>, <code>Palette</code>, <code>OutBuf</code> ·
+            <strong>Runtime &amp; FFI:</strong> <code>Terminal</code>, <code>Renderer</code>, <code>Buffer</code>, <code>Frame</code>, <code>ImageManager</code>, <code>Capabilities</code>, <code>Parser</code>, <code>Posix</code>.
+          </p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local raw = require("cursed.raw")
+
+raw.run({ target_fps = 60 }, {
+  setup = function(ctx) print("size", ctx.width, ctx.height) end,
+  on_event = function(event, ctx) if event.type == "key" then ctx:quit() end end,
+  draw = function(frame, ctx)
+    -- frame has buffer + renderer; ctx has caps, blitter, image manager
+  end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Cursed — Layer 1 API Reference. Generated from the source on branch <code>devel</code>. All code is LuaJIT 2.1 / Lua 5.1. Rects are 1-indexed; internal FFI buffers are 0-indexed.
+    </footer>
+  </main>
+</div>
+
+<div class="search-mask" id="searchMask"></div>
+<div class="search-box" id="searchBox" role="dialog" aria-label="Search">
+  <input id="searchInput" type="text" placeholder="Search symbols, options, sections…  (Esc to close)" autocomplete="off" spellcheck="false">
+  <div class="search-results" id="searchResults"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ---- Theme ---- */
+  var root = document.documentElement;
+  var themeBtn = document.getElementById("themeBtn");
+  var sun = document.getElementById("sunIcon");
+  var moon = document.getElementById("moonIcon");
+  function applyTheme(t) {
+    root.setAttribute("data-theme", t);
+    if (sun && moon) {
+      var dark = t !== "light";
+      sun.style.display = dark ? "block" : "none";
+      moon.style.display = dark ? "none" : "block";
+    }
+    try { localStorage.setItem("cursed-theme", t); } catch (e) {}
+  }
+  var saved = null;
+  try { saved = localStorage.getItem("cursed-theme"); } catch (e) {}
+  applyTheme(saved || "dark");
+  themeBtn.addEventListener("click", function () {
+    applyTheme(root.getAttribute("data-theme") === "light" ? "dark" : "light");
+  });
+
+  /* ---- Sidebar ---- */
+  var menuBtn = document.getElementById("menuBtn");
+  var scrim = document.getElementById("scrim");
+  function closeSidebar() { document.body.classList.remove("sidebar-open"); }
+  menuBtn.addEventListener("click", function () {
+    document.body.classList.toggle("sidebar-open");
+  });
+  scrim.addEventListener("click", closeSidebar);
+  var sidebar = document.getElementById("sidebar");
+  sidebar.addEventListener("click", function (e) {
+    if (e.target.tagName === "A") closeSidebar();
+  });
+
+  /* ---- Syntax highlighting ---- */
+  var KEYWORDS = "\\b(?:local|function|end|if|then|elseif|else|for|while|do|return|and|or|not|in|nil|true|false|break|repeat|until)\\b";
+  var RE = new RegExp("(--[^\\n]*)|(\"[^\"\\n]*\")|('[^'\\n]*')|(" + KEYWORDS + ")|(\\b\\d+\\.?\\d*(?:[eE][+-]?\\d+)?\\b)", "g");
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+  function highlight(codeEl) {
+    var text = codeEl.textContent;
+    var out = "";
+    var last = 0;
+    var m;
+    RE.lastIndex = 0;
+    while ((m = RE.exec(text)) !== null) {
+      if (m.index > last) out += esc(text.slice(last, m.index));
+      var cls;
+      if (m[1] != null) cls = "tok-com";
+      else if (m[2] != null || m[3] != null) cls = "tok-str";
+      else if (m[4] != null) cls = "tok-kw";
+      else cls = "tok-num";
+      out += '<span class="' + cls + '">' + esc(m[0]) + "</span>";
+      last = m.index + m[0].length;
+    }
+    out += esc(text.slice(last));
+    codeEl.innerHTML = out;
+  }
+  var codeEls = document.querySelectorAll("pre.code-body code");
+  for (var i = 0; i < codeEls.length; i++) highlight(codeEls[i]);
+
+  /* ---- Copy buttons ---- */
+  var copyBtns = document.querySelectorAll("button.copy");
+  for (var j = 0; j < copyBtns.length; j++) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        var code = btn.parentNode.parentNode.querySelector("code");
+        var text = code ? code.textContent : "";
+        function done() {
+          var orig = btn.textContent;
+          btn.textContent = "Copied!";
+          btn.classList.add("done");
+          setTimeout(function () { btn.textContent = orig; btn.classList.remove("done"); }, 1400);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, function () { fallback(text); done(); });
+        } else { fallback(text); done(); }
+      });
+    })(copyBtns[j]);
+  }
+  function fallback(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  /* ---- Scroll spy ---- */
+  var links = sidebar.querySelectorAll("a[href^='#']");
+  var map = {};
+  for (var k = 0; k < links.length; k++) {
+    var id = links[k].getAttribute("href").slice(1);
+    map[id] = links[k];
+  }
+  var sections = [];
+  for (var sid in map) {
+    var el = document.getElementById(sid);
+    if (el) sections.push(el);
+  }
+  function setActive(id) {
+    for (var key in map) {
+      if (map[key].classList.contains("active")) map[key].classList.remove("active");
+    }
+    if (id && map[id]) map[id].classList.add("active");
+  }
+  if ("IntersectionObserver" in window) {
+    var spy = new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i].isIntersecting) setActive(entries[i].target.id);
+      }
+    }, { rootMargin: "-20% 0px -70% 0px" });
+    for (var s = 0; s < sections.length; s++) spy.observe(sections[s]);
+  }
+
+  /* ---- Search ---- */
+  var mask = document.getElementById("searchMask");
+  var box = document.getElementById("searchBox");
+  var input = document.getElementById("searchInput");
+  var results = document.getElementById("searchResults");
+  var index = [];
+  function collect() {
+    var seen = {};
+    function add(title, href, cat) {
+      if (!title || seen[href]) return;
+      seen[href] = true;
+      index.push({ title: title, href: href, cat: cat, hay: title.toLowerCase() });
+    }
+    var heads = document.querySelectorAll("h2, h3, h4");
+    for (var i = 0; i < heads.length; i++) {
+      var h = heads[i];
+      add(h.textContent.trim(), "#" + (h.id || ""), "section");
+    }
+    var apis = document.querySelectorAll(".api");
+    for (var a = 0; a < apis.length; a++) {
+      var api = apis[a];
+      var hh = api.querySelector("h4");
+      if (hh && api.id) add(hh.textContent.trim(), "#" + api.id, "api");
+    }
+    var sideLinks = sidebar.querySelectorAll("a[href^='#']");
+    for (var s2 = 0; s2 < sideLinks.length; s2++) {
+      add(sideLinks[s2].textContent.trim(), sideLinks[s2].getAttribute("href"), "section");
+    }
+  }
+  function openSearch() {
+    mask.style.display = "block";
+    box.style.display = "block";
+    input.value = "";
+    renderResults("");
+    input.focus();
+  }
+  function closeSearch() {
+    mask.style.display = "none";
+    box.style.display = "none";
+  }
+  function renderResults(q) {
+    q = q.trim().toLowerCase();
+    var out = "";
+    var count = 0;
+    if (q) {
+      for (var i = 0; i < index.length && count < 40; i++) {
+        var item = index[i];
+        if (item.hay.indexOf(q) !== -1) {
+          out += '<a href="' + item.href + '" data-i="' + i + '"><span class="cat">' + esc(item.cat) + '</span><span>' + esc(item.title) + "</span></a>";
+          count++;
+        }
+      }
+    }
+    if (count === 0) {
+      out = '<div class="empty">' + (q ? "No matches for “" + esc(q) + "”" : "Type to search symbols, options, and sections") + "</div>";
+    }
+    results.innerHTML = out;
+    var as = results.querySelectorAll("a");
+    for (var r = 0; r < as.length; r++) {
+      as[r].addEventListener("click", function () { closeSearch(); });
+    }
+  }
+  input.addEventListener("input", function () { renderResults(input.value); });
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { closeSearch(); return; }
+    if (e.key === "Enter") {
+      var first = results.querySelector("a");
+      if (first) { window.location.hash = first.getAttribute("href"); closeSearch(); }
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      var as = results.querySelectorAll("a");
+      if (as.length === 0) return;
+      var cur = results.querySelector("a.sel");
+      var idx = -1;
+      if (cur) {
+        for (var i = 0; i < as.length; i++) if (as[i] === cur) { idx = i; break; }
+      }
+      if (e.key === "ArrowDown") idx = (idx + 1) % as.length;
+      else idx = (idx - 1 + as.length) % as.length;
+      for (var c = 0; c < as.length; c++) as[c].classList.remove("sel");
+      as[idx].classList.add("sel");
+      as[idx].scrollIntoView({ block: "nearest" });
+      e.preventDefault();
+    }
+  });
+  mask.addEventListener("click", closeSearch);
+  document.getElementById("searchBtn").addEventListener("click", openSearch);
+  document.addEventListener("keydown", function (e) {
+    var t = e.target;
+    var typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+    if ((e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k")) {
+      e.preventDefault();
+      openSearch();
+    }
+  });
+
+  collect();
+})();
+</script>
+</body>
+</html>
