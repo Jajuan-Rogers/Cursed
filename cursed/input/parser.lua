@@ -166,6 +166,8 @@ function Parser:has_pending_esc()
   return self.state == STATE_ESC
     or self.state == STATE_OSC
     or self.state == STATE_STRING
+    or self.state == STATE_CSI
+    or self.state == STATE_SS3
 end
 
 function Parser:_start_utf8(byte, alt, shift)
@@ -968,7 +970,8 @@ end
 
 function Parser:flush_pending_esc(out_events)
   local state = self.state
-  if state ~= STATE_ESC and state ~= STATE_OSC and state ~= STATE_STRING then
+  if state ~= STATE_ESC and state ~= STATE_OSC and state ~= STATE_STRING
+    and state ~= STATE_CSI and state ~= STATE_SS3 then
     return 0
   end
 
@@ -987,6 +990,12 @@ function Parser:flush_pending_esc(out_events)
 
   if state == STATE_ESC then
     push_key(self, target, KEY_ESC, false, false, false, nil)
+  elseif state == STATE_CSI then
+    if self.acc_len == 0 then
+      self:_handle_escape_alt(target, 91)
+    end
+  elseif state == STATE_SS3 then
+    self:_handle_escape_alt(target, 79)
   elseif self.string_len == 0 and self.string_intro ~= 0 then
     -- An incomplete OSC/DCS/APC/PM/SOS introducer with no payload bytes is a
     -- user chord that collides with the string introducer (ESC P = Alt+Shift+P,
@@ -997,6 +1006,8 @@ function Parser:flush_pending_esc(out_events)
   end
 
   self.state = STATE_GROUND
+  self.acc_len = 0
+  self.final_byte = 0
   self.string_esc = false
   self.string_len = 0
   self.string_intro = 0

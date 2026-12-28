@@ -244,9 +244,31 @@ local function test_input_parser()
   parser = Parser.new()
   events = {}
   parser:feed("\x1b[", nil, events)
-  check(not parser:has_pending_esc(), "CSI prefix is not pending ESC")
+  check(parser:has_pending_esc(), "CSI prefix is pending ESC")
   parser:feed("A", nil, events)
   check(#events == 1 and events[1].key == "up", "split CSI resolves up")
+
+  parser = Parser.new()
+  events = {}
+  parser:feed("\x1b[", nil, events)
+  check(#events == 0, "bare ESC [ holds no event while pending")
+  check(parser:has_pending_esc(), "bare ESC [ is pending ESC")
+  check(parser:flush_pending_esc(events) == 1, "flush bare ESC [ emits one event")
+  check(#events == 1 and events[1].key == "[" and events[1].alt,
+    "flush emits Alt+[")
+  parser:feed("a", nil, events)
+  check(#events == 2 and events[2].key == "a" and not events[2].alt,
+    "Alt+[ flush does not swallow the next keypress")
+
+  parser = Parser.new()
+  events = {}
+  parser:feed("\x1b[1", nil, events)
+  check(parser:has_pending_esc(), "truncated CSI is pending ESC")
+  check(parser:flush_pending_esc(events) == 0, "truncated CSI flush emits nothing")
+  check(not parser:has_pending_esc(), "truncated CSI flush clears pending")
+  parser:feed("b", nil, events)
+  check(#events == 1 and events[1].key == "b",
+    "truncated CSI does not swallow next key")
 
   local mouse = mouse_of("\x1b[<0;10;20M")
   check(mouse.kind == "down" and mouse.button == "left"
