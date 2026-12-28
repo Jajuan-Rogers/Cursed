@@ -35,6 +35,28 @@ function OutBuf:reset()
   return self
 end
 
+-- Grows to hold `needed` (<= MAX_OUTBUF_CAP) bytes. Returns true, or nil and an error
+-- when out of memory. Only the C function ffi.new runs directly under pcall; see
+-- try_ensure.
+local function grow(self, needed)
+  local cap = self.cap
+  while cap < needed do
+    cap = cap * 2
+    if cap > MAX_OUTBUF_CAP then
+      cap = MAX_OUTBUF_CAP
+      break
+    end
+  end
+  local ok, new_buf = pcall(ffi.new, "uint8_t[?]", cap)
+  if not ok then return nil, tostring(new_buf) end
+  if self.pos > 0 then
+    ffi.copy(new_buf, self.buf, self.pos)
+  end
+  self.buf = new_buf
+  self.cap = cap
+  return true
+end
+
 function OutBuf:ensure(extra)
   if extra == nil then return end
   if not finite(extra) then
@@ -46,20 +68,23 @@ function OutBuf:ensure(extra)
     error("OutBuf capacity overflow", 2)
   end
   if needed <= self.cap then return end
-  local cap = self.cap
-  while cap < needed do
-    cap = cap * 2
-    if cap > MAX_OUTBUF_CAP then
-      cap = MAX_OUTBUF_CAP
-      break
-    end
+  local ok, err = grow(self, needed)
+  if not ok then error(err, 2) end
+end
+
+-- Like ensure, but returns true, or nil and an error, instead of raising. Use this
+-- instead of pcall(out.ensure, ...): a trace that starts inside a Lua function called
+-- by pcall can't record the return to pcall (NYI: return to lower frame).
+function OutBuf:try_ensure(extra)
+  if extra == nil then return true end
+  if not finite(extra) then return nil, "OutBuf:ensure requires finite size" end
+  if extra <= 0 then return true end
+  local needed = self.pos + extra
+  if not finite(needed) or needed > MAX_OUTBUF_CAP then
+    return nil, "OutBuf capacity overflow"
   end
-  local new_buf = ffi.new("uint8_t[?]", cap)
-  if self.pos > 0 then
-    ffi.copy(new_buf, self.buf, self.pos)
-  end
-  self.buf = new_buf
-  self.cap = cap
+  if needed <= self.cap then return true end
+  return grow(self, needed)
 end
 
 function OutBuf:append_byte(b)

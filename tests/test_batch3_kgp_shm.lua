@@ -360,6 +360,40 @@ tests["F-24 streamed and string output are identical"] = function()
   end
 end
 
+tests["F-24 growing the output never returns through pcall"] = function()
+  local vmdef = require("jit.vmdef")
+  local lower_frame = 0
+  local function on_trace(what, _, _, _, code)
+    if what == "abort" and vmdef.traceerr[code] == "NYI: return to lower frame" then
+      lower_frame = lower_frame + 1
+    end
+  end
+  local data, opts = pixels(4, 4), { id = 7, tmux_mode = false }
+  jit.flush()
+  jit.attach(on_trace, "trace")
+  for i = 1, 2000 do
+    local out = tui.OutBuf.new(16)
+    if i % 2 == 0 then out:append_byte(65) end
+    Protocol.write_direct(out, data, 4, 4, opts)
+  end
+  jit.attach(on_trace)
+  check(lower_frame == 0, "return to lower frame aborts: " .. lower_frame)
+end
+
+tests["F-24 OutBuf:try_ensure reports errors instead of raising"] = function()
+  local out = tui.OutBuf.new(16)
+  out:append_literal("abc")
+  for _, size in ipairs({ 0 / 0, math.huge, -math.huge, 2 ^ 31, 536870912 }) do
+    local ok, err = out:try_ensure(size)
+    check(ok == nil and type(err) == "string", "size " .. size)
+    check(not pcall(out.ensure, out, size), "ensure raises for size " .. size)
+  end
+  check(out:try_ensure(nil) and out:try_ensure(0) and out:try_ensure(-1), "nothing to reserve")
+  check(out:try_ensure(13) and out.cap == 16, "an exact fit doesn't grow")
+  check(out:try_ensure(14) and out.cap == 32, "one more byte does")
+  check(out:get_string() == "abc", "the contents are kept")
+end
+
 tests["F-46 a failed write keeps uploads and placements"] = function()
   local manager = ImageManager.new({ mode = "direct", tmux_mode = false })
   local renderer, out = make_renderer(manager)

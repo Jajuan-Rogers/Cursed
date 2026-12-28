@@ -462,11 +462,8 @@ local function write_direct(out, sequences, data, width, height, opts)
   local start = out.pos
   local needed = enc_len + FIRST_CHUNK_OVERHEAD + chunk_count * CHUNK_OVERHEAD
   if sequences then needed = Protocol.MAX_CHUNK_BYTES + FIRST_CHUNK_OVERHEAD end
-  if start + needed > out.cap then
-    -- Only when growing: LuaJIT can't record a return through pcall.
-    local room, room_err = pcall(out.ensure, out, needed)
-    if not room then return nil, tostring(room_err) end
-  end
+  local room, room_err = out:try_ensure(needed)
+  if not room then return nil, room_err end
 
   local use_tmux = Protocol.should_use_tmux(opts.tmux_mode)
   local template = CONTINUATION[action == "f"][use_tmux]
