@@ -85,32 +85,19 @@ function GAUGE:render(frame, rect)
     partial = 0
   end
 
-  local x_start = ix
-  if x_start < 1 then x_start = 1 end
-  local x_end = ix + iw - 1
-  if x_end > buffer.width then x_end = buffer.width end
-  local y_start = iy
-  if y_start < 1 then y_start = 1 end
+  -- Three clipped fills. Drawing cell by cell here keeps all of the locals above
+  -- alive in the loop, too many for the registers of x64 side traces.
   local y_end = iy + ih - 1
-  if y_end > buffer.height then y_end = buffer.height end
-
-  if x_end >= x_start and y_end >= y_start then
-    for y = y_start, y_end do
-      for x = x_start, x_end do
-        local cell_index = x - ix
-        local glyph = nil
-        if cell_index < full_cells then
-          glyph = FULL_BLOCK
-        elseif cell_index == full_cells and partial > 0 then
-          glyph = PARTIALS[partial]
-        end
-        if glyph then
-          buffer:set_cell(x, y, glyph, fg, bg, attrs, 1)
-        else
-          buffer:set_cell(x, y, " ", base_fg, base_bg, base_attrs, 1)
-        end
-      end
-    end
+  local partial_x = ix + full_cells
+  if full_cells > 0 then
+    buffer:fill(ix, iy, partial_x - 1, y_end, fg, bg, attrs, FULL_BLOCK)
+  end
+  if partial > 0 then
+    buffer:fill(partial_x, iy, partial_x, y_end, fg, bg, attrs, PARTIALS[partial])
+    partial_x = partial_x + 1
+  end
+  if partial_x < ix + iw then
+    buffer:fill(partial_x, iy, ix + iw - 1, y_end, base_fg, base_bg, base_attrs)
   end
 
   local label = self.label

@@ -112,15 +112,60 @@ local function horizontal_label_width(bars, count)
   return width
 end
 
-local function render_vertical(self, buffer, ix, iy, iw, ih, bars, count, max_value)
-  local base_fg, base_bg, base_attrs = Common.style_parts(self.style)
-  local vfg, vbg, vattrs = Common.resolve_style(
-    self.value_style, base_fg, base_bg, base_attrs
-  )
-  local lfg, lbg, lattrs = Common.resolve_style(
-    self.label_style, base_fg, base_bg, base_attrs
-  )
+-- The styles are resolved for every bar rather than once per chart. Nine more
+-- numbers that stay alive across all bars are too many for x64 registers, and
+-- traces through the bar loop then fail to compile.
+local function bar_style(self, bar)
+  local fg, bg, attrs = Common.style_parts(self.style)
+  fg, bg, attrs = Common.resolve_style(self.value_style, fg, bg, attrs)
+  if type(bar) == "table" and bar.style ~= nil then
+    return Common.resolve_style(bar.style, fg, bg, attrs)
+  end
+  return fg, bg, attrs
+end
 
+local function draw_label(self, buffer, x, y, label, max_width)
+  local fg, bg, attrs = Common.style_parts(self.style)
+  fg, bg, attrs = Common.resolve_style(self.label_style, fg, bg, attrs)
+  buffer:set_string(x, y, label, fg, bg, attrs, max_width)
+end
+
+-- The length of a bar in eighths of a cell.
+local function bar_units(bar, max_value, max_units)
+  local value = bar_value(bar)
+  if not (max_value > 0 and value > 0) then return 0 end
+  local units = math.ceil((value / max_value) * max_units)
+  if units > max_units then return max_units end
+  return units
+end
+
+local function draw_vertical_bar(self, buffer, bar, x1, x2, y_bottom, units)
+  local fg, bg, attrs = bar_style(self, bar)
+  local full = math.floor(units / 8)
+  local top = y_bottom - full
+  local partial = units - full * 8
+  if full > 0 then
+    buffer:fill(x1, top + 1, x2, y_bottom, fg, bg, attrs, FULL_BLOCK)
+  end
+  if partial > 0 then
+    buffer:fill(x1, top, x2, top, fg, bg, attrs, VERTICAL_BLOCKS[partial])
+  end
+end
+
+local function draw_horizontal_bar(self, buffer, bar, x, y1, y2, units)
+  local fg, bg, attrs = bar_style(self, bar)
+  local full = math.floor(units / 8)
+  local tip = x + full
+  local partial = units - full * 8
+  if full > 0 then
+    buffer:fill(x, y1, tip - 1, y2, fg, bg, attrs, FULL_BLOCK)
+  end
+  if partial > 0 then
+    buffer:fill(tip, y1, tip, y2, fg, bg, attrs, HORIZONTAL_BLOCKS[partial])
+  end
+end
+
+local function render_vertical(self, buffer, ix, iy, iw, ih, bars, count, max_value)
   local has_label = false
   for i = 1, count do
     if bar_label(bars[i]) then
@@ -151,35 +196,9 @@ local function render_vertical(self, buffer, ix, iy, iw, ih, bars, count, max_va
       visible_width = x_limit - x0 + 1
     end
     if visible_width > 0 then
-      local bfg, bbg, battrs = vfg, vbg, vattrs
-      if type(bar) == "table" and bar.style ~= nil then
-        bfg, bbg, battrs = Common.resolve_style(bar.style, vfg, vbg, vattrs)
-      end
-
-      local value = bar_value(bar)
-      local units = 0
-      if max_value > 0 and value > 0 then
-        units = math.ceil((value / max_value) * max_units)
-        if units > max_units then units = max_units end
-      end
-
+      local units = bar_units(bar, max_value, max_units)
       if units > 0 then
-        local row = 0
-        while row < bar_height do
-          local remaining = units - row * 8
-          if remaining <= 0 then break end
-          local glyph
-          if remaining >= 8 then
-            glyph = FULL_BLOCK
-          else
-            glyph = VERTICAL_BLOCKS[remaining]
-          end
-          local py = y_bottom - row
-          for col = 0, visible_width - 1 do
-            buffer:set_cell(x0 + col, py, glyph, bfg, bbg, battrs, 1)
-          end
-          row = row + 1
-        end
+        draw_vertical_bar(self, buffer, bar, x0, x0 + visible_width - 1, y_bottom, units)
       end
 
       if label_y then
@@ -188,10 +207,9 @@ local function render_vertical(self, buffer, ix, iy, iw, ih, bars, count, max_va
           local lw = Common.text_width(label)
           local offset = math.floor((visible_width - lw) / 2)
           if offset < 0 then offset = 0 end
-          local lx = x0 + offset
           local max_width = visible_width - offset
           if max_width > 0 then
-            buffer:set_string(lx, label_y, label, lfg, lbg, lattrs, max_width)
+            draw_label(self, buffer, x0 + offset, label_y, label, max_width)
           end
         end
       end
@@ -200,14 +218,6 @@ local function render_vertical(self, buffer, ix, iy, iw, ih, bars, count, max_va
 end
 
 local function render_horizontal(self, buffer, ix, iy, iw, ih, bars, count, max_value)
-  local base_fg, base_bg, base_attrs = Common.style_parts(self.style)
-  local vfg, vbg, vattrs = Common.resolve_style(
-    self.value_style, base_fg, base_bg, base_attrs
-  )
-  local lfg, lbg, lattrs = Common.resolve_style(
-    self.label_style, base_fg, base_bg, base_attrs
-  )
-
   local bar_width = self.bar_width
   local step = bar_width + self.bar_gap
   local label_cols = 0
@@ -224,7 +234,6 @@ local function render_horizontal(self, buffer, ix, iy, iw, ih, bars, count, max_
   if bar_cols <= 0 then return end
 
   local max_units = bar_cols * 8
-  local x_limit = ix + iw - 1
   local y_limit = iy + ih - 1
 
   for i = 1, count do
@@ -238,41 +247,12 @@ local function render_horizontal(self, buffer, ix, iy, iw, ih, bars, count, max_
     if visible_height > 0 then
       if label_cols > 0 then
         local label = bar_label(bar)
-        if label then
-          buffer:set_string(ix, y0, label, lfg, lbg, lattrs, label_cols)
-        end
+        if label then draw_label(self, buffer, ix, y0, label, label_cols) end
       end
 
-      local bfg, bbg, battrs = vfg, vbg, vattrs
-      if type(bar) == "table" and bar.style ~= nil then
-        bfg, bbg, battrs = Common.resolve_style(bar.style, vfg, vbg, vattrs)
-      end
-
-      local value = bar_value(bar)
-      local units = 0
-      if max_value > 0 and value > 0 then
-        units = math.ceil((value / max_value) * max_units)
-        if units > max_units then units = max_units end
-      end
-
+      local units = bar_units(bar, max_value, max_units)
       if units > 0 then
-        local cell_index = 0
-        while cell_index < bar_cols do
-          local remaining = units - cell_index * 8
-          if remaining <= 0 then break end
-          local glyph
-          if remaining >= 8 then
-            glyph = FULL_BLOCK
-          else
-            glyph = HORIZONTAL_BLOCKS[remaining]
-          end
-          local px = bar_x + cell_index
-          if px > x_limit then break end
-          for row = 0, visible_height - 1 do
-            buffer:set_cell(px, y0 + row, glyph, bfg, bbg, battrs, 1)
-          end
-          cell_index = cell_index + 1
-        end
+        draw_horizontal_bar(self, buffer, bar, bar_x, y0, y0 + visible_height - 1, units)
       end
     end
   end

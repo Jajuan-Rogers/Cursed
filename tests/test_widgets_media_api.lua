@@ -1,6 +1,7 @@
 -- Layer 1 widget constructors, tui.image, tui.video and the progress sanitizer.
 -- Run from the repository root.
 local tui = require("cursed")
+local posix = require("cursed.ffi.posix")
 local support = require("tests.layer1_support")
 local check, check_eq, check_error = support.check, support.check_eq, support.check_error
 local run, draw_ok, count = support.run, support.draw_ok, support.count
@@ -34,6 +35,23 @@ end
 
 local function shm_manager()
   return tui.ImageManager.new({ mode = "shm", tmux_mode = false })
+end
+
+-- Whether a segment can be opened. Unlike /dev/shm this also works on macOS.
+local function shm_exists(name)
+  local fd = posix.shm_open(name, posix.O_RDONLY, 0)
+  if fd then posix.close(fd) end
+  return fd ~= nil
+end
+
+-- Collects the names of the segments that the manager creates.
+local function record_segments(manager)
+  local names, real = {}, manager._track_shm_name
+  manager._track_shm_name = function(self, name, bytes)
+    names[#names + 1] = name
+    return real(self, name, bytes)
+  end
+  return names
 end
 
 -- Counts the calls of object[name].
@@ -213,6 +231,7 @@ tests["an error in any callback closes media once"] = function()
   for _, where in ipairs({ "load", "update", "draw" }) do
     local image, video, blank, freed, decoder_closed, during
     local manager = shm_manager()
+    local segments = record_segments(manager)
     local app = { image_manager = manager, caps = KGP_CAPS }
     local frames = 0
     app.load = function()
@@ -220,6 +239,7 @@ tests["an error in any callback closes media once"] = function()
       freed = spy(manager, "free_image")
       decoder_closed = spy(video.player.decoder, "close")
       during = support.shm_segments()
+      check(segments[1] and shm_exists(segments[1]), where .. ": the test uses shared memory")
       if where == "load" then error("boom in load") end
     end
     app.update = function()
@@ -236,7 +256,12 @@ tests["an error in any callback closes media once"] = function()
     check_eq(code, 1, where)
     check(err:find("boom in " .. where, 1, true), where .. ": " .. err)
     support.check_restored(term, where)
-    check(during > before, where .. ": the test uses shared memory")
+    if jit.os == "Linux" then
+      check(during > before, where .. ": the segment is in /dev/shm")
+    end
+    for _, name in ipairs(segments) do
+      check(not shm_exists(name), where .. ": leaked segment " .. name)
+    end
     check_eq(decoder_closed.n, 1, where .. ": decoder closes")
     -- Images are uploaded by the first draw, and the video when it is opened.
     check_eq(freed.n, where == "load" and 1 or 3, where .. ": images freed")

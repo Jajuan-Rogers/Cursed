@@ -1,4 +1,5 @@
 local ffi = require("ffi")
+local band = require("bit").band
 
 local OutBuf = {}
 OutBuf.__index = OutBuf
@@ -116,6 +117,56 @@ function OutBuf:append_bytes(ptr, len)
   return self.pos
 end
 
+-- Doubles at or above 2^53 have no fractional part and take the string.format path.
+local MAX_EXACT = 9007199254740992
+local POW10 = { [0] = 1 }
+for i = 1, 16 do POW10[i] = POW10[i - 1] * 10 end
+
+-- Bytes to reserve for put_digits. A power of two above 16 + 7.
+local DIGIT_SPACE = 32
+
+-- The number of decimal digits of an integer in [0, 2^53). The logarithm can be off
+-- by one next to a power of ten, which the comparisons correct.
+local function digit_count(number)
+  if number < 10 then return 1 end
+  local n = math.floor(math.log10(number)) + 1
+  if number < POW10[n - 1] then return n - 1 end
+  if number >= POW10[n] then return n + 1 end
+  return n
+end
+
+-- Writes the last digit of `number` at offset `at` and returns the other digits.
+-- A negative offset wraps to the unused end of the reserved bytes.
+-- The digit goes through math.floor before it is stored. Without it LuaJIT may
+-- narrow the operands of the subtraction to int32 instead of its result, and on
+-- arm64 that conversion saturates, which corrupts digits of numbers >= 2^31.
+local function put_digit(buf, pos, at, number)
+  local rest = math.floor(number / 10)
+  buf[pos + band(at, DIGIT_SPACE - 1)] = 48 + math.floor(number - rest * 10)
+  return rest
+end
+
+local function put_8_digits(buf, pos, count, number)
+  number = put_digit(buf, pos, count - 1, number)
+  number = put_digit(buf, pos, count - 2, number)
+  number = put_digit(buf, pos, count - 3, number)
+  number = put_digit(buf, pos, count - 4, number)
+  number = put_digit(buf, pos, count - 5, number)
+  number = put_digit(buf, pos, count - 6, number)
+  number = put_digit(buf, pos, count - 7, number)
+  return put_digit(buf, pos, count - 8, number)
+end
+
+-- Writes the last `count` (1..16) digits of an integer in [0, 2^53) at `pos` and
+-- returns the position after them. The caller reserves DIGIT_SPACE bytes, because
+-- this always writes 8 or 16 digits: a loop over `count` would compile into
+-- separate traces for every length.
+local function put_digits(buf, pos, count, number)
+  number = put_8_digits(buf, pos, count, number)
+  if count > 8 then put_8_digits(buf, pos, count - 8, number) end
+  return pos + count
+end
+
 function OutBuf:append_uint(value)
   local number = tonumber(value) or 0
   if not finite(number) then
@@ -132,57 +183,17 @@ function OutBuf:append_uint(value)
   if number >= 9007199254740992 then
     return self:append_literal(string.format("%.0f", number))
   end
-  self:ensure(20)
-  local out = self.buf
-  local start = self.pos
-  local pos = start
-  while number >= 1 do
-    -- See put_digits for the math.floor.
-    local digit = math.floor(number % 10)
-    out[pos] = 48 + digit
-    pos = pos + 1
-    number = math.floor(number / 10)
-  end
-  local i, j = start, pos - 1
-  while i < j do
-    local tmp = out[i]
-    out[i] = out[j]
-    out[j] = tmp
-    i = i + 1
-    j = j - 1
-  end
+  self:ensure(DIGIT_SPACE)
+  local pos = put_digits(self.buf, self.pos, digit_count(number), number)
   self.pos = pos
   self.len = pos
   return pos
 end
 
--- Doubles at or above 2^53 have no fractional part and take the string.format path.
-local MAX_EXACT = 9007199254740992
-local POW10 = { [0] = 1, 10, 100, 1000, 10000, 100000, 1000000 }
-
 local function append_non_finite(self, number)
   if number ~= number then return self:append_literal("nan") end
   if number > 0 then return self:append_literal("inf") end
   return self:append_literal("-inf")
-end
-
--- Writes an integer in [0, 2^53) at `pos`. The caller reserves the space.
--- Each digit goes through math.floor before it is stored. Without it LuaJIT may
--- narrow the operands of the subtraction to int32 instead of its result, and on
--- arm64 that conversion saturates, which corrupts digits of numbers >= 2^31.
-local function put_digits(buf, pos, number)
-  local stop = pos + 1
-  local limit = 10
-  while number >= limit do
-    limit = limit * 10
-    stop = stop + 1
-  end
-  for i = stop - 1, pos, -1 do
-    local rest = math.floor(number / 10)
-    buf[i] = 48 + math.floor(number - rest * 10)
-    number = rest
-  end
-  return stop
 end
 
 -- Appends math.floor(value). Non-finite values become "nan", "inf" or "-inf".
@@ -193,7 +204,7 @@ function OutBuf:append_int(value)
   if number >= MAX_EXACT or number <= -MAX_EXACT then
     return self:append_literal(string.format("%.0f", number))
   end
-  self:ensure(17)
+  self:ensure(1 + DIGIT_SPACE)
   local buf = self.buf
   local pos = self.pos
   if number < 0 then
@@ -201,7 +212,7 @@ function OutBuf:append_int(value)
     pos = pos + 1
     number = -number
   end
-  pos = put_digits(buf, pos, number)
+  pos = put_digits(buf, pos, digit_count(number), number)
   self.pos = pos
   self.len = pos
   return pos
@@ -279,24 +290,19 @@ function OutBuf:append_float(value, decimals)
     end
   end
 
-  self:ensure(25)
+  self:ensure(18 + DIGIT_SPACE)
   if negative and (int_part > 0 or frac > 0) then self:append_byte(45) end
   if int_part >= MAX_EXACT then
     self:append_literal(string.format("%.0f", int_part))
-    self:ensure(7)
+    self:ensure(1 + DIGIT_SPACE)
   else
-    self.pos = put_digits(self.buf, self.pos, int_part)
+    self.pos = put_digits(self.buf, self.pos, digit_count(int_part), int_part)
   end
   local buf = self.buf
   local pos = self.pos
   if places > 0 then
     buf[pos] = 46
-    for i = pos + places, pos + 1, -1 do
-      local rest = math.floor(frac / 10)
-      buf[i] = 48 + (frac - rest * 10)
-      frac = rest
-    end
-    pos = pos + places + 1
+    pos = put_digits(buf, pos + 1, places, frac)
   end
   self.pos = pos
   self.len = pos

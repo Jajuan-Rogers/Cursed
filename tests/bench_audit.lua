@@ -738,15 +738,17 @@ local function make_buffer_bytes_workload(sample)
   end
 end
 
+-- The input repeats every 500 frames, so the warmup sees every digit count the
+-- measured frames use. A growing input would keep compiling traces for new lengths.
 local function make_outbuf_numbers_workload()
   local out = tui.OutBuf.new(512)
   local tick = 0
   return function()
-    tick = tick + 1
+    tick = tick % 500 + 1
     out:reset()
     for i = 1, 16 do
-      out:append_int((i - 8) * tick * 37)
-      out:append_float((i - 8) * tick * 0.137, i % 7)
+      out:append_int((i - 8) * tick * 444)
+      out:append_float((i - 8) * tick * 1.644, i % 7)
     end
   end
 end
@@ -855,7 +857,7 @@ workloads[#workloads + 1] = {
 }
 workloads[#workloads + 1] = {
   name = "outbuf_numbers",
-  warmup = 1000,
+  warmup = 10000,
   frames = 5000,
   fn = make_outbuf_numbers_workload(),
 }
@@ -990,7 +992,8 @@ local function make_layer1_widgets_workload()
       c:line(-1, -1, 1, math.sin(ticks * 0.05), "red")
       c:circle(0, 0, 0.5, "cyan")
     end })
-  local progress = tui.progress({ total = 5000, label = "Copying", width = 10 })
+  -- Repeats every 500 frames, so the warmup covers the full bar and the restart.
+  local progress = tui.progress({ total = 500, label = "Copying", width = 10 })
   local log = tui.console({ max_lines = 50, title = "Log" })
   for i = 1, 80 do log:print("line", i) end
   local state = { selected = 1 }
@@ -1002,7 +1005,7 @@ local function make_layer1_widgets_workload()
       gauge:set_ratio(ticks % 100 / 100)
       bars.bars[1].value = ticks % 4
       state.selected = ticks % 3 + 1
-      progress:set_completed(ticks % 5000)
+      progress:set_completed(ticks % 500)
     end,
     draw = function(g)
       local top, middle, low, bottom = g.split_v(1, "*", 4, 1)

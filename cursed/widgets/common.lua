@@ -80,13 +80,7 @@ function Common.fill_rect(buffer, rect, style)
   local fg, bg, attrs = Common.style_parts(style)
   local x, y, w, h = Common.clip_rect(rect, buffer)
   if w <= 0 or h <= 0 then return end
-  local y2 = y + h - 1
-  local x2 = x + w - 1
-  for row = y, y2 do
-    for col = x, x2 do
-      buffer:set_cell(col, row, " ", fg, bg, attrs, 1)
-    end
-  end
+  buffer:fill(x, y, x + w - 1, y + h - 1, fg, bg, attrs)
 end
 
 function Common.text_width(str)

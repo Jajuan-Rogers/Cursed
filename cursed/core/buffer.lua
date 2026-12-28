@@ -103,6 +103,16 @@ local function set_empty(u32, idx, first_byte, ch_len, width, fg, bg, attrs)
   u32[base + 4] = bg
 end
 
+-- Fills the cells `first`..`last` with one glyph of width 1. Buffer:clear and
+-- Buffer:fill share this loop on purpose: the clear at the start of a frame gets it
+-- compiled, so that widgets jump to that trace. A loop of their own would be unrolled
+-- into the widget's trace, and its exits then hold more values than x64 has registers.
+local function fill_cells(u32, first, last, word, ch_len, fg, bg, attrs)
+  for idx = first, last do
+    set_empty(u32, idx, word, ch_len, 1, fg, bg, attrs)
+  end
+end
+
 -- Copies one encoded codepoint (1..4 bytes) to offset `at` of the cell's glyph.
 local function put_codepoint(u8, idx, at, ptr, i, span)
   local base = idx * CELL_SIZE
@@ -116,10 +126,7 @@ end
 
 function Buffer:clear(style, bg, attrs)
   local fg_value, bg_value, attrs_value = style_components(style, bg, attrs)
-  local u32 = self._u32
-  for idx = 0, self.count - 1 do
-    set_empty(u32, idx, 32, 1, 1, fg_value, bg_value, attrs_value)
-  end
+  fill_cells(self._u32, 0, self.count - 1, 32, 1, fg_value, bg_value, attrs_value)
   return true
 end
 
@@ -220,8 +227,14 @@ function Buffer:_set_cell_source(xi, yi, source, start_i, byte_len, fg, bg, attr
   local u8 = self._u8
   local base = idx * CELL_SIZE
   local n = clamp_utf8_len(source, start_i, byte_len)
-  for k = 0, n - 1 do
-    u8[base + k] = source:byte(start_i + k)
+  -- One codepoint has at most 4 bytes. Only longer clusters need the loop, which
+  -- would otherwise split the traces of every caller that draws in a loop.
+  if n > 0 then u8[base] = source:byte(start_i) end
+  if n > 1 then u8[base + 1] = source:byte(start_i + 1) end
+  if n > 2 then u8[base + 2] = source:byte(start_i + 2) end
+  if n > 3 then u8[base + 3] = source:byte(start_i + 3) end
+  if n > 4 then
+    for k = 4, n - 1 do u8[base + k] = source:byte(start_i + k) end
   end
   u8[base + LEN_OFFSET] = n
   return idx
@@ -403,9 +416,26 @@ function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width, offset)
   return written_cols
 end
 
--- Blanks the cells of an inclusive range, clipped to the buffer. Wide glyphs cut
--- by the left or right edge are repaired.
-function Buffer:fill(x1, y1, x2, y2, fg, bg, attrs)
+-- One row of Buffer:fill.
+local function fill_row(self, y, x1, x2, fg, bg, attrs, word, ch_len)
+  local u8 = self._u8
+  local first = index_of(self, x1, y)
+  local last = first + x2 - x1
+  local first_width = first * CELL_SIZE + WIDTH_OFFSET
+  local last_width = last * CELL_SIZE + WIDTH_OFFSET
+  if x1 > 1 and u8[first_width] == 0 and u8[first_width - CELL_SIZE] == 2 then
+    self:_blank_at(x1 - 1, y, fg, bg, attrs)
+  end
+  if x2 < self.width and u8[last_width] == 2 and u8[last_width + CELL_SIZE] == 0 then
+    self:_blank_at(x2 + 1, y, fg, bg, attrs)
+  end
+  fill_cells(self._u32, first, last, word, ch_len, fg, bg, attrs)
+end
+
+-- Fills the cells of an inclusive range, clipped to the buffer, with spaces or with
+-- `glyph`: one printable codepoint of width 1, which is not checked. Wide glyphs
+-- cut by the left or right edge are repaired.
+function Buffer:fill(x1, y1, x2, y2, fg, bg, attrs, glyph)
   x1, y1, x2, y2 = to_int(x1, 1), to_int(y1, 1), to_int(x2, 0), to_int(y2, 0)
   if x1 < 1 then x1 = 1 end
   if y1 < 1 then y1 = 1 end
@@ -413,23 +443,14 @@ function Buffer:fill(x1, y1, x2, y2, fg, bg, attrs)
   if y2 > self.height then y2 = self.height end
   if x2 < x1 or y2 < y1 then return end
 
-  local u8, u32 = self._u8, self._u32
-  local fg_value, bg_value, attrs_value = fg or 0, bg or 0, band(attrs or 0, 0xFFFF)
-  for y = y1, y2 do
-    local first = index_of(self, x1, y)
-    local last = first + x2 - x1
-    local first_width = first * CELL_SIZE + WIDTH_OFFSET
-    local last_width = last * CELL_SIZE + WIDTH_OFFSET
-    if x1 > 1 and u8[first_width] == 0 and u8[first_width - CELL_SIZE] == 2 then
-      self:_blank_at(x1 - 1, y, fg_value, bg_value, attrs_value)
-    end
-    if x2 < self.width and u8[last_width] == 2 and u8[last_width + CELL_SIZE] == 0 then
-      self:_blank_at(x2 + 1, y, fg_value, bg_value, attrs_value)
-    end
-    for idx = first, last do
-      set_empty(u32, idx, 32, 1, 1, fg_value, bg_value, attrs_value)
-    end
+  fg, bg, attrs = fg or 0, bg or 0, band(attrs or 0, 0xFFFF)
+  local word, ch_len = 32, 1
+  if glyph then
+    local b1, b2, b3, b4 = glyph:byte(1, 4)
+    word = bor(b1, lshift(b2 or 0, 8), lshift(b3 or 0, 16), lshift(b4 or 0, 24))
+    ch_len = #glyph
   end
+  for y = y1, y2 do fill_row(self, y, x1, x2, fg, bg, attrs, word, ch_len) end
 end
 
 function Buffer:get_cell(x, y)
