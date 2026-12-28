@@ -161,6 +161,19 @@ function Session:register_resource(obj, close_fn)
   return obj
 end
 
+-- For objects that were closed early.
+function Session:unregister_resource(obj)
+  if not self.registered[obj] then return end
+  self.registered[obj] = nil
+  local resources = self.resources
+  for i = #resources, 1, -1 do
+    if resources[i].obj == obj then
+      table.remove(resources, i)
+      return
+    end
+  end
+end
+
 function Session:_stop(reason, code, err)
   self.running = false
   self.reason = reason

@@ -79,6 +79,18 @@ function OutBuf:append_literal(text)
   return self.pos
 end
 
+-- For short strings. Copies byte by byte, because append_literal needs a temporary
+-- pointer whenever it runs outside a compiled trace.
+function OutBuf:append_text(text)
+  local len = #text
+  self:ensure(len)
+  local buf, pos = self.buf, self.pos
+  for i = 1, len do buf[pos + i - 1] = text:byte(i) end
+  self.pos = pos + len
+  self.len = self.pos
+  return self.pos
+end
+
 function OutBuf:append_string_slice(text, start_i, end_i)
   if type(text) ~= "string" then return self.pos end
   local tlen = #text
@@ -296,7 +308,7 @@ local BYTE_UNITS = { "B", "KiB", "MiB", "GiB", "TiB" }
 function OutBuf:append_human_bytes(value, decimals)
   local number = tonumber(value)
   if not finite(number) then
-    return self:append_literal("--")
+    return self:append_text("--")
   end
   local negative = number < 0
   if negative then number = -number end
@@ -316,13 +328,13 @@ function OutBuf:append_human_bytes(value, decimals)
     self:append_fixed(number, decimals)
   end
   self:append_byte(32)
-  self:append_literal(BYTE_UNITS[unit])
+  self:append_text(BYTE_UNITS[unit])
   return self.pos
 end
 
 function OutBuf:append_rate(value, decimals)
   self:append_human_bytes(value, decimals)
-  self:append_literal("/s")
+  self:append_text("/s")
   return self.pos
 end
 
@@ -334,7 +346,7 @@ end
 function OutBuf:append_duration(seconds)
   local number = tonumber(seconds)
   if not finite(number) or number < 0 then
-    return self:append_literal("--:--")
+    return self:append_text("--:--")
   end
   local total = math.floor(number)
   local hours = math.floor(total / 3600)

@@ -1,9 +1,26 @@
 -- Checks for the option tables passed to Layer 1 constructors. `where` names the
 -- constructor in error messages, which get their position from Options.guard.
 local Sanitize = require("cursed.core.sanitize")
+local cell = require("cursed.core.cell")
 local palette = require("cursed.core.palette")
 
+local bor = require("bit").bor
+local Style = cell.Style
+
 local Options = {}
+
+Options.ATTRS = {
+  bold = Style.BOLD,
+  dim = Style.DIM,
+  faint = Style.DIM,
+  italic = Style.ITALIC,
+  underline = Style.UNDERLINE,
+  blink = Style.BLINK,
+  reverse = Style.REVERSE,
+  inverse = Style.REVERSE,
+  strike = Style.STRIKETHROUGH,
+  strikethrough = Style.STRIKETHROUGH,
+}
 
 function Options.set_of(names)
   local set = {}
@@ -80,6 +97,46 @@ function Options.color(where, name, value)
     error(where .. ": unknown " .. name .. ": " .. Sanitize.text(value), 0)
   end
   return packed
+end
+
+local function attr_mask(where, name, value)
+  if value == nil then return nil end
+  if type(value) == "number" then
+    if value >= 0 and value <= 0xFFFF and value == math.floor(value) then return value end
+  elseif type(value) == "table" then
+    local mask = 0
+    for i = 1, #value do mask = bor(mask, attr_mask(where, name, value[i])) end
+    return mask
+  elseif Options.ATTRS[value] then
+    return Options.ATTRS[value]
+  end
+  error(where .. ": unknown " .. name .. " attribute: " .. Sanitize.text(value), 0)
+end
+
+local STYLE_KEYS = Options.set_of("fg bg attrs")
+
+-- A foreground color, or { fg = color, bg = color, attrs = "bold" or { "bold", ... } }.
+function Options.style(where, name, value)
+  if value == nil then return nil end
+  if type(value) ~= "table" then return { fg = Options.color(where, name, value) } end
+  Options.table(where .. ": " .. name, value, STYLE_KEYS)
+  return {
+    fg = Options.color(where, name .. " fg", value.fg),
+    bg = Options.color(where, name .. " bg", value.bg),
+    attrs = attr_mask(where, name, value.attrs),
+  }
+end
+
+-- "*" (fill), "2*" (weighted fill) or "30%" as a layout constraint, or nil.
+function Options.parse_size(text)
+  if text == "*" then return { kind = "fill", value = 1 } end
+  local digits, unit = text:match("^(%d+%.?%d*)([%*%%])$")
+  local value = tonumber(digits)
+  if value and Options.is_finite(value) then
+    if unit == "%" and value <= 100 then return { kind = "percentage", value = value } end
+    if unit == "*" and value > 0 then return { kind = "fill", value = value } end
+  end
+  return nil
 end
 
 -- Both limits or neither.

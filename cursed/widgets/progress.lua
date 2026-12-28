@@ -1,13 +1,11 @@
 local ffi = require("ffi")
-local bit = require("bit")
-local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 
 local Common = require("cursed.widgets.common")
 local Block = require("cursed.widgets.block")
 local Spinner = require("cursed.widgets.spinner")
-local cell = require("cursed.core.cell")
 local OutBuf = require("cursed.core.outbuf")
 local Console = require("cursed.core.console")
+local Sanitize = require("cursed.core.sanitize")
 local posix = require("cursed.ffi.posix")
 
 local unpack = table.unpack or unpack
@@ -271,9 +269,9 @@ function ProgressBar:_append_bar(outbuf, total, completed, now)
     else
       for i = 1, width do
         if i <= full then
-          outbuf:append_literal(FULL_BLOCK)
+          outbuf:append_text(FULL_BLOCK)
         elseif i == full + 1 and partial > 0 then
-          outbuf:append_literal(PARTIALS[partial])
+          outbuf:append_text(PARTIALS[partial])
         else
           outbuf:append_byte(32)
         end
@@ -297,9 +295,9 @@ function ProgressBar:_append_bar(outbuf, total, completed, now)
       if rel < segment then outbuf:append_byte(35) else outbuf:append_byte(45) end
     else
       if rel < segment then
-        outbuf:append_literal(FULL_BLOCK)
+        outbuf:append_text(FULL_BLOCK)
       else
-        outbuf:append_literal("░")
+        outbuf:append_text("░")
       end
     end
   end
@@ -322,49 +320,23 @@ local function column_enabled(self, col, total)
   return false
 end
 
-local function append_sanitized(outbuf, str)
-  if type(str) ~= "string" then return end
-  local len = #str
-  if len == 0 then return end
-  local i = 1
-  local run_start = 1
-  while i <= len do
-    local b = string.byte(str, i)
-    if b < 0x20 or b == 0x7F then
-      if i > run_start then
-        outbuf:append_string_slice(str, run_start, i - 1)
-      end
-      i = i + 1
-      run_start = i
-    elseif b == 0xC2 and i < len then
-      local b2 = string.byte(str, i + 1)
-      if b2 >= 0x80 and b2 <= 0x9F then
-        if i > run_start then
-          outbuf:append_string_slice(str, run_start, i - 1)
-        end
-        i = i + 2
-        run_start = i
-      else
-        i = i + 1
-      end
-    else
-      i = i + 1
-    end
+-- Caches the sanitized text, so an unchanged description costs nothing per frame.
+local function append_description(self, outbuf, description)
+  if type(description) ~= "string" then return end
+  if self._description_source ~= description then
+    self._description_source = description
+    self._description_text = Sanitize.text(description)
   end
-  if run_start == 1 then
-    outbuf:append_literal(str)
-  elseif run_start <= len then
-    outbuf:append_string_slice(str, run_start, len)
-  end
+  outbuf:append_text(self._description_text)
 end
 
 local function write_column(outbuf, self, col, total, completed, now)
   local task = self.task
   local rate = task.ema_rate or 0
   if col == "spinner" then
-    outbuf:append_literal(self.spinner:get_frame(now))
+    outbuf:append_text(self.spinner:get_frame(now))
   elseif col == "description" then
-    append_sanitized(outbuf, task.description)
+    append_description(self, outbuf, task.description)
   elseif col == "bar" then
     self:_append_bar(outbuf, total, completed, now)
   elseif col == "percentage" then
@@ -391,7 +363,7 @@ local function write_column(outbuf, self, col, total, completed, now)
       outbuf:append_rate(rate)
     else
       outbuf:append_fixed(rate, 1)
-      outbuf:append_literal("/s")
+      outbuf:append_text("/s")
     end
   elseif col == "eta" then
     local secs = nil
@@ -469,141 +441,11 @@ function ProgressBar:reset(now_sec)
   return self
 end
 
-local function decode_buf_utf8(buf, index, len)
-  if index < 0 or index >= len then return nil, index end
-  local b1 = buf[index]
-  if b1 < 0x80 then return b1, index + 1 end
-  if b1 >= 0xC2 and b1 <= 0xDF then
-    if index + 1 >= len then return 0xFFFD, index + 1 end
-    local b2 = buf[index + 1]
-    if band(b2, 0xC0) ~= 0x80 then return 0xFFFD, index + 1 end
-    return bor(lshift(band(b1, 0x1F), 6), band(b2, 0x3F)), index + 2
-  end
-  if b1 >= 0xE0 and b1 <= 0xEF then
-    if index + 2 >= len then return 0xFFFD, index + 1 end
-    local b2 = buf[index + 1]
-    local b3 = buf[index + 2]
-    if band(b2, 0xC0) ~= 0x80 or band(b3, 0xC0) ~= 0x80 then
-      return 0xFFFD, index + 1
-    end
-    local cp = bor(lshift(band(b1, 0x0F), 12),
-      lshift(band(b2, 0x3F), 6), band(b3, 0x3F))
-    if cp < 0x800 or (cp >= 0xD800 and cp <= 0xDFFF) then
-      return 0xFFFD, index + 1
-    end
-    return cp, index + 3
-  end
-  if b1 >= 0xF0 and b1 <= 0xF4 then
-    if index + 3 >= len then return 0xFFFD, index + 1 end
-    local b2 = buf[index + 1]
-    local b3 = buf[index + 2]
-    local b4 = buf[index + 3]
-    if band(b2, 0xC0) ~= 0x80
-      or band(b3, 0xC0) ~= 0x80
-      or band(b4, 0xC0) ~= 0x80 then
-      return 0xFFFD, index + 1
-    end
-    local cp = bor(lshift(band(b1, 0x07), 18),
-      lshift(band(b2, 0x3F), 12),
-      lshift(band(b3, 0x3F), 6),
-      band(b4, 0x3F))
-    if cp < 0x10000 or cp > 0x10FFFF then
-      return 0xFFFD, index + 1
-    end
-    return cp, index + 4
-  end
-  if b1 >= 0x80 and b1 <= 0x9F then
-    return b1, index + 1
-  end
-  return 0xFFFD, index + 1
-end
-
-local function is_control_cp(cp)
-  return cp < 0x20 or cp == 0x7F or (cp >= 0x80 and cp <= 0x9F)
-end
-
-local function blank_cell(c, fg, bg, attrs)
-  for k = 0, 7 do c.ch[k] = 0 end
-  c.ch[0] = 32
-  c.ch_len = 1
-  c.width = 1
-  c.fg = fg or 0
-  c.bg = bg or 0
-  c.attrs = attrs or 0
-end
-
-local function draw_outbuf_line(buffer, ix, iy, max_w, out, fg, bg, attrs)
-  if not buffer or not out or max_w <= 0 then return false end
-  if iy < 1 or iy > buffer.height then return false end
-  local start_x = ix < 1 and 1 or math.floor(ix)
-  local limit = math.floor(ix) + max_w - 1
-  if limit > buffer.width then limit = buffer.width end
-  if start_x > limit then return false end
-  local cells = buffer.cells
-  local bw = buffer.width
-  local buf = out.buf
-  local len = out.pos
-  local i = 0
-  local x = start_x
-  local cell_offset = (iy - 1) * bw
-  while i < len and x <= limit do
-    local cp, next_i = decode_buf_utf8(buf, i, len)
-    if not cp then break end
-    if is_control_cp(cp) then
-      i = next_i
-    else
-      local span = next_i - i
-      if span < 1 then span = 1 end
-      local w = cell.char_width(cp)
-      if w == 0 then
-        i = next_i
-      else
-        if w > 2 then w = 2 end
-        if w == 2 and x + 1 > limit then break end
-        local idx = cell_offset + x - 1
-        local c = cells[idx]
-        if c.width == 2 and x < bw and cells[idx + 1].width == 0 then
-          blank_cell(cells[idx + 1], fg, bg, attrs)
-        elseif c.width == 0 and x > 1 and cells[idx - 1].width == 2 then
-          blank_cell(cells[idx - 1], fg, bg, attrs)
-        end
-        if w == 2 and x < bw then
-          local right = cells[idx + 1]
-          if right.width == 2 and x + 1 < bw and cells[idx + 2].width == 0 then
-            blank_cell(cells[idx + 2], fg, bg, attrs)
-          end
-        end
-        for k = 0, 7 do c.ch[k] = 0 end
-        local n = span
-        if n > 8 then n = 8 end
-        for k = 0, n - 1 do c.ch[k] = buf[i + k] end
-        c.ch_len = n
-        c.width = w
-        c.fg = fg
-        c.bg = bg
-        c.attrs = attrs
-        if w == 2 then
-          local cont = cells[idx + 1]
-          for k = 0, 7 do cont.ch[k] = 0 end
-          cont.ch_len = 0
-          cont.width = 0
-          cont.fg = fg
-          cont.bg = bg
-          cont.attrs = attrs
-        end
-        x = x + w
-        i = next_i
-      end
-    end
-  end
-  return true
-end
-
 function ProgressBar:_draw_to_buffer(buffer, ix, iy, max_w, now_sec)
   self._out:reset()
   self:render_to(self._out, now_sec)
-  return draw_outbuf_line(buffer, ix, iy, max_w, self._out,
-    self.fg, self.bg, self.attrs)
+  buffer:set_bytes(ix, iy, self._out.buf, self._out.pos, self.fg, self.bg, self.attrs, max_w)
+  return true
 end
 
 function ProgressBar:render(frame, rect, state)

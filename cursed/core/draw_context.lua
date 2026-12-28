@@ -5,11 +5,10 @@ local bor = bit.bor
 
 local Block = require("cursed.widgets.block")
 local Layout = require("cursed.layout.layout")
+local Options = require("cursed.core.options")
 local OutBuf = require("cursed.core.outbuf")
 local Rect = require("cursed.layout.rect")
-local cell = require("cursed.core.cell")
 local palette = require("cursed.core.palette")
-local Style = cell.Style
 
 local DrawContext = {}
 
@@ -21,19 +20,6 @@ local DEFAULT_DECIMALS = 2
 -- Keeps coordinate sums within the 32-bit integers used by Layout.
 local MAX_COORD = 1e9
 local NO_SPACING = { spacing = 0 }
-
-local ATTRS = {
-  bold = Style.BOLD,
-  dim = Style.DIM,
-  faint = Style.DIM,
-  italic = Style.ITALIC,
-  underline = Style.UNDERLINE,
-  blink = Style.BLINK,
-  reverse = Style.REVERSE,
-  inverse = Style.REVERSE,
-  strike = Style.STRIKETHROUGH,
-  strikethrough = Style.STRIKETHROUGH,
-}
 
 local function is_finite(value)
   return type(value) == "number" and value - value == 0
@@ -64,18 +50,6 @@ local function resolve_color(color)
   local packed = palette.resolve(color)
   if packed == nil then error("unknown color: " .. tostring(color), 3) end
   return packed
-end
-
--- "*" (fill), "2*" (weighted fill) or "30%".
-local function parse_size(text)
-  if text == "*" then return { kind = "fill", value = 1 } end
-  local digits, unit = text:match("^(%d+%.?%d*)([%*%%])$")
-  local value = tonumber(digits)
-  if value and is_finite(value) then
-    if unit == "%" and value <= 100 then return { kind = "percentage", value = value } end
-    if unit == "*" and value > 0 then return { kind = "fill", value = value } end
-  end
-  return nil
 end
 
 function DrawContext.new()
@@ -134,7 +108,7 @@ function DrawContext.new()
       attrs = 0
       return
     end
-    local flag = ATTRS[name]
+    local flag = Options.ATTRS[name]
     if flag == nil then error("unknown attr: " .. tostring(name), 2) end
     attrs = bor(attrs, flag)
   end
@@ -163,7 +137,7 @@ function DrawContext.new()
     if type(size) == "string" then
       parsed = size_cache[size]
       if parsed == nil then
-        parsed = parse_size(size)
+        parsed = Options.parse_size(size)
         if parsed ~= nil and size_count < MAX_CACHED_SIZES then
           size_cache[size] = parsed
           size_count = size_count + 1
@@ -242,20 +216,10 @@ function DrawContext.new()
 
   -- Text ----------------------------------------------------------------------
 
-  -- A byte loop, because OutBuf:append_literal needs a temporary pointer whenever
-  -- it runs outside a compiled trace.
-  local function append_text(text)
-    local len = #text
-    out:ensure(len)
-    local bytes, pos = out.buf, out.pos
-    for i = 1, len do bytes[pos + i - 1] = text:byte(i) end
-    out.pos = pos + len
-  end
-
   local function append_value(value)
     local kind = type(value)
     if kind == "string" then
-      append_text(value)
+      out:append_text(value)
     elseif kind == "number" then
       if value == math.floor(value) then
         out:append_int(value)
@@ -263,7 +227,7 @@ function DrawContext.new()
         out:append_float(value, decimals)
       end
     elseif kind == "boolean" then
-      append_text(value and "true" or "false")
+      out:append_text(value and "true" or "false")
     else
       error("cannot draw a " .. kind .. " value as text", 4)
     end

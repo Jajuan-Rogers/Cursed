@@ -22,6 +22,7 @@ local DOT_BITS = { 0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80 }
 
 local SEG_CAP = 1024
 local SEG_FIELDS = 5
+local TINY = 1e-300
 
 local function finite_number(value)
   local n = tonumber(value)
@@ -75,23 +76,17 @@ local function clip_segment(x1, y1, x2, y2, max_x, max_y)
   -- Entry/exit t values for each slab are ordered with fmin/fmax instead of a
   -- swap branch, and clamped with min/max, so the hot path has no data-dependent
   -- branches whose side traces would inherit the caller's many live registers.
-  if dx ~= 0 then
-    local ta = (0.0 - x1) / dx
-    local tb = (max_x - x1) / dx
-    t0 = math.max(t0, math.min(ta, tb))
-    t1 = math.min(t1, math.max(ta, tb))
-  elseif x1 < 0 or x1 > max_x then
-    return nil
-  end
+  -- That includes dx == 0 and dy == 0: TINY only changes a numerator of zero, so
+  -- the division gives an infinity of the right sign and never 0/0.
+  local ta = (0.0 - x1 - TINY) / dx
+  local tb = (max_x - x1 + TINY) / dx
+  t0 = math.max(t0, math.min(ta, tb))
+  t1 = math.min(t1, math.max(ta, tb))
 
-  if dy ~= 0 then
-    local ta = (0.0 - y1) / dy
-    local tb = (max_y - y1) / dy
-    t0 = math.max(t0, math.min(ta, tb))
-    t1 = math.min(t1, math.max(ta, tb))
-  elseif y1 < 0 or y1 > max_y then
-    return nil
-  end
+  ta = (0.0 - y1 - TINY) / dy
+  tb = (max_y - y1 + TINY) / dy
+  t0 = math.max(t0, math.min(ta, tb))
+  t1 = math.min(t1, math.max(ta, tb))
 
   if t0 > t1 then return nil end
 
@@ -130,10 +125,11 @@ local function draw_segments(segs, seg_colors, count, bits, colors, cols)
     if bor(dx, dy) ~= 0 then
       local sx = bor(arshift(dx, 31), 1)
       local sy = bor(arshift(dy, 31), 1)
+      -- `0 - dy` and not `-dy`, which leaves the trace when an integer dy is 0.
       dx = dx * sx
-      dy = -dy * sy
+      dy = (0 - dy) * sy
       local err = dx + dy
-      for _ = 1, math.max(dx, -dy) do
+      for _ = 1, math.max(dx, 0 - dy) do
         local step_x = arshift(dy - 2 * err - 1, 31)
         local step_y = arshift(2 * err - dx - 1, 31)
         err = err + band(dy, step_x) + band(dx, step_y)

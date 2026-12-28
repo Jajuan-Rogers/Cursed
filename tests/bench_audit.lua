@@ -351,51 +351,56 @@ local function make_canvas_workload()
   end
 end
 
-local function shm_snapshot()
-  local set = {}
-  local pipe = io.popen("ls -1 /dev/shm 2>/dev/null")
-  if pipe then
-    for line in pipe:lines() do
-      if line:match("^lt_%d+_%d+$") then set[line] = true end
-    end
-    pipe:close()
+local bench_cleanups = {}
+-- Run after every workload, so that shared memory never outlives the one using it.
+local shm_cleanups = {}
+
+local function run_cleanups(list)
+  for i = #list, 1, -1 do
+    local ok, err = pcall(list[i])
+    if not ok then io.stderr:write("cleanup failed: ", tostring(err), "\n") end
+    list[i] = nil
   end
-  return set
 end
 
-local function cleanup_new_shm(before)
+-- The segments of this process are named lt_<pid>_<n>.
+local function own_shm_segments()
+  local found = {}
+  local prefix = "lt_" .. posix.getpid() .. "_"
   local pipe = io.popen("ls -1 /dev/shm 2>/dev/null")
   if pipe then
     for line in pipe:lines() do
-      if line:match("^lt_%d+_%d+$") and not before[line] then
-        pcall(posix.shm_unlink, "/" .. line)
-      end
+      if line:sub(1, #prefix) == prefix then found[#found + 1] = line end
     end
     pipe:close()
   end
+  return found
+end
+
+-- Registered before the first upload, so a failed setup is cleaned up too.
+local function new_shm_manager(sink, tmux_mode)
+  local manager = tui.ImageManager.new({ mode = "shm", tmux_mode = tmux_mode })
+  shm_cleanups[#shm_cleanups + 1] = function() manager:unlink_shm() end
+  shm_cleanups[#shm_cleanups + 1] = function() manager:cleanup(sink) end
+  return manager
 end
 
 local function make_kgp_workload()
-  local before = shm_snapshot()
-  local manager = tui.ImageManager.new({ mode = "shm", tmux_mode = false })
+  local sink = { write = function(self, chunk) return #chunk end }
+  local manager = new_shm_manager(sink, false)
   local w, h = 16, 8
   local rgba = ffi.new("uint8_t[?]", w * h * 4)
   for i = 0, w * h * 4 - 1 do rgba[i] = (i * 7) % 256 end
   local image_id = assert(manager:upload_rgba(rgba, w, h))
   assert(manager:place(image_id, 1, 1, 16, 8, {}))
-  local sink = { write = function(self, chunk) return #chunk end }
   manager:diff_and_emit(sink)
   local frame = 0
-  local function step()
+  return function()
     frame = frame + 1
     if frame % 30 == 0 then
       manager:update_rgba(image_id, rgba, w, h)
     end
     manager:diff_and_emit(sink)
-  end
-  return step, function()
-    manager:cleanup(sink)
-    cleanup_new_shm(before)
   end
 end
 
@@ -408,8 +413,6 @@ local function make_parser_workload()
     parser:feed(input, nil, events)
   end
 end
-
-local bench_cleanups = {}
 
 local function make_markup_workload()
   local spans = {}
@@ -793,45 +796,37 @@ local function make_chart_640_workload()
 end
 
 local function make_kgp_tmux_workload()
-  local before = shm_snapshot()
-  local manager = tui.ImageManager.new({ mode = "shm", tmux_mode = true })
+  local sink = { write = function(self, chunk) return #chunk end }
+  local manager = new_shm_manager(sink, true)
   local w, h = 32, 16
   local rgba = ffi.new("uint8_t[?]", w * h * 4)
   for i = 0, w * h * 4 - 1 do rgba[i] = (i * 11) % 256 end
   local image_id = assert(manager:upload_rgba(rgba, w, h))
   assert(manager:place(image_id, 1, 1, 32, 16, {}))
-  local sink = { write = function(self, chunk) return #chunk end }
   manager:diff_and_emit(sink)
   local frame = 0
-  local function step()
+  return function()
     frame = frame + 1
     if frame % 30 == 0 then
       manager:update_rgba(image_id, rgba, w, h)
     end
     manager:diff_and_emit(sink)
   end
-  return step, function()
-    pcall(manager.cleanup, manager, sink)
-    if manager.unlink_shm then pcall(manager.unlink_shm, manager) end
-    cleanup_new_shm(before)
-  end
 end
 
-local kgp_fn, kgp_cleanup = make_kgp_workload()
+-- These create shared memory, so `make` is only called inside the audit's xpcall.
 workloads[#workloads + 1] = {
   name = "kgp_shm_diff",
   warmup = 10000,
   frames = 5000,
   post_warmup = 3000,
-  fn = kgp_fn,
+  make = make_kgp_workload,
 }
-
-local kgp_tmux_fn, kgp_tmux_cleanup = make_kgp_tmux_workload()
 workloads[#workloads + 1] = {
   name = "kgp_shm_diff_tmux",
   warmup = 2000,
   frames = 1000,
-  fn = kgp_tmux_fn,
+  make = make_kgp_tmux_workload,
 }
 
 workloads[#workloads + 1] = {
@@ -977,6 +972,56 @@ local function make_layer1_chart_workload(blitter)
   })
 end
 
+local function make_layer1_widgets_workload()
+  local ticks, wave = 0, {}
+  for i = 1, 32 do wave[i] = 0 end
+  local style = { fg = "white", bg = "navy" }
+  local tabs = tui.tabs({ titles = { "Media", "Charts" }, style = style })
+  local list = tui.list({ items = { "one", "two", "three" }, title = "List", style = style })
+  local rows = tui.table({ header = { "Metric", "Value" }, rows = { { "fps", 60 }, { "ms", 16 } },
+    widths = { 8, "*" }, border = "rounded" })
+  local text = tui.paragraph({ text = "All widgets render\nwithout allocating", wrap = true })
+  local gauge = tui.gauge({ ratio = 0, label = "Load", gauge_style = "cyan" })
+  local spark = tui.sparkline({ data = wave, max = 1, style = "orange" })
+  local bars = tui.barchart({ bars = { { label = "a", value = 1 }, { label = "b", value = 2 } },
+    bar_width = 3, max = 4 })
+  local canvas = tui.canvas({ x = { min = -1, max = 1 }, y = { min = -1, max = 1 },
+    draw = function(c)
+      c:line(-1, -1, 1, math.sin(ticks * 0.05), "red")
+      c:circle(0, 0, 0.5, "cyan")
+    end })
+  local progress = tui.progress({ total = 5000, label = "Copying", width = 10 })
+  local log = tui.console({ max_lines = 50, title = "Log" })
+  for i = 1, 80 do log:print("line", i) end
+  local state = { selected = 1 }
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      wave[ticks % 32 + 1] = 0.5 + 0.5 * math.sin(ticks * 0.1)
+      gauge:set_ratio(ticks % 100 / 100)
+      bars.bars[1].value = ticks % 4
+      state.selected = ticks % 3 + 1
+      progress:set_completed(ticks % 5000)
+    end,
+    draw = function(g)
+      local top, middle, low, bottom = g.split_v(1, "*", 4, 1)
+      g.draw(tabs, top)
+      local a, b, c = g.split_h(middle, "*", "*", "*")
+      g.draw(list, a, state)
+      g.draw(rows, b)
+      g.draw(log, c)
+      local d, e, f, h, i = g.split_h(low, "*", "*", "*", "*", "*")
+      g.draw(text, d)
+      g.draw(gauge, e)
+      g.draw(spark, f)
+      g.draw(bars, h)
+      g.draw(canvas, i)
+      g.draw(progress, bottom)
+    end,
+  })
+end
+
 workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,
@@ -1000,24 +1045,32 @@ workloads[#workloads + 1] = {
   max_alloc_kb = 128,
 }
 
+workloads[#workloads + 1] = {
+  name = "layer1_widgets",
+  warmup = 3000,
+  frames = 5000,
+  fn = make_layer1_widgets_workload(),
+  max_alloc_kb = 128,
+}
+
 local audit_ok, audit_err = xpcall(function()
   for i = 1, #workloads do
     local w = workloads[i]
-    run_workload(w.name, w.warmup, w.frames, w.fn, w.post_warmup, w.max_alloc_kb)
+    run_workload(w.name, w.warmup, w.frames, w.fn or w.make(), w.post_warmup, w.max_alloc_kb)
+    run_cleanups(shm_cleanups)
   end
 end, debug.traceback)
 
 collectgarbage("restart")
-kgp_cleanup()
-kgp_tmux_cleanup()
-for i = 1, #bench_cleanups do
-  pcall(bench_cleanups[i])
-end
+run_cleanups(shm_cleanups)
+run_cleanups(bench_cleanups)
+local leaked = own_shm_segments()
 if type(jit.attach) == "function" then
   pcall(jit.attach, on_trace)
 end
 if not audit_ok then
   error(audit_err, 0)
 end
+check(#leaked == 0, "leaked shared memory: " .. table.concat(leaked, " "))
 print("[PASS] tests/bench_audit.lua")
 return true

@@ -1,0 +1,526 @@
+-- Layer 1 widget constructors. They check their options, resolve color names, strip
+-- control characters from text and return cursed.raw widgets for g.draw.
+local BarChart = require("cursed.widgets.barchart")
+local Block = require("cursed.widgets.block")
+local Canvas = require("cursed.widgets.canvas")
+local Common = require("cursed.widgets.common")
+local Gauge = require("cursed.widgets.gauge")
+local List = require("cursed.widgets.list")
+local Options = require("cursed.core.options")
+local Paragraph = require("cursed.widgets.paragraph")
+local Progress = require("cursed.widgets.progress")
+local Sanitize = require("cursed.core.sanitize")
+local Sparkline = require("cursed.widgets.sparkline")
+local Spinner = require("cursed.widgets.spinner")
+local Table = require("cursed.widgets.table")
+local Tabs = require("cursed.widgets.tabs")
+local palette = require("cursed.core.palette")
+
+local MAX_LOG_LINES = 65536
+
+local WidgetsApi = {}
+
+-- Options shared by every widget with a border.
+local BLOCK_KEYS = " title border border_style"
+local BORDERS = Options.set_of("plain rounded double thick")
+local ALIGNS = Options.set_of("left center right")
+local SPARK_DIRECTIONS = Options.set_of("ltr rtl")
+local BAR_DIRECTIONS = Options.set_of("vertical horizontal")
+local PROGRESS_COLUMNS = Options.set_of("spinner description bar percentage count speed eta")
+
+-- `border` is true, false or a border type. A title implies a border.
+function WidgetsApi.block(where, opts)
+  local title = Options.text(where, "title", opts.title)
+  local border = opts.border
+  if border == nil then border = title ~= nil end
+  if border == true then border = "plain" end
+  if border then Options.choice(where, "border", border, BORDERS) end
+  local style = Options.style(where, "border_style", opts.border_style)
+  if not border and title == nil then return nil end
+  return Block.new({
+    title = title,
+    borders = border and "all" or "none",
+    border_type = border or nil,
+    border_style = style,
+  })
+end
+
+local function array(where, name, value)
+  if value == nil then return {} end
+  if type(value) ~= "table" then error(where .. ": " .. name .. " must be an array", 0) end
+  return value
+end
+
+-- Lets a constructor take either its options or just the array in options[name].
+local function options_or_array(where, name, opts, keys)
+  if type(opts) == "table" and opts[1] ~= nil then
+    for key in pairs(opts) do
+      if type(key) ~= "number" then
+        error(where .. ": options must be named, so pass the array as " .. name, 0)
+      end
+    end
+    return { [name] = opts }
+  end
+  return Options.table(where, opts == nil and {} or opts, keys)
+end
+
+local function integer(where, name, value, min)
+  Options.number(where, name, value, min)
+  if value ~= nil and value ~= math.floor(value) then
+    error(where .. ": " .. name .. " must be an integer", 0)
+  end
+  return value
+end
+
+local ITEM_KEYS = Options.set_of("text style")
+
+-- Text or { text = ..., style = ... }.
+local function styled_text(where, name, value)
+  if type(value) ~= "table" then
+    if value == nil then value = "" end
+    return Options.text(where, name, value)
+  end
+  Options.table(where .. ": " .. name, value, ITEM_KEYS)
+  return {
+    text = Options.text(where, name, value.text) or "",
+    style = Options.style(where, name .. " style", value.style),
+  }
+end
+
+local function styled_texts(where, name, values)
+  local out = {}
+  for i = 1, #values do out[i] = styled_text(where, name .. " " .. i, values[i]) end
+  return out
+end
+
+-- List --------------------------------------------------------------------------
+
+local LIST_KEYS = Options.set_of(
+  "items selected style highlight_style highlight_symbol" .. BLOCK_KEYS)
+
+local set_items = Options.guard(function(self, items)
+  self.items = styled_texts("list", "item", array("list", "items", items))
+  return self
+end)
+
+-- tui.list({ "a", "b" }) or tui.list({ items = ..., selected = 1, ... }). Items are
+-- copied: use list:set_items to change them. g.draw(list, rect, state) keeps the
+-- selection in state.selected.
+WidgetsApi.list = Options.guard(function(opts)
+  local where = "tui.list"
+  opts = options_or_array(where, "items", opts, LIST_KEYS)
+  local symbol = opts.highlight_symbol
+  local self = List.new({
+    items = styled_texts(where, "item", array(where, "items", opts.items)),
+    style = Options.style(where, "style", opts.style),
+    highlight_style = Options.style(where, "highlight_style",
+      opts.highlight_style or { attrs = "reverse" }),
+    highlight_symbol = Options.text(where, "highlight_symbol", symbol),
+    block = WidgetsApi.block(where, opts),
+    state = { selected = integer(where, "selected", opts.selected, 1) },
+  })
+  self.set_items = set_items
+  return self
+end)
+
+-- Table -------------------------------------------------------------------------
+
+local TABLE_KEYS = Options.set_of(
+  "header rows widths spacing selected style header_style highlight_style" .. BLOCK_KEYS)
+
+local function table_rows(where, rows)
+  local out = {}
+  for i = 1, #rows do
+    out[i] = styled_texts(where, "row " .. i .. " cell", array(where, "row " .. i, rows[i]))
+  end
+  return out
+end
+
+local set_rows = Options.guard(function(self, rows)
+  self.rows = table_rows("table", array("table", "rows", rows))
+  return self
+end)
+
+-- Widths use the sizes of g.split_h: a cell count, "*", "2*" or "30%". Rows are
+-- copied: use table:set_rows to change them.
+WidgetsApi.table = Options.guard(function(opts)
+  local where = "tui.table"
+  opts = Options.table(where, opts == nil and {} or opts, TABLE_KEYS)
+  local widths = nil
+  if opts.widths ~= nil then
+    widths = {}
+    for i, size in ipairs(array(where, "widths", opts.widths)) do
+      local width = nil
+      if Options.is_finite(size) and size >= 0 then
+        width = { kind = "length", value = math.floor(size) }
+      elseif type(size) == "string" then
+        width = Options.parse_size(size)
+      end
+      if width == nil then
+        error(where .. ": invalid width: " .. Sanitize.text(size), 0)
+      end
+      widths[i] = width
+    end
+  end
+  local self = Table.new({
+    header = opts.header ~= nil
+      and styled_texts(where, "header", array(where, "header", opts.header)) or nil,
+    rows = table_rows(where, array(where, "rows", opts.rows)),
+    widths = widths,
+    column_spacing = integer(where, "spacing", opts.spacing, 0),
+    style = Options.style(where, "style", opts.style),
+    header_style = Options.style(where, "header_style", opts.header_style or { attrs = "bold" }),
+    highlight_style = Options.style(where, "highlight_style",
+      opts.highlight_style or { attrs = "reverse" }),
+    block = WidgetsApi.block(where, opts),
+    state = { selected = integer(where, "selected", opts.selected, 1) },
+  })
+  self.set_rows = set_rows
+  return self
+end)
+
+-- Tabs --------------------------------------------------------------------------
+
+local TABS_KEYS = Options.set_of(
+  "titles selected divider padding style highlight_style" .. BLOCK_KEYS)
+
+local function tab_titles(where, titles)
+  local out = {}
+  for i = 1, #titles do out[i] = Options.text(where, "title " .. i, titles[i]) end
+  return out
+end
+
+local set_titles = Options.guard(function(self, titles)
+  return Tabs.set_titles(self, tab_titles("tabs", array("tabs", "titles", titles)))
+end)
+
+-- tui.tabs({ "One", "Two" }) or with options. Assign tabs.selected to switch.
+WidgetsApi.tabs = Options.guard(function(opts)
+  local where = "tui.tabs"
+  opts = options_or_array(where, "titles", opts, TABS_KEYS)
+  local self = Tabs.new({
+    titles = tab_titles(where, array(where, "titles", opts.titles)),
+    selected = integer(where, "selected", opts.selected, 1),
+    divider = Options.text(where, "divider", opts.divider),
+    padding = integer(where, "padding", opts.padding, 0),
+    style = Options.style(where, "style", opts.style),
+    highlight_style = Options.style(where, "highlight_style",
+      opts.highlight_style or { attrs = "reverse" }),
+    block = WidgetsApi.block(where, opts),
+  })
+  self.set_titles = set_titles
+  return self
+end)
+
+-- Paragraph ---------------------------------------------------------------------
+
+local PARAGRAPH_KEYS = Options.set_of("text wrap align scroll style" .. BLOCK_KEYS)
+
+local function text_span(where, value)
+  return styled_text(where, "text", type(value) == "table" and value or { text = value })
+end
+
+-- Text with "\n", or an array of lines. A line is text, { text = ..., style = ... } or
+-- an array of those.
+local function paragraph_lines(where, text)
+  if text == nil then return {} end
+  if type(text) ~= "table" then return Options.text(where, "text", text, true) end
+  local lines = {}
+  for i = 1, #text do
+    local line = text[i]
+    if type(line) == "table" and line.text == nil then
+      local spans = {}
+      for j = 1, #line do spans[j] = text_span(where, line[j]) end
+      lines[i] = { spans = spans }
+    else
+      lines[i] = { spans = { text_span(where, line) } }
+    end
+  end
+  return lines
+end
+
+local set_text = Options.guard(function(self, text)
+  return Paragraph.set_text(self, paragraph_lines("paragraph", text))
+end)
+
+-- tui.paragraph("text") or with options. Assign paragraph.scroll_y to scroll.
+WidgetsApi.paragraph = Options.guard(function(opts)
+  local where = "tui.paragraph"
+  if type(opts) ~= "table" then opts = { text = opts } end
+  Options.table(where, opts, PARAGRAPH_KEYS)
+  local align = opts.align
+  if align ~= nil then Options.choice(where, "align", align, ALIGNS) end
+  local self = Paragraph.new({
+    text = "",
+    wrap = Options.boolean(where, "wrap", opts.wrap, false),
+    align = align,
+    scroll_y = integer(where, "scroll", opts.scroll, 0),
+    style = Options.style(where, "style", opts.style),
+    block = WidgetsApi.block(where, opts),
+  })
+  self.set_text = set_text
+  return Paragraph.set_text(self, paragraph_lines(where, opts.text))
+end)
+
+-- Gauge, sparkline and bar chart --------------------------------------------------
+
+local GAUGE_KEYS = Options.set_of("ratio label style gauge_style label_style" .. BLOCK_KEYS)
+
+-- tui.gauge(0.5) or with options. Use gauge:set_ratio(0..1).
+WidgetsApi.gauge = Options.guard(function(opts)
+  local where = "tui.gauge"
+  if type(opts) ~= "table" then opts = { ratio = opts } end
+  Options.table(where, opts, GAUGE_KEYS)
+  return Gauge.new({
+    ratio = Options.number(where, "ratio", opts.ratio) or 0,
+    label = Options.text(where, "label", opts.label),
+    style = Options.style(where, "style", opts.style),
+    gauge_style = Options.style(where, "gauge_style", opts.gauge_style),
+    label_style = Options.style(where, "label_style", opts.label_style),
+    block = WidgetsApi.block(where, opts),
+  })
+end)
+
+local SPARKLINE_KEYS = Options.set_of("data max direction style" .. BLOCK_KEYS)
+
+-- tui.sparkline({ 1, 2, 3 }) or with options. The data table is read on every draw.
+WidgetsApi.sparkline = Options.guard(function(opts)
+  local where = "tui.sparkline"
+  opts = options_or_array(where, "data", opts, SPARKLINE_KEYS)
+  if opts.direction ~= nil then
+    Options.choice(where, "direction", opts.direction, SPARK_DIRECTIONS)
+  end
+  return Sparkline.new({
+    data = array(where, "data", opts.data),
+    max = Options.number(where, "max", opts.max, 0),
+    direction = opts.direction,
+    style = Options.style(where, "style", opts.style),
+    block = WidgetsApi.block(where, opts),
+  })
+end)
+
+local BARCHART_KEYS = Options.set_of(
+  "bars bar_width bar_gap max direction style value_style label_style" .. BLOCK_KEYS)
+local BAR_KEYS = Options.set_of("label value style")
+
+local function bar_list(where, bars)
+  local out = {}
+  for i = 1, #bars do
+    local bar, name = bars[i], "bar " .. i
+    if type(bar) ~= "table" then bar = { value = bar } end
+    Options.table(where .. ": " .. name, bar, BAR_KEYS)
+    if type(bar.value) ~= "number" then
+      error(where .. ": " .. name .. " must have a number as its value", 0)
+    end
+    out[i] = {
+      label = Options.text(where, name .. " label", bar.label),
+      value = bar.value,
+      style = Options.style(where, name .. " style", bar.style),
+    }
+  end
+  return out
+end
+
+local set_bars = Options.guard(function(self, bars)
+  self.bars = bar_list("barchart", array("barchart", "bars", bars))
+  return self
+end)
+
+-- Bars are numbers or { label = ..., value = ..., style = ... }. They are copied:
+-- assign barchart.bars[i].value or use barchart:set_bars to change them.
+WidgetsApi.barchart = Options.guard(function(opts)
+  local where = "tui.barchart"
+  opts = options_or_array(where, "bars", opts, BARCHART_KEYS)
+  if opts.direction ~= nil then
+    Options.choice(where, "direction", opts.direction, BAR_DIRECTIONS)
+  end
+  local self = BarChart.new({
+    bars = bar_list(where, array(where, "bars", opts.bars)),
+    bar_width = integer(where, "bar_width", opts.bar_width, 1),
+    bar_gap = integer(where, "bar_gap", opts.bar_gap, 0),
+    max = Options.number(where, "max", opts.max, 0),
+    direction = opts.direction,
+    style = Options.style(where, "style", opts.style),
+    value_style = Options.style(where, "value_style", opts.value_style),
+    label_style = Options.style(where, "label_style", opts.label_style),
+    block = WidgetsApi.block(where, opts),
+  })
+  self.set_bars = set_bars
+  return self
+end)
+
+-- Canvas ------------------------------------------------------------------------
+
+local CANVAS_KEYS = Options.set_of("x y draw style" .. BLOCK_KEYS)
+local RANGE_KEYS = Options.set_of("min max")
+
+-- The `c` passed to a canvas draw function. Coordinates are in canvas units, with y
+-- pointing up, and colors are those of g.color.
+local Painter = {}
+Painter.__index = Painter
+
+local function paint_color(color)
+  if color == nil then return nil end
+  local packed = palette.resolve(color)
+  if packed == nil then error("unknown color: " .. tostring(color), 3) end
+  return packed
+end
+
+function Painter:point(x, y, color)
+  return self.ctx:point(x, y, paint_color(color))
+end
+
+function Painter:line(x1, y1, x2, y2, color)
+  return self.ctx:line(x1, y1, x2, y2, paint_color(color))
+end
+
+function Painter:rect(x, y, width, height, color)
+  return self.ctx:rect(x, y, width, height, paint_color(color))
+end
+
+function Painter:circle(x, y, radius, color)
+  return self.ctx:circle(x, y, radius, paint_color(color))
+end
+
+function Painter:polyline(xs, ys, count, color)
+  return self.ctx:polyline(xs, ys, count, paint_color(color))
+end
+
+function Painter:label(x, y, text, color)
+  return self.ctx:label(x, y, text, paint_color(color))
+end
+
+local function read_range(where, range)
+  if range == nil then return nil end
+  Options.table(where, range, RANGE_KEYS)
+  local min, max = Options.bounds(where, range.min, range.max)
+  return min and { min, max }
+end
+
+-- tui.canvas(function(c) ... end) or with options. Both axes default to 0..1.
+WidgetsApi.canvas = Options.guard(function(opts)
+  local where = "tui.canvas"
+  if type(opts) == "function" then opts = { draw = opts } end
+  Options.table(where, opts, CANVAS_KEYS)
+  local draw = opts.draw
+  if type(draw) ~= "function" then error(where .. ": draw must be a function", 0) end
+  local painter = setmetatable({ ctx = nil }, Painter)
+  return Canvas.new({
+    x_bounds = read_range(where .. " x", opts.x),
+    y_bounds = read_range(where .. " y", opts.y),
+    style = Options.style(where, "style", opts.style),
+    block = WidgetsApi.block(where, opts),
+    paint = function(ctx)
+      painter.ctx = ctx
+      draw(painter)
+    end,
+  })
+end)
+
+-- Progress ----------------------------------------------------------------------
+
+local PROGRESS_KEYS = Options.set_of(
+  "total completed label width unit ascii spinner columns style" .. BLOCK_KEYS)
+
+-- Without a total the bar is indeterminate. Use progress:update(delta),
+-- progress:set_completed(value) and progress:finish().
+WidgetsApi.progress = Options.guard(function(opts)
+  local where = "tui.progress"
+  Options.table(where, opts == nil and {} or opts, PROGRESS_KEYS)
+  opts = opts or {}
+  local spinner = opts.spinner
+  if spinner ~= nil and type(spinner) ~= "boolean" then
+    Options.choice(where, "spinner", spinner, Spinner.presets)
+  end
+  local columns = nil
+  if opts.columns ~= nil then
+    columns = {}
+    for i, name in ipairs(array(where, "columns", opts.columns)) do
+      columns[i] = Options.choice(where, "column", name, PROGRESS_COLUMNS)
+    end
+  end
+  return Progress.ProgressBar.new({
+    total = Options.number(where, "total", opts.total, 0),
+    completed = Options.number(where, "completed", opts.completed, 0),
+    description = Options.text(where, "label", opts.label),
+    bar_width = integer(where, "width", opts.width, 0),
+    unit = Options.text(where, "unit", opts.unit),
+    ascii = Options.boolean(where, "ascii", opts.ascii, false),
+    show_spinner = spinner ~= false,
+    spinner_preset = type(spinner) == "string" and spinner or nil,
+    columns = columns,
+    style = Options.style(where, "style", opts.style),
+    block = WidgetsApi.block(where, opts),
+  })
+end)
+
+-- Console -----------------------------------------------------------------------
+
+local CONSOLE_KEYS = Options.set_of("max_lines style" .. BLOCK_KEYS)
+
+-- A log pane that shows its newest lines.
+local LogPane = {}
+LogPane.__index = LogPane
+
+-- Joins its arguments with spaces, like print. "\n" starts a new line, and tabs become
+-- single spaces.
+function LogPane:print(...)
+  local parts = { ... }
+  for i = 1, select("#", ...) do parts[i] = Sanitize.text(parts[i], true) end
+  local text = table.concat(parts, " "):gsub("\t", " ")
+  for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+    self.last = self.last % self.max_lines + 1
+    self.lines[self.last] = line
+    if self.count < self.max_lines then self.count = self.count + 1 end
+  end
+  return self
+end
+
+function LogPane:clear()
+  self.lines, self.last, self.count = {}, 0, 0
+  return self
+end
+
+-- g.draw(console, rect, { scroll = n }) shows the lines from n lines further up.
+function LogPane:render(frame, rect, state)
+  local buffer, inner = frame.buffer, rect
+  if self.block then
+    self.block:render(frame, rect)
+    inner = self.block:inner(rect, self._inner_rect)
+  end
+  local width, height = inner.width, inner.height
+  if width <= 0 or height <= 0 then return false end
+  if self.style then Common.fill_rect(buffer, inner, self.style) end
+  local fg, bg, attrs = Common.style_parts(self.style)
+
+  local rows = height < self.count and height or self.count
+  local scroll = type(state) == "table" and Common.non_negative(state.scroll) or 0
+  if scroll > self.count - rows then scroll = self.count - rows end
+  local max_lines = self.max_lines
+  for row = 0, rows - 1 do
+    local index = (self.last - scroll - rows + row + max_lines) % max_lines + 1
+    buffer:set_string(inner.x, inner.y + row, self.lines[index], fg, bg, attrs, width)
+  end
+  return true
+end
+
+WidgetsApi.console = Options.guard(function(opts)
+  local where = "tui.console"
+  if opts == nil then opts = {} end
+  Options.table(where, opts, CONSOLE_KEYS)
+  local max_lines = integer(where, "max_lines", opts.max_lines, 1) or 1000
+  if max_lines > MAX_LOG_LINES then
+    error(where .. ": max_lines must be at most " .. MAX_LOG_LINES, 0)
+  end
+  return setmetatable({
+    lines = {},
+    last = 0,
+    count = 0,
+    max_lines = max_lines,
+    style = Options.style(where, "style", opts.style),
+    block = WidgetsApi.block(where, opts),
+    _inner_rect = { x = 0, y = 0, width = 0, height = 0 },
+  }, LogPane)
+end)
+
+return WidgetsApi

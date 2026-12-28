@@ -1,5 +1,6 @@
 local Common = require("cursed.widgets.common")
 local Block = require("cursed.widgets.block")
+local Sanitize = require("cursed.core.sanitize")
 local posix = require("cursed.ffi.posix")
 
 local PRESETS = {
@@ -65,6 +66,11 @@ function SPINNER.new(a, b)
   end
   if type(frames) == "string" then
     frames = { frames }
+  end
+  if opts.frames ~= nil then
+    local safe = {}
+    for i = 1, #frames do safe[i] = Sanitize.text(frames[i]) end
+    frames = safe
   end
   local ascii = opts.ascii == true or opts.utf8 == false or opts.encoding == "ascii"
   if ascii then

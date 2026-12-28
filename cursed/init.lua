@@ -1,4 +1,7 @@
 local ChartApi = require("cursed.chart_api")
+local Console = require("cursed.core.console")
+local MediaApi = require("cursed.media_api")
+local WidgetsApi = require("cursed.widgets_api")
 local raw = require("cursed.raw")
 local Session = require("cursed.session")
 
@@ -15,5 +18,20 @@ TUI.time = Session.time
 TUI.sleep = Session.sleep
 
 TUI.chart = ChartApi.new
+TUI.list = WidgetsApi.list
+TUI.table = WidgetsApi.table
+TUI.tabs = WidgetsApi.tabs
+TUI.paragraph = WidgetsApi.paragraph
+TUI.gauge = WidgetsApi.gauge
+TUI.sparkline = WidgetsApi.sparkline
+TUI.barchart = WidgetsApi.barchart
+TUI.canvas = WidgetsApi.canvas
+TUI.progress = WidgetsApi.progress
+TUI.image = MediaApi.image
+TUI.video = MediaApi.video
+
+-- tui.console already is the cursed.raw console that prints to stdout. Calling it
+-- makes a log pane for g.draw.
+Console.__call = function(_, opts) return WidgetsApi.console(opts) end
 
 return TUI

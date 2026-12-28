@@ -194,12 +194,16 @@ end
 
 local monotonic_ts = ffi.new("struct timespec[1]")
 
+-- The low halves of tv_sec and tv_nsec, on the little-endian targets. Interpreted code
+-- would allocate a 64-bit cdata for each field.
+local monotonic_words = ffi.cast("int32_t *", monotonic_ts)
+assert(ffi.offsetof("struct timespec", "tv_nsec") == 8 and ffi.abi("le"))
+
 local function monotonic_sec()
   if C.clock_gettime(constants.CLOCK_MONOTONIC, monotonic_ts) == -1 then
     return fail_errno()
   end
-  return tonumber(monotonic_ts[0].tv_sec)
-    + tonumber(monotonic_ts[0].tv_nsec) / 1000000000
+  return monotonic_words[0] + monotonic_words[2] / 1000000000
 end
 
 local function sigemptyset(set)

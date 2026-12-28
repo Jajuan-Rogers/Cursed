@@ -299,6 +299,7 @@ function ChartApi:render(frame, rect)
 end
 
 function ChartApi:close()
+  if self.session then self.session:unregister_resource(self) end
   self.session = nil
   return self.chart:close()
 end
