@@ -89,6 +89,11 @@ local ok, err = xpcall(function()
   end
 
   check(tui.Buffer == require("cursed.core.buffer"), "Buffer must come from cursed.core")
+  local raw = require("cursed.raw")
+  check(tui.raw == raw, "tui.raw must be cursed.raw")
+  for name, value in pairs(raw) do
+    check(tui[name] == value, "missing alias for cursed.raw." .. name)
+  end
   local buffer = tui.Buffer.new(4, 1)
   buffer:set_string(1, 1, "ok")
 
