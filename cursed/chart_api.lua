@@ -29,7 +29,7 @@ local BACKENDS = {
   halfblock = "halfblock", braille = "braille", ascii = "ascii",
 }
 
---- Created by `tui.chart`. Draw it with `g.draw(chart, rect)`.
+---A chart of named series. Created by `tui.chart`, drawn by `draw_ctx.draw`.
 ---@class Cursed.Chart
 local ChartApi = {}
 ChartApi.__index = ChartApi

@@ -404,8 +404,11 @@ end)
 local CANVAS_KEYS = Options.set_of("x y draw style" .. BLOCK_KEYS)
 local RANGE_KEYS = Options.set_of("min max")
 
--- The `c` passed to a canvas draw function. Coordinates are in canvas units, with y
--- pointing up, and colors are those of g.color.
+---The `painter` passed to a canvas `draw` function.
+---
+---- Positions are canvas units (not cells), with `y` pointing up.
+---- `color` defaults to the canvas `style` color.
+---- Methods return `false` when nothing could be drawn.
 ---@class Cursed.Painter
 local Painter = {}
 Painter.__index = Painter
