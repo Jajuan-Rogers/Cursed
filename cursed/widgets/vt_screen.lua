@@ -1206,6 +1206,15 @@ local function view_base(self, y)
   return g.map[(g.head + g.count - self._view + y) % g.cap] * self.cols
 end
 
+-- The colors and attributes that cell i is drawn with.
+local function cell_style(g, i, def_fg, def_bg, reverse)
+  local fg, bg, attrs = g.fg[i], g.bg[i], g.attr[i]
+  if fg == 0 then fg = def_fg end
+  if bg == 0 then bg = def_bg end
+  if reverse then attrs = bxor(attrs, REVERSE) end
+  return fg, bg, attrs
+end
+
 local function render_row(self, buffer, x, by, w, sy, rx, def_fg, def_bg, cursor_x)
   local g, run, cols = self._g, self._run, self.cols
   local base = view_base(self, sy)
@@ -1218,36 +1227,46 @@ local function render_row(self, buffer, x, by, w, sy, rx, def_fg, def_bg, cursor
     if g.wid[base + lead] == 0 then lead = lead - 1 end
   end
 
-  local pos, run_x, run_cols = 0, 0, 0
-  local run_fg, run_bg, run_attrs = 0, 0, 0
+  -- Halves of wide glyphs cut by the clip edges are blanks. Only the outermost columns
+  -- can have one, which keeps them out of the loop.
+  if sx <= stop and g.wid[base + sx] == 0 then
+    local fg, bg, attrs = cell_style(g, base + sx, def_fg, def_bg, sx - 1 == lead)
+    buffer:fill(rx + sx, by, rx + sx, by, fg, bg, attrs)
+    sx = sx + 1
+  end
+  local cut = -1
+  if sx <= stop and stop == last and g.wid[base + stop] == 2 then
+    cut, stop = stop, stop - 1
+  end
+
+  -- One flat loop over the cells, with a run of equally stored ones from `start` on.
+  -- LuaJIT runs out of registers with loops nested in here or with more live state.
+  local start, pos = sx, 0
   while sx <= stop do
     local i = base + sx
-    local wd = g.wid[i]
-    local fg, bg, attrs = g.fg[i], g.bg[i], g.attr[i]
-    if fg == 0 then fg = def_fg end
-    if bg == 0 then bg = def_bg end
-    if sx == lead or (wd == 0 and sx - 1 == lead) then attrs = bxor(attrs, REVERSE) end
-    -- half of a wide glyph cut by a clip edge
-    local cut = wd == 0 or (wd == 2 and sx + 1 > last)
-    if run_cols > 0 and (cut or fg ~= run_fg or bg ~= run_bg or attrs ~= run_attrs) then
-      buffer:set_bytes(run_x, by, run, pos, run_fg, run_bg, run_attrs, run_cols)
-      pos, run_cols = 0, 0
-    end
-    if cut then
-      buffer:fill(rx + sx, by, rx + sx, by, fg, bg, attrs)
-      sx = sx + 1
+    local len = g.len[i]
+    if len == 1 then
+      run[pos] = g.glyph[i * 8]
     else
-      if run_cols == 0 then
-        run_x, run_fg, run_bg, run_attrs = rx + sx, fg, bg, attrs
-      end
-      for k = 0, g.len[i] - 1 do run[pos + k] = g.glyph[i * 8 + k] end
-      pos = pos + g.len[i]
-      run_cols = run_cols + wd
-      sx = sx + wd
+      ffi.copy(run + pos, g.glyph + i * 8, len)
+    end
+    pos = pos + len
+    -- The loop has to advance even if a second half without its first ever got here.
+    local wd = g.wid[i]
+    if wd == 0 then wd = 1 end
+    sx = sx + wd
+    local j, s = base + sx, base + start
+    -- The cursor is drawn differently, so it is a run of its own.
+    if sx > stop or sx == lead or start == lead or g.fg[j] ~= g.fg[s]
+      or g.bg[j] ~= g.bg[s] or g.attr[j] ~= g.attr[s] then
+      local fg, bg, attrs = cell_style(g, s, def_fg, def_bg, start == lead)
+      buffer:set_bytes(rx + start, by, run, pos, fg, bg, attrs, sx - start)
+      start, pos = sx, 0
     end
   end
-  if run_cols > 0 then
-    buffer:set_bytes(run_x, by, run, pos, run_fg, run_bg, run_attrs, run_cols)
+  if cut >= 0 then
+    local fg, bg, attrs = cell_style(g, base + cut, def_fg, def_bg, cut == lead)
+    buffer:fill(rx + cut, by, rx + cut, by, fg, bg, attrs)
   end
   if last >= cols then
     local from = x - rx
