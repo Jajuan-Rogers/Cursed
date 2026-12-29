@@ -1,19 +1,28 @@
 -- Layer 1 widget constructors. They check their options, resolve color names, strip
 -- control characters from text and return cursed.raw widgets for g.draw.
 local BarChart = require("cursed.widgets.barchart")
+local BigText = require("cursed.widgets.big_text")
 local Block = require("cursed.widgets.block")
 local Canvas = require("cursed.widgets.canvas")
+local Checkbox = require("cursed.widgets.checkbox")
 local Common = require("cursed.widgets.common")
 local Gauge = require("cursed.widgets.gauge")
 local List = require("cursed.widgets.list")
+local Menu = require("cursed.widgets.menu")
+local Modal = require("cursed.widgets.modal")
 local Options = require("cursed.core.options")
 local Paragraph = require("cursed.widgets.paragraph")
+local Pie = require("cursed.widgets.pie")
 local Progress = require("cursed.widgets.progress")
 local Sanitize = require("cursed.core.sanitize")
+local ScrollArea = require("cursed.widgets.scroll_area")
+local Scrollbar = require("cursed.widgets.scrollbar")
+local Session = require("cursed.session")
 local Sparkline = require("cursed.widgets.sparkline")
 local Spinner = require("cursed.widgets.spinner")
 local Table = require("cursed.widgets.table")
 local Tabs = require("cursed.widgets.tabs")
+local Tree = require("cursed.widgets.tree")
 local palette = require("cursed.core.palette")
 
 local MAX_LOG_LINES = 65536
@@ -603,5 +612,57 @@ WidgetsApi.console = Options.guard(function(opts)
     _inner_rect = { x = 0, y = 0, width = 0, height = 0 },
   }, LogPane)
 end)
+
+-- Interactive widgets -------------------------------------------------------------
+
+-- These check their own options and report errors at the caller of the function that
+-- calls them, so the wrappers have to be tail calls.
+
+-- tui.checkbox("Label") or with options.
+WidgetsApi.checkbox = Checkbox.new
+
+-- tui.big_text("12:34") or with options.
+WidgetsApi.big_text = BigText.new
+
+WidgetsApi.scrollbar = Scrollbar.new
+WidgetsApi.menu = Menu.new
+
+-- Drawn by g.modal(modal, function(g, area) ... end).
+WidgetsApi.modal = Modal.new
+
+-- Drawn by g.scroll_area(area, rect, function(g, content) ... end), or around a
+-- single widget by g.draw(area, rect, widget).
+function WidgetsApi.scroll_area(opts)
+  return ScrollArea.new(opts, WidgetsApi.block)
+end
+
+-- tui.tree({ nodes... }) or with options.
+function WidgetsApi.tree(opts)
+  return Tree.new(opts, WidgetsApi.block)
+end
+
+-- A pie that the running session closes. Like a chart it is adopted when it is drawn.
+local SessionPie = setmetatable({}, { __index = Pie })
+SessionPie.__index = SessionPie
+
+function SessionPie:render(frame, rect)
+  local session = Session.current()
+  if session ~= nil and session ~= self._session then
+    session:register_resource(self)
+    self._session = session
+  end
+  return Pie.render(self, frame, rect)
+end
+
+--- Frees the pie before the session ends.
+function SessionPie:close(manager)
+  if self._session then self._session:unregister_resource(self) end
+  self._session = nil
+  return Pie.close(self, manager)
+end
+
+function WidgetsApi.pie(opts)
+  return Pie.new(opts, WidgetsApi.block, SessionPie)
+end
 
 return WidgetsApi

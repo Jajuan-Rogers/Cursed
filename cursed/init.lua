@@ -28,6 +28,14 @@ TUI.sparkline = WidgetsApi.sparkline
 TUI.barchart = WidgetsApi.barchart
 TUI.canvas = WidgetsApi.canvas
 TUI.progress = WidgetsApi.progress
+TUI.checkbox = WidgetsApi.checkbox
+TUI.big_text = WidgetsApi.big_text
+TUI.scrollbar = WidgetsApi.scrollbar
+TUI.scroll_area = WidgetsApi.scroll_area
+TUI.tree = WidgetsApi.tree
+TUI.menu = WidgetsApi.menu
+TUI.modal = WidgetsApi.modal
+TUI.pie = WidgetsApi.pie
 TUI.image = MediaApi.image
 TUI.video = MediaApi.video
 

@@ -8,6 +8,7 @@ local Layout = require("cursed.layout.layout")
 local Options = require("cursed.core.options")
 local OutBuf = require("cursed.core.outbuf")
 local Rect = require("cursed.layout.rect")
+local Scratch = require("cursed.core.scratch")
 local palette = require("cursed.core.palette")
 
 local DrawContext = {}
@@ -468,6 +469,66 @@ function DrawContext.new()
     else
       frame:render_stateful_widget(widget, target, state)
     end
+  end
+
+  -- Calls body(g, area) between widget:begin and widget:finish. Meanwhile g draws into
+  -- the widget's clipped buffer, and g.area, g.width and g.height describe the content.
+  -- Colors and the like start out as in a new frame. Everything is restored afterwards.
+  local function draw_inside(widget, body, x, y, w, h)
+    scratch.x, scratch.y, scratch.width, scratch.height = x, y, w, h
+    local content = widget:begin(frame, scratch)
+    if content == nil then
+      widget:finish()
+      return false
+    end
+    local old_area, old_width, old_height = g.area, g.width, g.height
+    local old_fg, old_bg, old_attrs, old_decimals = fg, bg, attrs, decimals
+    local old_buffer = buffer
+    local area = take_rect(content.x, content.y, content.width, content.height)
+    g.area, g.width, g.height = area, area.width, area.height
+    fg, bg, attrs, decimals = 0, 0, 0, DEFAULT_DECIMALS
+    buffer = frame.buffer
+    local ok, err = Scratch.protected_call(body, g, area)
+    g.area, g.width, g.height = old_area, old_width, old_height
+    fg, bg, attrs, decimals = old_fg, old_bg, old_attrs, old_decimals
+    buffer = old_buffer
+    widget:finish()
+    if not ok then error(err, 0) end
+    return true
+  end
+
+  local function check_host(widget, body, name)
+    if type(widget) ~= "table" or type(widget.begin) ~= "function"
+      or type(widget.finish) ~= "function" then
+      error("g." .. name .. " expects a tui." .. name, 3)
+    end
+    if type(body) ~= "function" then
+      error("g." .. name .. " expects a function that draws the content", 3)
+    end
+  end
+
+  --- Draws an open modal over g.area and calls body(g, area) for its content, clipped to
+  --- the inside of the box. Does nothing while the modal is closed.
+  ---@param modal table
+  ---@param body fun(g: Cursed.DrawContext, area: Cursed.Rect)
+  ---@return boolean drawn Whether body was called.
+  function g.modal(modal, body)
+    check_live()
+    check_host(modal, body, "modal")
+    local area = g.area
+    return draw_inside(modal, body, area.x, area.y, area.width, area.height)
+  end
+
+  --- Draws a scroll area and calls body(g, area) for its content. Inside of body the
+  --- content starts at cell 1, 1, whatever the scroll offset is.
+  ---@param scroll_area table
+  ---@param rect Cursed.RectLike
+  ---@param body fun(g: Cursed.DrawContext, area: Cursed.Rect)
+  ---@return boolean drawn Whether body was called.
+  function g.scroll_area(scroll_area, rect, body)
+    check_live()
+    check_host(scroll_area, body, "scroll_area")
+    return draw_inside(scroll_area, body, read_rect(rect))
   end
 
   -- Session side --------------------------------------------------------------

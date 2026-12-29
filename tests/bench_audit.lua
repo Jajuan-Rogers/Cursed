@@ -1025,6 +1025,84 @@ local function make_layer1_widgets_workload()
   })
 end
 
+-- A screen of the interactive widgets, next to an open modal whose body nests a
+-- layout, a scroll area and further widgets.
+local function make_layer1_new_widgets_workload()
+  local ticks = 0
+  local nodes = {}
+  for i = 1, 20 do
+    local files = {}
+    for j = 1, 20 do files[j] = { label = "file " .. j, children = { "symbol 1", "symbol 2" } } end
+    nodes[i] = { label = "directory " .. i, expanded = i % 2 == 1, children = files }
+  end
+  local slices = { { name = "cpu", value = 3 }, { name = "gpu", value = 2 },
+    { name = "io", value = 1 } }
+  local checkbox = tui.checkbox({ label = "Follow output", checked = true })
+  local title = tui.big_text({ text = "12:34", mode = "sextant", align = "center", color = "cyan" })
+  local bar = tui.scrollbar({ content_size = 500, viewport_size = 20, show_arrows = true })
+  local area = tui.scroll_area({ content_width = 60, content_height = 40, title = "Log" })
+  local tree = tui.tree({ nodes = nodes, title = "Files" })
+  local menu = tui.menu({ items = {
+    { label = "File", items = { { label = "Open", shortcut = "Ctrl+O" }, "-",
+      { label = "Recent", items = { "one", "two", { label = "three", disabled = true } } } } },
+    "Help",
+  } })
+  local braille = tui.pie({ slices = slices, backend = "braille" })
+  local halfblock = tui.pie({ slices = slices, backend = "halfblock", inner_radius = 0.5 })
+  local sextant = tui.pie({ slices = slices, backend = "sextant", show_legend = false })
+  local pixel = tui.pie({ slices = slices, backend = "pixel", show_legend = false })
+  local modal = tui.modal({ title = "Settings", width = "60%", height = 12, open = true })
+  local accept = tui.checkbox("Accept")
+  local inner_area = tui.scroll_area({ content_height = 30 })
+
+  menu:open(1):handle_key("end")
+  menu:handle_key("enter")
+  local function log_rows(g, content)
+    for row = 1, content.height do g.print(1, row, "line ", row, " of the log") end
+  end
+  local function dialog(g, content)
+    local top, middle = g.split_v(content, 1, "*")
+    g.draw(accept, top)
+    local left, right = g.split_h(middle, "*", "*")
+    g.scroll_area(inner_area, left, log_rows)
+    g.draw(pixel, right)
+  end
+  return make_layer1_workload({
+    blitter = "kgp",
+    update = function()
+      ticks = ticks + 1
+      checkbox:toggle()
+      bar:set_offset(ticks % 480)
+      area:scroll_to(ticks % 8, ticks % 20)
+      inner_area:scroll_to(0, ticks % 15)
+      tree:handle_key(ticks % 40 < 20 and "down" or "up")
+      if ticks % 25 == 0 then
+        local value = ticks % 4 + 1
+        braille:set_value("cpu", value)
+        halfblock:set_value("cpu", value)
+        sextant:set_value("cpu", value)
+        pixel:set_value("cpu", value)
+      end
+    end,
+    draw = function(g)
+      local bar_row, body, low = g.split_v(1, "*", 7)
+      local left, middle, right, edge = g.split_h(body, "*", "*", "*", 1)
+      g.draw(tree, left)
+      g.scroll_area(area, middle, log_rows)
+      local clock, toggle = g.split_v(right, 3, 1)
+      g.draw(title, clock)
+      g.draw(checkbox, toggle)
+      g.draw(bar, edge)
+      local a, b, c = g.split_h(low, "*", "*", "*")
+      g.draw(braille, a)
+      g.draw(halfblock, b)
+      g.draw(sextant, c)
+      g.draw(menu, bar_row)
+      g.modal(modal, dialog)
+    end,
+  })
+end
+
 workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,
@@ -1053,6 +1131,14 @@ workloads[#workloads + 1] = {
   warmup = 3000,
   frames = 5000,
   fn = make_layer1_widgets_workload(),
+  max_alloc_kb = 128,
+}
+
+workloads[#workloads + 1] = {
+  name = "layer1_new_widgets",
+  warmup = 3000,
+  frames = 5000,
+  fn = make_layer1_new_widgets_workload(),
   max_alloc_kb = 128,
 }
 
