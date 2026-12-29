@@ -426,12 +426,17 @@ function tests.zero_allocation()
   local child = function(f, r)
     f.buffer:fill(1, 1, r.width, r.height, 0, 0, 0, ".")
   end
-  for i = 1, 200 do area:render(frame, rect, child) end
+  -- Both times the same loop: another one would be compiled while it is measured, and
+  -- its traces count as memory.
+  local function render(count)
+    for _ = 1, count do area:render(frame, rect, child) end
+  end
+  render(200)
   collectgarbage()
   collectgarbage()
   local before = collectgarbage("count")
   collectgarbage("stop")
-  for i = 1, 200 do area:render(frame, rect, child) end
+  render(200)
   collectgarbage("restart")
   local after = collectgarbage("count")
   check(after - before < 32, "allocation delta " .. (after - before) .. " KB")

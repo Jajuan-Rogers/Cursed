@@ -1177,6 +1177,8 @@ workloads[#workloads + 1] = {
   name = "layer1_new_widgets",
   warmup = 3000,
   frames = 5000,
+  -- So many branches take a while to be compiled, and the traces count as memory.
+  post_warmup = 6000,
   fn = make_layer1_new_widgets_workload(),
   max_alloc_kb = 128,
 }
