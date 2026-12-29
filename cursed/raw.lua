@@ -621,6 +621,8 @@ Raw.Progress = Progress
 Raw.RasterCanvas = RasterCanvas
 Raw.Chart = Chart
 Raw.Plot = Chart
+--- Classes of the interactive widgets. `title` and `border` options need a Block
+--- passed as the second argument of `new`.
 Raw.Checkbox = Checkbox
 Raw.BigText = BigText
 Raw.Scrollbar = Scrollbar

@@ -28,6 +28,7 @@ TUI.sparkline = WidgetsApi.sparkline
 TUI.barchart = WidgetsApi.barchart
 TUI.canvas = WidgetsApi.canvas
 TUI.progress = WidgetsApi.progress
+--- Interactive widgets. Types are in types/cursed.lua.
 TUI.checkbox = WidgetsApi.checkbox
 TUI.big_text = WidgetsApi.big_text
 TUI.scrollbar = WidgetsApi.scrollbar

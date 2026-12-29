@@ -270,6 +270,7 @@
     <a href="#draw-context">Draw&nbsp;Context</a>
     <a href="#charts">Charts</a>
     <a href="#widgets">Widgets</a>
+    <a href="#interactive">Interactive</a>
     <a href="#media">Media</a>
     <a href="#raw">cursed.raw</a>
   </nav>
@@ -304,6 +305,7 @@
       <div class="group-title">Layer 1 API</div>
       <a href="#charts">Charts</a>
       <a href="#widgets">Widgets</a>
+      <a href="#interactive">Interactive Widgets</a>
       <a href="#media">Media</a>
     </div>
     <div class="group">
@@ -650,6 +652,38 @@ tui.quit(2)           -- exit code 2</pre>
         <div class="api-head"><span class="badge function">function</span><h4>g.draw(widget, rect[, state])</h4><a class="anchor" href="#g.draw">#</a></div>
         <div class="api-body">
           <p>Renders a widget into the part of <code>rect</code> inside the frame. <code>state</code> is an optional table of widget-specific state (e.g. <code>{ selected = 1 }</code>, <code>{ scroll = n }</code>). Widgets created by the Layer 1 constructors are also plain <code>cursed.raw</code> widgets.</p>
+        </div>
+      </div>
+
+      <div class="api" id="g.modal">
+        <div class="api-head"><span class="badge function">function</span><h4>g.modal(modal, body)</h4><a class="anchor" href="#g.modal">#</a></div>
+        <div class="api-body">
+          <p>Draws an open <a href="#tui.modal"><code>tui.modal</code></a> over <code>g.area</code> and calls <code>body(g, area)</code>, clipped to the inside of the box. Coordinates stay screen coordinates. While closed it does nothing.</p>
+          <p class="returns"><b>Returns:</b> whether <code>body</code> was called.</p>
+          <div class="note">Pass a <strong>named function</strong> so <code>draw</code> creates no closure per frame. Colors and attributes start fresh in the body and are restored afterwards, also if it raises an error.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local function body(g, area) g.text(area, "Hello") end
+-- in draw(g), after the rest of the screen:
+g.modal(dialog, body)</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="g.scroll_area">
+        <div class="api-head"><span class="badge function">function</span><h4>g.scroll_area(scroll_area, rect, body)</h4><a class="anchor" href="#g.scroll_area">#</a></div>
+        <div class="api-body">
+          <p>Draws a <a href="#tui.scroll_area"><code>tui.scroll_area</code></a> into <code>rect</code> and calls <code>body(g, area)</code>. In the body, the content starts at cell <code>1, 1</code> whatever the scroll offset; <code>g.width</code>, <code>g.height</code>, and <code>g.area</code> describe the content.</p>
+          <p class="returns"><b>Returns:</b> whether <code>body</code> was called.</p>
+          <div class="note">Use a <strong>named function</strong> for <code>body</code>. State is restored afterwards, also on errors. For mouse input translate with <code>area:to_content(x, y)</code>.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local function body(g)
+  for i = 1, 100 do g.print(1, i, "row ", i) end
+end
+-- in draw(g):
+g.scroll_area(area, g.area, body)</code></pre>
+          </div>
         </div>
       </div>
     </section>
@@ -1080,8 +1114,505 @@ chart:hover()          -- hide</pre>
       </div>
     </section>
 
+    <section id="interactive">
+      <h2><span class="hnum">06</span>Interactive Widgets</h2>
+      <p class="section-desc">Ten more Layer 1 constructors for input, navigation, dialogs, charts, and embedded programs. Create them once (usually in <code>load</code>). They never read input by themselves: your callbacks forward keys, mouse, and wheel to their <code>handle_*</code> methods. Mouse handlers hit-test against the position of the <em>last draw</em>.</p>
+
+      <div class="figure">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 330" role="img" aria-label="Modal dialog with nested layout, checkboxes and a scroll area over a dimmed backdrop">
+            <rect x="1" y="1" width="958" height="328" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <rect x="1" y="1" width="958" height="30" rx="12" fill="#161b22"/>
+            <rect x="1" y="19" width="958" height="12" fill="#161b22"/>
+            <circle cx="22" cy="16" r="5" fill="#f85149"/><circle cx="40" cy="16" r="5" fill="#dbab0a"/><circle cx="58" cy="16" r="5" fill="#3fb950"/>
+            <g font-family="ui-monospace,monospace" font-size="12">
+              <text x="480" y="20" text-anchor="middle" fill="#8b949e">g.modal — cursed</text>
+              <g opacity="0.3" fill="#c9d1d9">
+                <text x="20" y="54">File  View  Pie</text><text x="20" y="80">1: Overview &amp; Pie │ 2: Tree &amp; Scroll</text>
+                <rect x="20" y="96" width="420" height="200" rx="5" fill="none" stroke="#8b949e"/>
+                <rect x="520" y="96" width="420" height="200" rx="5" fill="none" stroke="#8b949e"/>
+                <text x="36" y="120">[x] Checked</text><text x="36" y="140">[ ] Unchecked</text><text x="540" y="120">Slices</text>
+              </g>
+              <rect x="1" y="31" width="958" height="297" fill="#010409" opacity="0.55"/>
+              <rect x="180" y="62" width="600" height="236" rx="10" fill="#161b22" stroke="#22d3ee" stroke-width="1.5"/>
+              <rect x="210" y="54" width="150" height="16" fill="#161b22"/>
+              <text x="218" y="66" fill="#56d4dd" font-weight="bold">SHOWCASE DIALOG</text>
+              <text x="200" y="92" fill="#8b949e">g.split_h(area, "46%", "*")</text>
+              <text x="200" y="122" fill="#f0b429">[x] Extra layer</text>
+              <text x="200" y="142" fill="#c9d1d9">[x] Pin result</text>
+              <rect x="196" y="158" width="250" height="124" rx="4" fill="none" stroke="#30363d"/>
+              <text x="208" y="176" fill="#7ee787">g.split_v → tui.pie</text>
+              <circle cx="258" cy="230" r="34" fill="none" stroke="#4e79a7" stroke-width="16"/>
+              <circle cx="258" cy="230" r="34" fill="none" stroke="#f28e2b" stroke-width="16" stroke-dasharray="86 214" transform="rotate(-90 258 230)"/>
+              <text x="320" y="220" fill="#4e79a7">■ One   60%</text><text x="320" y="240" fill="#f28e2b">■ Two   40%</text>
+              <rect x="458" y="80" width="304" height="182" rx="4" fill="none" stroke="#30363d"/>
+              <text x="470" y="98" fill="#7ee787">g.scroll_area</text>
+              <text x="470" y="122" fill="#c9d1d9">line 07   nested scroll text</text>
+              <text x="470" y="142" fill="#c9d1d9">line 08   nested scroll text</text>
+              <text x="470" y="162" fill="#c9d1d9">line 09   nested scroll text</text>
+              <text x="470" y="182" fill="#c9d1d9">line 10   nested scroll text</text>
+              <text x="470" y="202" fill="#c9d1d9">line 11   nested scroll text</text>
+              <rect x="746" y="108" width="6" height="142" fill="#30363d"/><rect x="746" y="132" width="6" height="34" fill="#22d3ee"/>
+              <text x="470" y="284" fill="#d2a8ff">[ ] Close      Esc · backdrop click</text>
+            </g>
+          </svg>
+          <figcaption><b>Figure 6a.</b> A modal dims the backdrop and clips its body; layouts, checkboxes, a pie, and a scroll area nest inside it.</figcaption>
+        </figure>
+      </div>
+
+      <div class="figure">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 330" role="img" aria-label="Menu popup, big text header, tree with guides and a donut chart with hover readout">
+            <rect x="1" y="1" width="958" height="328" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <rect x="1" y="1" width="958" height="30" rx="12" fill="#161b22"/>
+            <rect x="1" y="19" width="958" height="12" fill="#161b22"/>
+            <circle cx="22" cy="16" r="5" fill="#f85149"/><circle cx="40" cy="16" r="5" fill="#dbab0a"/><circle cx="58" cy="16" r="5" fill="#3fb950"/>
+            <g font-family="ui-monospace,monospace" font-size="12">
+              <text x="480" y="20" text-anchor="middle" fill="#8b949e">menu · big_text · tree · pie — cursed</text>
+              <text x="20" y="50" fill="#8b949e">File   View   </text><rect x="108" y="38" width="40" height="16" fill="#22d3ee"/><text x="114" y="50" fill="#04121a">Pie</text>
+              <g fill="#56d4dd">
+                <path d="M290 72h36v8h-28v32h28v8h-36zM340 72h8v40h20V72h8v48h-36zM390 72h36v28h-14l14 20h-10l-14-20h-4v20h-8zM398 80v12h20V80zM440 72h36v8h-28v12h28v28h-36v-8h28V100h-28zM490 72h36v8h-28v12h20v8h-20v12h28v8h-36zM540 72h24l12 12v24l-12 12h-24zM548 80v32h14l6-6V86l-6-6z"/>
+              </g>
+              <rect x="20" y="138" width="250" height="176" rx="5" fill="none" stroke="#3fb950"/>
+              <text x="34" y="160" fill="#c9d1d9">▾ src</text>
+              <text x="34" y="180" fill="#5c6b82">├─</text><text x="50" y="180" fill="#c9d1d9">▾ core</text>
+              <text x="34" y="200" fill="#5c6b82">│ ├─</text><text x="66" y="200" fill="#c9d1d9">  buffer</text>
+              <text x="34" y="220" fill="#5c6b82">│ └─</text><text x="66" y="220" fill="#c9d1d9">  cell</text>
+              <rect x="28" y="228" width="234" height="17" fill="#22d3ee"/>
+              <text x="34" y="240" fill="#04121a">└─▸ widgets</text>
+              <text x="34" y="260" fill="#c9d1d9">▸ docs</text>
+              <rect x="110" y="58" width="150" height="72" rx="4" fill="#161b22" stroke="#8b949e"/>
+              <text x="122" y="78" fill="#c9d1d9">Big Text</text><text x="240" y="78" fill="#f0b429">m</text>
+              <line x1="118" y1="90" x2="252" y2="90" stroke="#30363d"/>
+              <rect x="114" y="100" width="142" height="18" fill="#22d3ee"/><text x="122" y="113" fill="#04121a">Style</text><text x="238" y="113" fill="#04121a">▸</text>
+              <rect x="262" y="98" width="140" height="56" rx="4" fill="#161b22" stroke="#8b949e"/>
+              <text x="274" y="118" fill="#c9d1d9">Backend</text><text x="382" y="118" fill="#f0b429">b</text>
+              <text x="274" y="140" fill="#c9d1d9">Donut</text><text x="382" y="140" fill="#f0b429">d</text>
+              <rect x="420" y="138" width="520" height="176" rx="5" fill="none" stroke="#22d3ee"/>
+              <circle cx="540" cy="226" r="56" fill="none" stroke="#4e79a7" stroke-width="30"/>
+              <circle cx="540" cy="226" r="56" fill="none" stroke="#f28e2b" stroke-width="30" stroke-dasharray="116 352" transform="rotate(-90 540 226)"/>
+              <circle cx="540" cy="226" r="56" fill="none" stroke="#e15759" stroke-width="30" stroke-dasharray="84 352" stroke-dashoffset="-116" transform="rotate(-90 540 226)"/>
+              <rect x="606" y="178" width="132" height="22" rx="4" fill="#161b22" stroke="#f28e2b"/><text x="616" y="193" fill="#f28e2b">Beta · 20 · 33%</text>
+              <text x="790" y="200" fill="#4e79a7">■ Alpha   43%</text><text x="790" y="224" fill="#f28e2b">■ Beta    33%</text><text x="790" y="248" fill="#e15759">■ Gamma   24%</text>
+            </g>
+          </svg>
+          <figcaption><b>Figure 6b.</b> Big text, an expandable tree with guides, nested menu popups, and a donut that stays round using the cell pixel size. The hover readout is drawn by the app from <code>pie:hover(x, y)</code>.</figcaption>
+        </figure>
+      </div>
+
+      <div class="figure">
+        <figure class="fig">
+          <svg class="term" viewBox="0 0 960 300" role="img" aria-label="Embedded terminal beside a sandboxed Lua REPL">
+            <rect x="1" y="1" width="958" height="298" rx="12" fill="#0d1117" stroke="#30363d"/>
+            <rect x="1" y="1" width="958" height="30" rx="12" fill="#161b22"/>
+            <rect x="1" y="19" width="958" height="12" fill="#161b22"/>
+            <circle cx="22" cy="16" r="5" fill="#f85149"/><circle cx="40" cy="16" r="5" fill="#dbab0a"/><circle cx="58" cy="16" r="5" fill="#3fb950"/>
+            <g font-family="ui-monospace,monospace" font-size="12">
+              <text x="480" y="20" text-anchor="middle" fill="#8b949e">tui.terminal | tui.repl — cursed</text>
+              <rect x="16" y="46" width="456" height="238" rx="5" fill="none" stroke="#3fb950"/>
+              <text x="30" y="68" fill="#7ee787" font-weight="bold">Shell</text>
+              <text x="30" y="94" fill="#c9d1d9">$ uname -s</text><text x="30" y="114" fill="#c9d1d9">Linux</text>
+              <text x="30" y="134" fill="#c9d1d9">$ ls examples</text>
+              <text x="30" y="154" fill="#56d4dd">chart_demo.lua   kgp_demo.lua</text>
+              <text x="30" y="174" fill="#c9d1d9">$ </text><rect x="44" y="163" width="8" height="14" fill="#c9d1d9"/>
+              <rect x="458" y="76" width="6" height="196" fill="#30363d"/><rect x="458" y="220" width="6" height="52" fill="#8b949e"/>
+              <rect x="488" y="46" width="456" height="238" rx="5" fill="none" stroke="#d2a8ff"/>
+              <text x="502" y="68" fill="#d2a8ff" font-weight="bold">Lua</text>
+              <text x="502" y="94" fill="#56d4dd">&gt; </text><text x="516" y="94" fill="#c9d1d9">6 * 7</text><text x="502" y="114" fill="#c9d1d9">42</text>
+              <text x="502" y="134" fill="#56d4dd">&gt; </text><text x="516" y="134" fill="#c9d1d9">os.execute("id")</text>
+              <rect x="498" y="141" width="436" height="38" rx="4" fill="#f85149" opacity="0.12"/>
+              <text x="502" y="156" fill="#f85149">error: repl:1: attempt to index global 'os'</text><text x="502" y="172" fill="#f85149">(a nil value)</text>
+              <text x="502" y="194" fill="#56d4dd">&gt; </text><text x="516" y="194" fill="#c9d1d9">while true do end</text>
+              <text x="502" y="214" fill="#f85149">timeout: the evaluation took too long</text>
+              <text x="502" y="234" fill="#56d4dd">&gt; </text><rect x="516" y="223" width="8" height="14" fill="#c9d1d9"/>
+            </g>
+          </svg>
+          <figcaption><b>Figure 6c.</b> A live VT100 program on a pseudoterminal next to a sandboxed REPL that reports blocked code as ordinary errors.</figcaption>
+        </figure>
+      </div>
+
+      <div class="api" id="tui.checkbox" data-search="is_checked is_indeterminate is_disabled is_focused set_checked set_indeterminate set_disabled set_focused set_label toggle handle_key handle_mouse">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.checkbox(label | opts)</h4><a class="anchor" href="#tui.checkbox">#</a></div>
+        <div class="api-body">
+          <pre class="sig">local box = tui.checkbox("Label")   -- or tui.checkbox{ ... }</pre>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>label</td><td class="type">string|number</td><td class="def">""</td><td>Text after the glyph.</td></tr>
+            <tr><td>checked / indeterminate / disabled</td><td class="type">boolean</td><td class="def">false</td><td>A disabled box ignores keys, clicks, and <code>toggle</code>.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>focused_style</td><td class="type">style</td><td class="def">reverse</td><td>Used while focused.</td></tr>
+            <tr><td>disabled_style</td><td class="type">style</td><td class="def">dim</td><td>Used while disabled.</td></tr>
+            <tr><td>check_glyph / unchecked_glyph / indeterminate_glyph</td><td class="type">string</td><td class="def">"[x]" "[ ]" "[-]"</td><td>Glyphs.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>is_checked()</code> (false while indeterminate), <code>is_indeterminate()</code>, <code>is_disabled()</code>, <code>is_focused()</code>, <code>set_checked(v)</code>, <code>set_indeterminate(v)</code>, <code>set_disabled(v)</code>, <code>set_focused(v)</code>, <code>set_label(text)</code>, <code>toggle()</code>, <code>handle_key(key, mods)</code> (Space/Enter), <code>handle_mouse(x, y, button)</code> (left button on the glyph or label). Handlers return a boolean.</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local box = tui.checkbox({ label = "Verbose" })
+
+tui.run({
+  draw = function(g) g.draw(box, g.area) end,
+  keypressed = function(key, mods)
+    if key == "q" then tui.quit() else box:handle_key(key, mods) end
+  end,
+  mousepressed = function(x, y, button) box:handle_mouse(x, y, button) end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.big_text" data-search="set_text set_mode set_align set_color measure">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.big_text(text | opts)</h4><a class="anchor" href="#tui.big_text">#</a></div>
+        <div class="api-body">
+          <p>Large text from a built-in 5×7 font. Characters outside printable ASCII show as a hollow box.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>text</td><td class="type">string|number</td><td class="def">""</td><td>At most 4096 bytes; <code>"\n"</code> starts a new line.</td></tr>
+            <tr><td>mode</td><td class="type">string</td><td class="def">"halfblock"</td><td><code>halfblock</code> (4 rows per line), <code>sextant</code> (3), <code>braille</code> (2), <code>block</code> (7), <code>ascii</code> (7).</td></tr>
+            <tr><td>align</td><td class="type">string</td><td class="def">"left"</td><td><code>left</code>, <code>center</code>, <code>right</code>.</td></tr>
+            <tr><td>color / bg</td><td class="type">color</td><td class="def">terminal default</td><td>Foreground and background.</td></tr>
+            <tr><td>spacing</td><td class="type">integer</td><td class="def">1</td><td>Font pixels between glyphs, 0..16.</td></tr>
+            <tr><td>wrap</td><td class="type">boolean</td><td class="def">false</td><td>Wrap at the rect width.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>set_text(text)</code> (cheap while unchanged), <code>set_mode(mode)</code>, <code>set_align(align)</code>, <code>set_color(color, bg)</code>, <code>measure()</code> → unwrapped <code>cols, rows</code>.</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local title = tui.big_text({ text = "12:34", align = "center", color = "cyan" })
+
+tui.run({
+  draw = function(g) g.draw(title, g.area) end,
+  keypressed = function(key) if key == "q" then tui.quit() end end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.scrollbar" data-search="offset max_offset set_metrics set_offset scroll_by scroll_to_ratio is_dragging handle_mouse handle_drag handle_release">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.scrollbar(opts)</h4><a class="anchor" href="#tui.scrollbar">#</a></div>
+        <div class="api-body">
+          <p>A one-cell scrollbar in the first column (vertical) or first row (horizontal) of its rect.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>orientation</td><td class="type">string</td><td class="def">"vertical"</td><td><code>vertical</code> or <code>horizontal</code>.</td></tr>
+            <tr><td>content_size / viewport_size</td><td class="type">integer</td><td class="def">0</td><td>Total and visible units.</td></tr>
+            <tr><td>offset</td><td class="type">integer</td><td class="def">0</td><td>Clamped to <code>content_size - viewport_size</code>.</td></tr>
+            <tr><td>track_style</td><td class="type">style</td><td class="def">dim</td><td>Track and arrows.</td></tr>
+            <tr><td>thumb_style</td><td class="type">style</td><td class="def">nil</td><td>Thumb.</td></tr>
+            <tr><td>show_arrows</td><td class="type">boolean</td><td class="def">false</td><td>Arrow cells (bars of 3 cells or more).</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>offset()</code>, <code>max_offset()</code>, <code>set_metrics(content, viewport)</code>, <code>set_offset(n)</code>, <code>scroll_by(delta)</code>, <code>scroll_to_ratio(r)</code>, <code>is_dragging()</code>, <code>handle_mouse(x, y, button)</code>, <code>handle_drag(x, y)</code> (from <code>mousemoved</code>), <code>handle_release()</code> (from <code>mousereleased</code>).</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local bar = tui.scrollbar({ content_size = 100, viewport_size = 20 })
+
+tui.run({
+  draw = function(g)
+    g.print(1, 1, "offset ", bar:offset())
+    g.draw(bar, { x = g.width, y = 1, width = 1, height = g.height })
+  end,
+  keypressed = function(key) if key == "q" then tui.quit() end end,
+  mousepressed = function(x, y, button) bar:handle_mouse(x, y, button) end,
+  mousemoved = function(x, y) bar:handle_drag(x, y) end,
+  mousereleased = function() bar:handle_release() end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.scroll_area" data-search="content_size offset max_offset viewport set_content_size scroll_to scroll_by ensure_visible to_content handle_key handle_wheel handle_mouse handle_drag handle_release">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.scroll_area(opts)</h4><a class="anchor" href="#tui.scroll_area">#</a></div>
+        <div class="api-body">
+          <p>A scrollable viewport. Draw into it with <a href="#g.scroll_area"><code>g.scroll_area</code></a>, or around a single widget with <code>g.draw(area, rect, widget)</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>content_width / content_height</td><td class="type">integer</td><td class="def">viewport</td><td><code>nil</code> or 0 follows the viewport. Width × height is capped at 4194304 cells.</td></tr>
+            <tr><td>show_v_bar / show_h_bar</td><td class="type">string</td><td class="def">"auto"</td><td><code>auto</code>, <code>always</code>, <code>never</code>.</td></tr>
+            <tr><td>wheel_step</td><td class="type">integer</td><td class="def">3</td><td>Cells per wheel notch, 1..1000.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Content background style.</td></tr>
+            <tr><td>track_style / thumb_style</td><td class="type">style</td><td class="def">dim / nil</td><td>Scrollbar styles.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>content_size()</code>, <code>offset()</code>, <code>max_offset()</code>, <code>viewport()</code>, <code>set_content_size(w, h)</code>, <code>scroll_to(x, y)</code> (offsets from 0; <code>nil</code> keeps), <code>scroll_by(dx, dy)</code>, <code>ensure_visible(x, y, w, h)</code>, <code>to_content(x, y)</code>, <code>handle_key(key, mods)</code> (arrows, PageUp/Down, Home/End), <code>handle_wheel(dx, dy)</code>, <code>handle_mouse(x, y, button)</code> (its scrollbars), <code>handle_drag(x, y)</code>, <code>handle_release()</code>.</p>
+          <div class="note"><strong>Mouse coordinates:</strong> widgets and rows inside the body live in content coordinates. Translate with <code>local cx, cy = area:to_content(x, y)</code>, which returns <code>nil</code> outside the viewport.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local area = tui.scroll_area({ content_height = 100, border = true })
+local picked = 1
+
+local function rows(g)
+  for i = 1, 100 do g.print(1, i, i == picked and "> " or "  ", "row ", i) end
+end
+
+tui.run({
+  draw = function(g) g.scroll_area(area, g.area, rows) end,
+  keypressed = function(key, mods)
+    if key == "q" then tui.quit() else area:handle_key(key, mods) end
+  end,
+  wheelmoved = function(dx, dy) area:handle_wheel(dx, dy) end,
+  mousepressed = function(x, y, button)
+    if area:handle_mouse(x, y, button) then return end
+    local _, row = area:to_content(x, y)
+    if row then picked = row end
+  end,
+  mousemoved = function(x, y) area:handle_drag(x, y) end,
+  mousereleased = function() area:handle_release() end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.tree" data-search="set_nodes set_show_guides set_indent set_style set_selected_style set_guide_style selected select toggle expand collapse expand_all collapse_all row_count handle_key handle_mouse handle_wheel">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.tree(nodes | opts)</h4><a class="anchor" href="#tui.tree">#</a></div>
+        <div class="api-body">
+          <p>A node is text (a leaf) or <code>{ label, children, expanded, style, data }</code>. Nodes are read when set; call <code>set_nodes</code> to change them. Limits: depth 64, 200000 nodes.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>nodes</td><td class="type">table</td><td class="def">{}</td><td>Root nodes.</td></tr>
+            <tr><td>show_guides</td><td class="type">boolean</td><td class="def">true</td><td>Draw <code>├─ └─</code> guides.</td></tr>
+            <tr><td>indent</td><td class="type">integer</td><td class="def">2</td><td>Cells per level, 1..8.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>selected_style / guide_style</td><td class="type">style</td><td class="def">reverse / dim</td><td>Selected row and guides.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>selected()</code> → <code>label, node, row</code>, <code>select(row)</code>, <code>toggle()</code>, <code>expand()</code>, <code>collapse()</code>, <code>expand_all()</code>, <code>collapse_all()</code>, <code>row_count()</code>, <code>set_nodes</code>, <code>set_show_guides</code>, <code>set_indent</code>, <code>set_style</code>, <code>set_selected_style</code>, <code>set_guide_style</code>, <code>handle_key(key, mods)</code>, <code>handle_mouse(x, y, button)</code>, <code>handle_wheel(dx, dy)</code>.</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local tree = tui.tree({
+  { label = "src", expanded = true, children = { "main.lua", "util.lua" } },
+  "README.md",
+})
+
+tui.run({
+  draw = function(g)
+    local body, status = g.split_v("*", 1)
+    g.draw(tree, body)
+    g.text(status, "selected: ", tree:selected() or "-")
+  end,
+  keypressed = function(key, mods)
+    if key == "q" then tui.quit() else tree:handle_key(key, mods) end
+  end,
+  mousepressed = function(x, y, button) tree:handle_mouse(x, y, button) end,
+  wheelmoved = function(dx, dy) tree:handle_wheel(dx, dy) end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.menu" data-search="set_items set_mode set_max_depth set_border set_style set_selected_style set_disabled_style set_shortcut_style open close is_open depth handle_key handle_mouse handle_hover">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.menu(opts)</h4><a class="anchor" href="#tui.menu">#</a></div>
+        <div class="api-body">
+          <p>Menubar, popup, or context menu. An item is text, <code>"-"</code> (separator), or <code>{ label, shortcut, disabled, items, action, data, separator }</code>. <code>action(data)</code> runs when it is activated.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>items</td><td class="type">table</td><td class="def">{}</td><td>Top-level items.</td></tr>
+            <tr><td>mode</td><td class="type">string</td><td class="def">"menubar"</td><td><code>menubar</code>, <code>popup</code>, <code>context</code>.</td></tr>
+            <tr><td>max_depth</td><td class="type">integer</td><td class="def">8</td><td>Submenu depth, 1..32.</td></tr>
+            <tr><td>border</td><td class="type">bool|string</td><td class="def">"plain"</td><td>Popup border.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>selected_style / disabled_style / shortcut_style</td><td class="type">style</td><td class="def">reverse / dim / dim</td><td>Item styles.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>open(x, y)</code> (menubar: <code>x</code> is the item index), <code>close()</code>, <code>is_open()</code>, <code>depth()</code>, <code>set_items</code>, <code>set_mode</code>, <code>set_max_depth</code>, <code>set_border</code>, <code>set_style</code>, <code>set_selected_style</code>, <code>set_disabled_style</code>, <code>set_shortcut_style</code>, <code>handle_key(key, mods)</code>, <code>handle_mouse(x, y, button)</code>, <code>handle_hover(x, y)</code>. <code>handle_key</code> and <code>handle_mouse</code> also return the activated item.</p>
+          <div class="note warn"><strong>Draw menus last</strong> so popups cover other content, and give them input first. An item cannot have both <code>items</code> and <code>action</code> (this raises an error). <code>shortcut</code> is display text only; bind the key yourself.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local menu = tui.menu({ items = {
+  { label = "File", items = {
+    { label = "Save", shortcut = "C-s", disabled = true },
+    "-",
+    { label = "Quit", shortcut = "F10", action = function() tui.quit() end },
+  } },
+} })
+
+tui.run({
+  draw = function(g)
+    g.print(1, 3, "F9 opens the menu")
+    g.draw(menu, { x = 1, y = 1, width = g.width, height = 1 })
+  end,
+  keypressed = function(key, mods)
+    if menu:handle_key(key, mods) then return end
+    if key == "f9" then menu:open(1) elseif key == "f10" then tui.quit() end
+  end,
+  mousepressed = function(x, y, button) menu:handle_mouse(x, y, button) end,
+  mousemoved = function(x, y) menu:handle_hover(x, y) end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.modal" data-search="open close is_open set_title set_size content_rect outer_rect handle_key handle_mouse">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.modal(opts)</h4><a class="anchor" href="#tui.modal">#</a></div>
+        <div class="api-body">
+          <p>A centered dialog. Its body is drawn with <a href="#g.modal"><code>g.modal</code></a>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>title</td><td class="type">string</td><td class="def">nil</td><td>Box title.</td></tr>
+            <tr><td>width / height</td><td class="type">number|string</td><td class="def">"60%" / "50%"</td><td>Cells (integer ≥ 1), a fraction below 1, or a percentage.</td></tr>
+            <tr><td>min_width / min_height / max_width / max_height</td><td class="type">integer</td><td class="def">nil</td><td>Limits, never larger than the viewport.</td></tr>
+            <tr><td>backdrop</td><td class="type">boolean</td><td class="def">true</td><td>Cover the viewport behind the box.</td></tr>
+            <tr><td>backdrop_dim</td><td class="type">boolean</td><td class="def">true</td><td>Dim the backdrop; <code>false</code> blanks it.</td></tr>
+            <tr><td>border</td><td class="type">bool|string</td><td class="def">"rounded"</td><td><code>true</code> means plain.</td></tr>
+            <tr><td>style / border_style</td><td class="type">style</td><td class="def">nil / style</td><td>Box and border styles.</td></tr>
+            <tr><td>close_on_esc</td><td class="type">boolean</td><td class="def">true</td><td><code>handle_key("esc")</code> closes.</td></tr>
+            <tr><td>close_on_backdrop</td><td class="type">boolean</td><td class="def">false</td><td>A left click outside the box closes.</td></tr>
+            <tr><td>open</td><td class="type">boolean</td><td class="def">false</td><td>Start open.</td></tr>
+            <tr><td>on_close</td><td class="type">function(modal)</td><td class="def">nil</td><td>Runs when it closes.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>open()</code>, <code>close()</code>, <code>is_open()</code>, <code>set_title(title)</code>, <code>set_size(w, h)</code>, <code>content_rect()</code>, <code>outer_rect()</code>, <code>handle_key(key)</code> (true for <em>every</em> key while open), <code>handle_mouse(x, y, button)</code> → <code>consumed, inside_content</code>.</p>
+          <div class="note"><strong>Order of input:</strong> give your dialog controls the key first, then call <code>modal:handle_key</code>. An open backdrop takes back terminal images (pixel charts, images) underneath it.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local dialog = tui.modal({ title = "Options", close_on_backdrop = true })
+local agree = tui.checkbox("I agree")
+
+local function body(g, area)
+  g.draw(agree, area)
+end
+
+tui.run({
+  draw = function(g)
+    g.print(1, 1, "o: open dialog   q: quit")
+    g.modal(dialog, body)
+  end,
+  keypressed = function(key, mods)
+    if dialog:is_open() then
+      agree:handle_key(key, mods)
+      dialog:handle_key(key)
+    elseif key == "o" then dialog:open()
+    elseif key == "q" then tui.quit() end
+  end,
+  mousepressed = function(x, y, button)
+    if dialog:is_open() then
+      agree:handle_mouse(x, y, button)
+      dialog:handle_mouse(x, y, button)
+    end
+  end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.pie" data-search="donut set_slices set_value set_inner_radius set_backend active_backend hover hovered close">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.pie(opts)</h4><a class="anchor" href="#tui.pie">#</a></div>
+        <div class="api-body">
+          <p>Pie or donut chart. A slice is <code>{ name, value, color }</code> (named or positional). Names are unique; values are finite and not negative.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>slices</td><td class="type">table</td><td class="def">{}</td><td>At most 64. A built-in palette fills in missing colors.</td></tr>
+            <tr><td>inner_radius</td><td class="type">number</td><td class="def">0</td><td>0..0.95; above 0 draws a donut.</td></tr>
+            <tr><td>backend</td><td class="type">string</td><td class="def">"auto"</td><td><code>auto</code>, <code>pixel</code>, <code>sextant</code>, <code>halfblock</code>, <code>braille</code>, <code>ascii</code>.</td></tr>
+            <tr><td>show_legend</td><td class="type">boolean</td><td class="def">true</td><td>Legend (rects 24 cells or wider).</td></tr>
+            <tr><td>show_labels</td><td class="type">boolean</td><td class="def">true</td><td>Labels on slices of 8% or more; not drawn by the pixel backend.</td></tr>
+            <tr><td>show_percent</td><td class="type">boolean</td><td class="def">true</td><td>Percentages in legend and labels.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Base style.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>set_slices(slices)</code>, <code>set_value(name, value)</code>, <code>set_inner_radius(r)</code>, <code>set_backend(name)</code>, <code>active_backend()</code>, <code>hover(x, y)</code> → <code>name, value, percent, index</code> or <code>nil</code>, <code>hovered()</code> → index, <code>close()</code>. The session closes pies when it ends.</p>
+          <div class="note">Inside <code>g.scroll_area</code> there are no terminal images: <code>pixel</code> falls back to <code>braille</code>, and <code>auto</code> draws with cells (<code>halfblock</code>, or <code>sextant</code> if that blitter is active).</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local pie = tui.pie({
+  inner_radius = 0.5,
+  slices = { { name = "Used", value = 70 }, { name = "Free", value = 30 } },
+})
+local hovered
+
+tui.run({
+  draw = function(g)
+    local body, status = g.split_v("*", 1)
+    g.draw(pie, body)
+    g.text(status, hovered or "hover a slice")
+  end,
+  keypressed = function(key) if key == "q" then tui.quit() end end,
+  mousemoved = function(x, y) hovered = pie:hover(x, y) end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.terminal" data-search="pty vt100 start is_alive exit_code close poll write send_key handle_key handle_wheel handle_mouse set_focused is_focused feed resize size scroll scroll_to_bottom screen">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.terminal(opts)</h4><a class="anchor" href="#tui.terminal">#</a></div>
+        <div class="api-body">
+          <p>Runs a program on a pseudoterminal and draws its VT100/ANSI screen. Its output only reaches the cell buffer, never your real terminal.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>cmd</td><td class="type">string</td><td class="def">$SHELL or /bin/sh</td><td>Program; relative <code>PATH</code> entries are skipped.</td></tr>
+            <tr><td>args</td><td class="type">table</td><td class="def">nil</td><td>Arguments.</td></tr>
+            <tr><td>env</td><td class="type">table</td><td class="def">nil</td><td>Overrides; <code>false</code> removes a variable. <code>TERM=xterm-256color</code> and <code>COLORTERM=truecolor</code> are preset.</td></tr>
+            <tr><td>cwd</td><td class="type">string</td><td class="def">nil</td><td>Working directory.</td></tr>
+            <tr><td>scrollback</td><td class="type">integer</td><td class="def">1000</td><td>Lines, 0..100000.</td></tr>
+            <tr><td>max_read_bytes</td><td class="type">integer</td><td class="def">65536</td><td>Most bytes per <code>poll</code>.</td></tr>
+            <tr><td>auto_start</td><td class="type">boolean</td><td class="def">true</td><td>Start now; a failure raises an error.</td></tr>
+            <tr><td>show_scrollbar</td><td class="type">boolean</td><td class="def">true</td><td>Reserves one column.</td></tr>
+            <tr><td>style</td><td class="type">style</td><td class="def">nil</td><td>Default colors.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>start()</code> → <code>true</code> or <code>nil, err</code>, <code>is_alive()</code>, <code>exit_code()</code>, <code>close()</code>, <code>poll()</code>, <code>write(text)</code>, <code>send_key(key, mods)</code>, <code>handle_key(key, mods)</code> (Shift+PageUp/Down scroll), <code>handle_wheel(dx, dy)</code>, <code>handle_mouse(x, y, button)</code> (scrollbar only; clicks are not sent to the program), <code>set_focused(v)</code>, <code>is_focused()</code>, <code>feed(data)</code>, <code>resize(cols, rows)</code>, <code>size()</code>, <code>scroll(delta)</code>, <code>scroll_to_bottom()</code>, <code>screen()</code>.</p>
+          <div class="note warn"><strong>Call <code>terminal:poll()</code> in <code>update</code></strong>, even while it is hidden, or the program blocks once its output fills up. The program has your privileges: it is not sandboxed. The session closes it when the app ends.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local term
+
+tui.run({
+  load = function() term = tui.terminal({ title = "Shell" }) end,
+  update = function()
+    term:poll()
+    if not term:is_alive() then tui.quit() end
+  end,
+  draw = function(g) g.draw(term, g.area) end,
+  keypressed = function(key, mods) term:handle_key(key, mods) end,
+  wheelmoved = function(dx, dy) term:handle_wheel(dx, dy) end,
+  ctrl_c_quits = false,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="api" id="tui.repl" data-search="sandbox submit handle_key handle_wheel handle_mouse append clear set_prompt history lines_count input set_input set_focused is_focused">
+        <div class="api-head"><span class="badge widget">widget</span><h4>tui.repl(opts)</h4><a class="anchor" href="#tui.repl">#</a></div>
+        <div class="api-body">
+          <p>A prompt with history and scrollback. It evaluates Lua (sandboxed by default) or passes each line to your <code>eval</code>.</p>
+          <table class="opt">
+            <tr><th>Option</th><th>Type</th><th>Default</th><th>Description</th></tr>
+            <tr><td>prompt</td><td class="type">string</td><td class="def">"&gt; "</td><td>Prompt text.</td></tr>
+            <tr><td>mode</td><td class="type">string</td><td class="def">"lua"</td><td><code>lua</code> or <code>custom</code>.</td></tr>
+            <tr><td>eval</td><td class="type">function(line, repl)</td><td class="def">nil</td><td>Required by, and only allowed with, <code>custom</code>. A non-nil result is printed.</td></tr>
+            <tr><td>sandbox</td><td class="type">boolean</td><td class="def">true</td><td>Restricted globals and limits. <code>false</code> runs with <code>_G</code> (or <code>env</code>) and no limits.</td></tr>
+            <tr><td>env</td><td class="type">table</td><td class="def">nil</td><td>Extra globals (they are not sandboxed).</td></tr>
+            <tr><td>max_instructions</td><td class="type">integer</td><td class="def">200000</td><td>Instruction limit per line.</td></tr>
+            <tr><td>max_history</td><td class="type">integer</td><td class="def">200</td><td>Remembered lines.</td></tr>
+            <tr><td>max_lines</td><td class="type">integer</td><td class="def">1000</td><td>Scrollback lines.</td></tr>
+            <tr><td>max_output_bytes</td><td class="type">integer</td><td class="def">16384</td><td>Output per line, then truncated.</td></tr>
+            <tr><td>show_scrollbar</td><td class="type">boolean</td><td class="def">true</td><td>Scrollbar when there is history.</td></tr>
+            <tr><td>style / prompt_style / error_style</td><td class="type">style</td><td class="def">nil / nil / "red"</td><td>Styles.</td></tr>
+            <tr><td>title / border / border_style</td><td class="type">—</td><td class="def">—</td><td>Shared block options.</td></tr>
+          </table>
+          <p class="returns"><b>Methods:</b> <code>submit(line)</code>, <code>handle_key(key, mods)</code> (editing, history, PageUp/Down, Ctrl+A/E/K/U/L/W), <code>handle_wheel(dx, dy)</code>, <code>handle_mouse(x, y, button)</code> (scrollbar), <code>append(text, style)</code>, <code>clear()</code>, <code>set_prompt(p)</code>, <code>history()</code>, <code>lines_count()</code>, <code>input()</code>, <code>set_input(text)</code>, <code>set_focused(v)</code>, <code>is_focused()</code>.</p>
+          <div class="note warn"><strong>Sandbox limits:</strong> instructions (<code>max_instructions</code>), wall clock (2 s, or <code>max_instructions / 1e7</code> s if longer), memory growth (64 MB), strings (16 MB), pattern complexity, and output. No <code>os</code>, <code>io</code>, <code>require</code>, or <code>load</code>. It runs inside your process, so do not treat it as a security boundary for hostile users.</div>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local tui = require("cursed")
+local repl = tui.repl({ env = { version = "1.0" } })
+
+tui.run({
+  draw = function(g) g.draw(repl, g.area) end,
+  keypressed = function(key, mods) repl:handle_key(key, mods) end,
+  wheelmoved = function(dx, dy) repl:handle_wheel(dx, dy) end,
+})</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="media">
-      <h2><span class="hnum">06</span>Media</h2>
+      <h2><span class="hnum">07</span>Media</h2>
       <p class="section-desc">Images and videos belong to the running session, which closes them when it ends for any reason. Decoding files needs the media shim; the media blitter is chosen at startup via the <code>blitter</code> option.</p>
 
       <div class="figure wide">
@@ -1168,7 +1699,7 @@ chart:hover()          -- hide</pre>
     </section>
 
     <section id="input">
-      <h2><span class="hnum">07</span>Input &amp; Modifiers</h2>
+      <h2><span class="hnum">08</span>Input &amp; Modifiers</h2>
       <p class="section-desc">Keyboard and mouse events are dispatched to callbacks. The shared <code>mods</code> table describes held modifiers.</p>
 
       <div class="api" id="mods">
@@ -1202,7 +1733,7 @@ end</code></pre>
     </section>
 
     <section id="performance">
-      <h2><span class="hnum">08</span>Performance &amp; Safety</h2>
+      <h2><span class="hnum">09</span>Performance &amp; Safety</h2>
       <p class="section-desc">Cursed is built around a zero-allocation, JIT-clean hot path: per-frame cell diffing, immediate-mode rendering, and reusable C-backed buffers.</p>
       <div class="grid2">
         <div class="mini"><h5>Zero-allocation drawing</h5><p>The <code>g</code> context and its split-rect pool are allocated once per session and reused. <code>g.text</code>/<code>g.print</code> join values into a reusable byte buffer — no per-frame heap allocations on the draw path.</p></div>
@@ -1215,10 +1746,15 @@ end</code></pre>
     </section>
 
     <section id="examples">
-      <h2><span class="hnum">09</span>Examples Gallery</h2>
-      <p class="section-desc">Eight runnable scripts in <code>examples/</code>, executed from the repository root. The studio, dashboard, and video demos accept <code>--blitter=auto|kgp|sextant|halfblock</code>.</p>
+      <h2><span class="hnum">10</span>Examples Gallery</h2>
+      <p class="section-desc">Nine runnable scripts in <code>examples/</code>, executed from the repository root. The studio, dashboard, and video demos accept <code>--blitter=auto|kgp|sextant|halfblock</code>.</p>
       <table class="ex">
         <tr><th>Command</th><th>Description</th><th>Flags &amp; keys</th></tr>
+        <tr>
+          <td><code>luajit examples/widgets_showcase_demo.lua</code></td>
+          <td class="desc">The interactive widgets in four tabs, with a menubar and a dialog.</td>
+          <td class="keys"><span class="kbd">Ctrl+Q</span>/<span class="kbd">F10</span> quit, <span class="kbd">F1</span>–<span class="kbd">F4</span> tabs, <span class="kbd">F9</span> menu · tabs 1–2: <span class="kbd">1</span>–<span class="kbd">4</span>, <span class="kbd">q</span>, <span class="kbd">o</span> dialog, <span class="kbd">m</span> big-text mode, <span class="kbd">b</span> pie backend, <span class="kbd">d</span> donut, <span class="kbd">tab</span> tree/list focus</td>
+        </tr>
         <tr>
           <td><code>luajit examples/studio_demo.lua</code></td>
           <td class="desc">Media, charts and input tabs.</td>
@@ -1263,13 +1799,34 @@ end</code></pre>
     </section>
 
     <section id="raw">
-      <h2><span class="hnum">10</span>cursed.raw Escape Hatch</h2>
+      <h2><span class="hnum">11</span>cursed.raw Escape Hatch</h2>
       <p class="section-desc"><code>require("cursed.raw")</code> (also exposed as <code>tui.raw</code>) exposes the low-level primitives. The Layer 1 constructors return these <code>cursed.raw</code> objects, so you can drop down seamlessly. The existing top-level aliases (<code>tui.Buffer</code>, <code>tui.Paragraph</code>, …) remain supported until 1.0.</p>
 
       <div class="api" id="raw.run">
         <div class="api-head"><span class="badge function">function</span><h4>raw.run(opts, app)</h4><a class="anchor" href="#raw.run">#</a></div>
         <div class="api-body">
           <p>The low-level loop with <code>setup</code>/<code>on_event</code>/<code>draw(frame, ctx)</code> callbacks and a rich <code>ctx</code> (terminal, renderer, buffer, frame, image manager, parser, capabilities, blitter, dimensions, and run controls). <code>ctx</code> exposes <code>quit()</code>, <code>stop()</code>, <code>mark_dirty()</code>, <code>request_redraw()</code>, <code>invalidate()</code>, <code>set_blitter(mode)</code>, and <code>set_video(player)</code>.</p>
+        </div>
+      </div>
+
+      <div class="api" id="raw.widgets" data-search="Checkbox BigText Scrollbar ScrollArea Tree Menu Modal Pie VtScreen PtyTerminal Repl raw.PtyTerminal raw.VtScreen raw.Repl">
+        <div class="api-head"><span class="badge property">modules</span><h4>Interactive widget classes (PtyTerminal, VtScreen, Repl, …)</h4><a class="anchor" href="#raw.widgets">#</a></div>
+        <div class="api-body">
+          <table class="opt">
+            <tr><th>Export</th><th>Constructor</th><th>Notes</th></tr>
+            <tr><td>Checkbox, BigText, Scrollbar, Menu, Modal</td><td class="type">new(opts)</td><td>The same functions as the Layer 1 constructors.</td></tr>
+            <tr><td>ScrollArea, Tree, Repl</td><td class="type">new(opts, block)</td><td><code>block</code> is an optional <code>raw.Block</code>. Without it, <code>title</code>/<code>border</code> options draw nothing.</td></tr>
+            <tr><td>Pie</td><td class="type">new(opts, block)</td><td>Call <code>pie:close()</code> yourself; no session closes it.</td></tr>
+            <tr><td>PtyTerminal</td><td class="type">new(opts, block)</td><td>The <code>tui.terminal</code> class. Call <code>close()</code> yourself. Not <code>raw.Terminal</code>, which is the host terminal.</td></tr>
+            <tr><td>VtScreen</td><td class="type">new{ cols, rows, scrollback, max_string_bytes }</td><td>Screen model only: <code>feed</code>, <code>reset</code>, <code>resize</code>, <code>render(buffer, rect, opts)</code>, <code>scroll</code>, <code>scroll_to_bottom</code>, <code>scroll_offset</code>, <code>scrollback_count</code>, <code>clear_scrollback</code>, <code>line_text</code>, <code>reply_length</code>, <code>clear_reply</code>, <code>is_dirty</code>, <code>clear_dirty</code>. Defaults 80×24, 1000 lines.</td></tr>
+          </table>
+          <div class="code">
+            <div class="code-head"><span class="lang">lua</span><button class="copy">Copy</button></div>
+            <pre class="code-body"><code>local raw = require("cursed.raw")
+local screen = raw.VtScreen.new({ cols = 40, rows = 5 })
+screen:feed("\27[31mred\27[0m")
+print(screen:line_text(1))</code></pre>
+          </div>
         </div>
       </div>
 
@@ -1446,21 +2003,21 @@ raw.run({ target_fps = 60 }, {
   var index = [];
   function collect() {
     var seen = {};
-    function add(title, href, cat) {
+    function add(title, href, cat, extra) {
       if (!title || seen[href]) return;
       seen[href] = true;
-      index.push({ title: title, href: href, cat: cat, hay: title.toLowerCase() });
+      index.push({ title: title, href: href, cat: cat, hay: (title + " " + (extra || "")).toLowerCase() });
     }
     var heads = document.querySelectorAll("h2, h3, h4");
     for (var i = 0; i < heads.length; i++) {
       var h = heads[i];
-      add(h.textContent.trim(), "#" + (h.id || ""), "section");
+      if (h.id) add(h.textContent.trim(), "#" + h.id, "section");
     }
     var apis = document.querySelectorAll(".api");
     for (var a = 0; a < apis.length; a++) {
       var api = apis[a];
       var hh = api.querySelector("h4");
-      if (hh && api.id) add(hh.textContent.trim(), "#" + api.id, "api");
+      if (hh && api.id) add(hh.textContent.trim(), "#" + api.id, "api", api.getAttribute("data-search"));
     }
     var sideLinks = sidebar.querySelectorAll("a[href^='#']");
     for (var s2 = 0; s2 < sideLinks.length; s2++) {

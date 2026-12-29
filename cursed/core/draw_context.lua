@@ -509,7 +509,7 @@ function DrawContext.new()
 
   --- Draws an open modal over g.area and calls body(g, area) for its content, clipped to
   --- the inside of the box. Does nothing while the modal is closed.
-  ---@param modal table
+  ---@param modal Cursed.Modal
   ---@param body fun(g: Cursed.DrawContext, area: Cursed.Rect)
   ---@return boolean drawn Whether body was called.
   function g.modal(modal, body)
@@ -521,7 +521,7 @@ function DrawContext.new()
 
   --- Draws a scroll area and calls body(g, area) for its content. Inside of body the
   --- content starts at cell 1, 1, whatever the scroll offset is.
-  ---@param scroll_area table
+  ---@param scroll_area Cursed.ScrollArea
   ---@param rect Cursed.RectLike
   ---@param body fun(g: Cursed.DrawContext, area: Cursed.Rect)
   ---@return boolean drawn Whether body was called.

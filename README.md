@@ -100,6 +100,12 @@ tui.run({
 - **Widgets** (create them once, usually in `load`): `tui.list`, `tui.table`,
   `tui.tabs`, `tui.paragraph`, `tui.gauge`, `tui.sparkline`, `tui.barchart`,
   `tui.canvas`, `tui.progress`, and `tui.console`.
+- **Interactive widgets:** `tui.checkbox`, `tui.big_text`, `tui.scrollbar`,
+  `tui.scroll_area` (drawn with `g.scroll_area`), `tui.tree`, `tui.menu`,
+  `tui.modal` (drawn with `g.modal`), `tui.pie` (pie/donut), `tui.terminal`
+  (a program on a PTY; call `poll()` in `update`), and `tui.repl` (sandboxed
+  Lua prompt). Forward input to their `handle_*` methods. See
+  `docs/index.html` for options and methods.
 - **Charts:** `tui.chart` supports `set`, `set_backend` (`auto`, `pixel`,
   `sextant`, `halfblock`, `braille`, `ascii`), `active_backend`, and
   `hover(x, y)`; call `hover()` to hide the crosshair.
@@ -115,6 +121,7 @@ tui.run({
 Run them directly from the repository root; no path setup is needed.
 
 ```sh
+luajit examples/widgets_showcase_demo.lua  # interactive widgets; Ctrl+Q quits
 luajit examples/studio_demo.lua       # media, charts and input tabs
 luajit examples/dashboard_demo.lua    # widget dashboard
 luajit examples/video_demo.lua        # procedural animation, or pass a video file

@@ -349,6 +349,348 @@
 ---@field finish fun(self: Cursed.Progress, now_sec?: number): Cursed.Progress
 ---@field reset fun(self: Cursed.Progress, now_sec?: number): Cursed.Progress
 
+-- Interactive widgets -----------------------------------------------------------
+
+---@class Cursed.CheckboxOpts
+---@field label? string|number Default "".
+---@field checked? boolean Default false.
+---@field indeterminate? boolean Default false.
+---@field disabled? boolean Default false. Ignores keys, clicks and `toggle`.
+---@field style? Cursed.Style
+---@field focused_style? Cursed.Style Default reverse.
+---@field disabled_style? Cursed.Style Default dim.
+---@field check_glyph? string Default "[x]".
+---@field unchecked_glyph? string Default "[ ]".
+---@field indeterminate_glyph? string Default "[-]".
+
+--- Created by `tui.checkbox`.
+---@class Cursed.Checkbox
+---@field checked boolean
+---@field indeterminate boolean
+---@field disabled boolean
+---@field focused boolean
+---@field label string
+---@field is_checked fun(self: Cursed.Checkbox): boolean False while indeterminate.
+---@field is_indeterminate fun(self: Cursed.Checkbox): boolean
+---@field is_disabled fun(self: Cursed.Checkbox): boolean
+---@field is_focused fun(self: Cursed.Checkbox): boolean
+---@field set_checked fun(self: Cursed.Checkbox, value: boolean): Cursed.Checkbox Clears indeterminate.
+---@field set_indeterminate fun(self: Cursed.Checkbox, value: boolean): Cursed.Checkbox
+---@field set_disabled fun(self: Cursed.Checkbox, value: boolean): Cursed.Checkbox
+---@field set_focused fun(self: Cursed.Checkbox, value: boolean): Cursed.Checkbox
+---@field set_label fun(self: Cursed.Checkbox, label: string|number): Cursed.Checkbox
+---@field toggle fun(self: Cursed.Checkbox): Cursed.Checkbox
+---@field handle_key fun(self: Cursed.Checkbox, key: string, mods?: Cursed.KeyMods): boolean Space or Enter.
+---@field handle_mouse fun(self: Cursed.Checkbox, x: number, y: number, button?: Cursed.MouseButton): boolean
+
+---@alias Cursed.BigTextMode "halfblock"|"sextant"|"braille"|"block"|"ascii"
+
+---@class Cursed.BigTextOpts
+---@field text? string|number At most 4096 bytes; "\n" starts a new line.
+---@field mode? Cursed.BigTextMode Default "halfblock".
+---@field align? Cursed.Align Default "left".
+---@field color? Cursed.Color
+---@field bg? Cursed.Color
+---@field spacing? integer Font pixels between glyphs, 0..16. Default 1.
+---@field wrap? boolean Default false.
+
+--- Created by `tui.big_text`.
+---@class Cursed.BigText
+---@field text string
+---@field mode Cursed.BigTextMode
+---@field align Cursed.Align
+---@field set_text fun(self: Cursed.BigText, text: string|number): Cursed.BigText
+---@field set_mode fun(self: Cursed.BigText, mode: Cursed.BigTextMode): Cursed.BigText
+---@field set_align fun(self: Cursed.BigText, align: Cursed.Align): Cursed.BigText
+---@field set_color fun(self: Cursed.BigText, color?: Cursed.Color, bg?: Cursed.Color): Cursed.BigText Omitted means terminal default.
+---@field measure fun(self: Cursed.BigText): integer, integer Unwrapped size: cols, rows.
+
+---@alias Cursed.Orientation "vertical"|"horizontal"
+
+---@class Cursed.ScrollbarOpts
+---@field orientation? Cursed.Orientation Default "vertical".
+---@field content_size? integer Default 0.
+---@field viewport_size? integer Default 0.
+---@field offset? integer Default 0; clamped.
+---@field track_style? Cursed.Style Default dim.
+---@field thumb_style? Cursed.Style
+---@field show_arrows? boolean Default false.
+
+--- Created by `tui.scrollbar`.
+---@class Cursed.Scrollbar
+---@field offset fun(self: Cursed.Scrollbar): integer
+---@field max_offset fun(self: Cursed.Scrollbar): integer
+---@field set_metrics fun(self: Cursed.Scrollbar, content_size: integer, viewport_size: integer): Cursed.Scrollbar
+---@field set_offset fun(self: Cursed.Scrollbar, offset: integer): Cursed.Scrollbar
+---@field scroll_by fun(self: Cursed.Scrollbar, delta: integer): Cursed.Scrollbar
+---@field scroll_to_ratio fun(self: Cursed.Scrollbar, ratio: number): Cursed.Scrollbar
+---@field is_dragging fun(self: Cursed.Scrollbar): boolean
+---@field handle_mouse fun(self: Cursed.Scrollbar, x: number, y: number, button?: Cursed.MouseButton): boolean
+---@field handle_drag fun(self: Cursed.Scrollbar, x: number, y: number): boolean
+---@field handle_release fun(self: Cursed.Scrollbar): boolean
+
+---@alias Cursed.ScrollbarVisibility "auto"|"always"|"never"
+
+---@class Cursed.ScrollAreaOpts: Cursed.BlockOpts
+---@field content_width? integer nil or 0 follows the viewport.
+---@field content_height? integer nil or 0 follows the viewport.
+---@field show_v_bar? Cursed.ScrollbarVisibility Default "auto".
+---@field show_h_bar? Cursed.ScrollbarVisibility Default "auto".
+---@field wheel_step? integer 1..1000, default 3.
+---@field style? Cursed.Style
+---@field track_style? Cursed.Style Default dim.
+---@field thumb_style? Cursed.Style
+
+--- Created by `tui.scroll_area`. Drawn by `g.scroll_area`.
+---@class Cursed.ScrollArea
+---@field content_size fun(self: Cursed.ScrollArea): integer?, integer?
+---@field offset fun(self: Cursed.ScrollArea): integer, integer
+---@field max_offset fun(self: Cursed.ScrollArea): integer, integer
+---@field viewport fun(self: Cursed.ScrollArea): integer, integer Size of the last draw.
+---@field set_content_size fun(self: Cursed.ScrollArea, width?: integer, height?: integer): Cursed.ScrollArea
+---@field scroll_to fun(self: Cursed.ScrollArea, x?: integer, y?: integer): Cursed.ScrollArea Offsets from 0; nil keeps.
+---@field scroll_by fun(self: Cursed.ScrollArea, dx?: integer, dy?: integer): Cursed.ScrollArea
+---@field ensure_visible fun(self: Cursed.ScrollArea, x: integer, y: integer, width?: integer, height?: integer): Cursed.ScrollArea
+---@field to_content fun(self: Cursed.ScrollArea, x: number, y: number): integer?, integer? nil outside the viewport.
+---@field handle_key fun(self: Cursed.ScrollArea, key: string, mods?: Cursed.KeyMods): boolean
+---@field handle_wheel fun(self: Cursed.ScrollArea, dx: number, dy: number): boolean
+---@field handle_mouse fun(self: Cursed.ScrollArea, x: number, y: number, button?: Cursed.MouseButton): boolean Its scrollbars only.
+---@field handle_drag fun(self: Cursed.ScrollArea, x: number, y: number): boolean
+---@field handle_release fun(self: Cursed.ScrollArea): boolean
+
+--- A tree node; a string or number is a leaf.
+---@class Cursed.TreeNode
+---@field label? string|number
+---@field children? (string|number|Cursed.TreeNode)[]
+---@field expanded? boolean Default false.
+---@field style? Cursed.Style
+---@field data? any
+
+---@class Cursed.TreeOpts: Cursed.BlockOpts
+---@field nodes? (string|number|Cursed.TreeNode)[]
+---@field show_guides? boolean Default true.
+---@field indent? integer 1..8, default 2.
+---@field style? Cursed.Style
+---@field selected_style? Cursed.Style Default reverse.
+---@field guide_style? Cursed.Style Default dim.
+
+--- Created by `tui.tree`.
+---@class Cursed.Tree
+---@field set_nodes fun(self: Cursed.Tree, nodes?: (string|number|Cursed.TreeNode)[]): Cursed.Tree
+---@field set_show_guides fun(self: Cursed.Tree, value?: boolean): Cursed.Tree
+---@field set_indent fun(self: Cursed.Tree, indent?: integer): Cursed.Tree
+---@field set_style fun(self: Cursed.Tree, style?: Cursed.Style): Cursed.Tree
+---@field set_selected_style fun(self: Cursed.Tree, style?: Cursed.Style): Cursed.Tree
+---@field set_guide_style fun(self: Cursed.Tree, style?: Cursed.Style): Cursed.Tree
+---@field selected fun(self: Cursed.Tree): string?, (string|number|Cursed.TreeNode)?, integer? Label, your node, row.
+---@field select fun(self: Cursed.Tree, row: number): Cursed.Tree
+---@field toggle fun(self: Cursed.Tree): Cursed.Tree
+---@field expand fun(self: Cursed.Tree): Cursed.Tree
+---@field collapse fun(self: Cursed.Tree): Cursed.Tree
+---@field expand_all fun(self: Cursed.Tree): Cursed.Tree
+---@field collapse_all fun(self: Cursed.Tree): Cursed.Tree
+---@field row_count fun(self: Cursed.Tree): integer
+---@field handle_key fun(self: Cursed.Tree, key: string, mods?: Cursed.KeyMods): boolean
+---@field handle_mouse fun(self: Cursed.Tree, x: number, y: number, button?: Cursed.MouseButton): boolean
+---@field handle_wheel fun(self: Cursed.Tree, dx: number, dy: number): boolean
+
+---@alias Cursed.MenuMode "menubar"|"popup"|"context"
+
+--- A menu entry; "-" is a separator. An item with `items` cannot have an `action`.
+---@class Cursed.MenuItem
+---@field label? string|number
+---@field shortcut? string Display only; bind the key yourself.
+---@field disabled? boolean
+---@field items? (string|number|Cursed.MenuItem)[] Submenu.
+---@field action? fun(data: any)
+---@field data? any
+---@field separator? boolean
+
+---@class Cursed.MenuOpts
+---@field items? (string|number|Cursed.MenuItem)[]
+---@field mode? Cursed.MenuMode Default "menubar".
+---@field max_depth? integer 1..32, default 8.
+---@field border? boolean|Cursed.Border Default "plain".
+---@field style? Cursed.Style
+---@field selected_style? Cursed.Style Default reverse.
+---@field disabled_style? Cursed.Style Default dim.
+---@field shortcut_style? Cursed.Style Default dim.
+
+--- Created by `tui.menu`. Draw it last so that popups cover other content.
+---@class Cursed.Menu
+---@field set_items fun(self: Cursed.Menu, items: (string|number|Cursed.MenuItem)[]): Cursed.Menu
+---@field set_mode fun(self: Cursed.Menu, mode?: Cursed.MenuMode): Cursed.Menu
+---@field set_max_depth fun(self: Cursed.Menu, depth?: integer): Cursed.Menu
+---@field set_border fun(self: Cursed.Menu, border?: boolean|Cursed.Border): Cursed.Menu
+---@field set_style fun(self: Cursed.Menu, style?: Cursed.Style): Cursed.Menu
+---@field set_selected_style fun(self: Cursed.Menu, style?: Cursed.Style): Cursed.Menu
+---@field set_disabled_style fun(self: Cursed.Menu, style?: Cursed.Style): Cursed.Menu
+---@field set_shortcut_style fun(self: Cursed.Menu, style?: Cursed.Style): Cursed.Menu
+---@field open fun(self: Cursed.Menu, x?: number, y?: number): Cursed.Menu Menubar: `x` is the item index.
+---@field close fun(self: Cursed.Menu): Cursed.Menu
+---@field is_open fun(self: Cursed.Menu): boolean Whether a popup is open.
+---@field depth fun(self: Cursed.Menu): integer
+---@field handle_key fun(self: Cursed.Menu, key: string, mods?: Cursed.KeyMods): boolean, any Consumed, activated item.
+---@field handle_mouse fun(self: Cursed.Menu, x: number, y: number, button?: Cursed.MouseButton): boolean, any
+---@field handle_hover fun(self: Cursed.Menu, x: number, y: number): boolean
+
+---@class Cursed.ModalOpts
+---@field title? string|number
+---@field width? integer|number|string Cells, a fraction below 1 or "N%". Default "60%".
+---@field height? integer|number|string Default "50%".
+---@field min_width? integer
+---@field min_height? integer
+---@field max_width? integer
+---@field max_height? integer
+---@field backdrop? boolean Default true.
+---@field backdrop_dim? boolean Default true; false blanks the backdrop.
+---@field border? boolean|Cursed.Border Default "rounded"; `true` means "plain".
+---@field border_style? Cursed.Style Default: `style`.
+---@field style? Cursed.Style
+---@field close_on_esc? boolean Default true.
+---@field close_on_backdrop? boolean Default false.
+---@field open? boolean Default false.
+---@field on_close? fun(modal: Cursed.Modal)
+
+--- Created by `tui.modal`. Drawn by `g.modal`.
+---@class Cursed.Modal
+---@field open fun(self: Cursed.Modal): Cursed.Modal
+---@field close fun(self: Cursed.Modal): Cursed.Modal
+---@field is_open fun(self: Cursed.Modal): boolean
+---@field set_title fun(self: Cursed.Modal, title?: string|number): Cursed.Modal
+---@field set_size fun(self: Cursed.Modal, width?: integer|number|string, height?: integer|number|string): Cursed.Modal
+---@field content_rect fun(self: Cursed.Modal): Cursed.RectLike
+---@field outer_rect fun(self: Cursed.Modal): Cursed.RectLike
+---@field handle_key fun(self: Cursed.Modal, key: string): boolean True for every key while open.
+---@field handle_mouse fun(self: Cursed.Modal, x: number, y: number, button?: Cursed.MouseButton): boolean, boolean Consumed, inside content.
+
+---@alias Cursed.PieBackend "auto"|"pixel"|"sextant"|"halfblock"|"braille"|"ascii"
+
+--- `{ name = , value = , color = }` or `{ name, value, color }`.
+---@class Cursed.PieSlice
+---@field name? string Unique, not empty.
+---@field value? number Finite, not negative.
+---@field color? Cursed.Color
+---@field [1]? string
+---@field [2]? number
+---@field [3]? Cursed.Color
+
+---@class Cursed.PieOpts: Cursed.BlockOpts
+---@field slices? Cursed.PieSlice[] At most 64.
+---@field inner_radius? number 0..0.95, default 0; above 0 draws a donut.
+---@field backend? Cursed.PieBackend Default "auto".
+---@field show_legend? boolean Default true.
+---@field show_labels? boolean Default true.
+---@field show_percent? boolean Default true.
+---@field style? Cursed.Style
+
+--- Created by `tui.pie`.
+---@class Cursed.Pie
+---@field set_slices fun(self: Cursed.Pie, slices?: Cursed.PieSlice[]): Cursed.Pie
+---@field set_value fun(self: Cursed.Pie, name: string, value: number): Cursed.Pie
+---@field set_inner_radius fun(self: Cursed.Pie, radius?: number): Cursed.Pie
+---@field set_backend fun(self: Cursed.Pie, backend: Cursed.PieBackend): Cursed.Pie
+---@field active_backend fun(self: Cursed.Pie): Cursed.ActiveChartBackend? nil before the first draw.
+---@field hover fun(self: Cursed.Pie, x?: number, y?: number): string?, number?, number?, integer? Name, value, percent, index.
+---@field hovered fun(self: Cursed.Pie): integer? Index of the hovered slice.
+---@field close fun(self: Cursed.Pie): Cursed.Pie Frees the terminal image.
+
+---@class Cursed.TerminalOpts: Cursed.BlockOpts
+---@field cmd? string Default `$SHELL`, else "/bin/sh".
+---@field args? (string|number)[]
+---@field env? table<string, string|number|false> Overrides; `false` removes a variable.
+---@field cwd? string
+---@field scrollback? integer 0..100000, default 1000.
+---@field max_read_bytes? integer Per `poll`, default 65536.
+---@field auto_start? boolean Default true; a failed start raises an error.
+---@field show_scrollbar? boolean Default true.
+---@field style? Cursed.Style
+
+--- Created by `tui.terminal`. Call `poll` in `update`.
+---@class Cursed.Terminal
+---@field start fun(self: Cursed.Terminal): boolean?, string? Starts or restarts the command.
+---@field is_alive fun(self: Cursed.Terminal): boolean
+---@field exit_code fun(self: Cursed.Terminal): integer? nil while running.
+---@field close fun(self: Cursed.Terminal)
+---@field poll fun(self: Cursed.Terminal): integer Bytes read; never blocks on the program.
+---@field write fun(self: Cursed.Terminal, text: string): boolean
+---@field send_key fun(self: Cursed.Terminal, key: string, mods?: Cursed.KeyMods): boolean
+---@field handle_key fun(self: Cursed.Terminal, key: string, mods?: Cursed.KeyMods): boolean Shift+PageUp/Down scroll.
+---@field handle_wheel fun(self: Cursed.Terminal, dx: number, dy: number): boolean
+---@field handle_mouse fun(self: Cursed.Terminal, x: number, y: number, button?: Cursed.MouseButton): boolean Scrollbar only.
+---@field set_focused fun(self: Cursed.Terminal, focused: boolean): Cursed.Terminal
+---@field is_focused fun(self: Cursed.Terminal): boolean
+---@field feed fun(self: Cursed.Terminal, data: string, len?: integer): Cursed.Terminal
+---@field resize fun(self: Cursed.Terminal, cols: integer, rows: integer): Cursed.Terminal
+---@field size fun(self: Cursed.Terminal): integer, integer cols, rows.
+---@field scroll fun(self: Cursed.Terminal, delta: number): boolean Positive is older.
+---@field scroll_to_bottom fun(self: Cursed.Terminal): boolean
+---@field screen fun(self: Cursed.Terminal): Cursed.VtScreen
+
+---@class Cursed.VtScreenOpts
+---@field cols? integer Default 80.
+---@field rows? integer Default 24.
+---@field scrollback? integer Default 1000, at most 100000.
+---@field max_string_bytes? integer Default 1048576.
+
+--- VT100/ANSI screen model used by `tui.terminal` (`cursed.raw.VtScreen.new`).
+---@class Cursed.VtScreen
+---@field cols integer
+---@field rows integer
+---@field cursor_x integer
+---@field cursor_y integer
+---@field cursor_visible boolean
+---@field app_cursor boolean
+---@field bracketed_paste boolean
+---@field alt_active boolean
+---@field feed fun(self: Cursed.VtScreen, data: string|ffi.cdata*, len?: integer): Cursed.VtScreen
+---@field reset fun(self: Cursed.VtScreen)
+---@field resize fun(self: Cursed.VtScreen, cols: integer, rows: integer)
+---@field clear_scrollback fun(self: Cursed.VtScreen)
+---@field scrollback_count fun(self: Cursed.VtScreen): integer
+---@field scroll_offset fun(self: Cursed.VtScreen): integer
+---@field scroll fun(self: Cursed.VtScreen, delta: number): boolean
+---@field scroll_to_bottom fun(self: Cursed.VtScreen): boolean
+---@field render fun(self: Cursed.VtScreen, buffer: table, rect: Cursed.RectLike, opts?: table)
+---@field line_text fun(self: Cursed.VtScreen, y: integer): string
+---@field reply_length fun(self: Cursed.VtScreen): integer
+---@field clear_reply fun(self: Cursed.VtScreen)
+---@field is_dirty fun(self: Cursed.VtScreen, y: integer): boolean
+---@field clear_dirty fun(self: Cursed.VtScreen)
+
+---@alias Cursed.ReplMode "lua"|"custom"
+
+---@class Cursed.ReplOpts: Cursed.BlockOpts
+---@field prompt? string Default "> ".
+---@field mode? Cursed.ReplMode Default "lua".
+---@field eval? fun(line: string, repl: Cursed.Repl): any Required by, and only for, mode "custom".
+---@field sandbox? boolean Default true.
+---@field env? table Extra globals.
+---@field max_instructions? integer Default 200000.
+---@field max_history? integer Default 200.
+---@field max_lines? integer Scrollback, default 1000.
+---@field max_output_bytes? integer Per evaluation, default 16384.
+---@field show_scrollbar? boolean Default true.
+---@field style? Cursed.Style
+---@field prompt_style? Cursed.Style
+---@field error_style? Cursed.Style Default "red".
+
+--- Created by `tui.repl`.
+---@class Cursed.Repl
+---@field submit fun(self: Cursed.Repl, line: string): boolean False while already evaluating.
+---@field handle_key fun(self: Cursed.Repl, key: string, mods?: Cursed.KeyMods): boolean
+---@field handle_wheel fun(self: Cursed.Repl, dx: number, dy: number): boolean
+---@field handle_mouse fun(self: Cursed.Repl, x: number, y: number, button?: Cursed.MouseButton): boolean Scrollbar only.
+---@field append fun(self: Cursed.Repl, text: any, style?: Cursed.Style): Cursed.Repl
+---@field clear fun(self: Cursed.Repl): Cursed.Repl
+---@field set_prompt fun(self: Cursed.Repl, prompt?: string): Cursed.Repl
+---@field history fun(self: Cursed.Repl): string[]
+---@field lines_count fun(self: Cursed.Repl): integer
+---@field input fun(self: Cursed.Repl): string
+---@field set_input fun(self: Cursed.Repl, text: string): Cursed.Repl
+---@field set_focused fun(self: Cursed.Repl, focused: boolean): Cursed.Repl
+---@field is_focused fun(self: Cursed.Repl): boolean
+
 -- Media -------------------------------------------------------------------------
 
 ---@class Cursed.DisplayOpts: Cursed.BlockOpts
@@ -481,7 +823,18 @@
 ---@field RasterCanvas table
 ---@field Chart table
 ---@field Plot table Same as `Chart`.
----@field Terminal table
+---@field Checkbox table `new(opts)`, as `tui.checkbox`.
+---@field BigText table `new(opts)`, as `tui.big_text`.
+---@field Scrollbar table `new(opts)`, as `tui.scrollbar`.
+---@field ScrollArea table `new(opts, block?)`.
+---@field Tree table `new(opts, block?)`.
+---@field Menu table `new(opts)`, as `tui.menu`.
+---@field Modal table `new(opts)`, as `tui.modal`.
+---@field Pie table `new(opts, block?)`; call `close` yourself.
+---@field VtScreen table `new(opts?: Cursed.VtScreenOpts)`.
+---@field PtyTerminal table `new(opts, block?)`; call `close` yourself.
+---@field Repl table `new(opts, block?)`.
+---@field Terminal table The host terminal (not `PtyTerminal`).
 ---@field Renderer table
 ---@field Buffer table
 ---@field ImageManager table

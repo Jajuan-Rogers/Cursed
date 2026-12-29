@@ -465,7 +465,9 @@ def shm_segments():
 KGP_REPLY = b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62c"
 
 
-def run_example(name, marker, keys=(), quit_key=b"q", expected=0, kgp=False):
+def run_example(
+    name, marker, keys=(), quit_key=b"q", expected=0, kgp=False, env=None, before_quit=None
+):
     """Runs examples/<name>.lua on a PTY, sends keys, then quits it."""
     master_fd, slave_fd = pty.openpty()
     proc = None
@@ -500,7 +502,7 @@ def run_example(name, marker, keys=(), quit_key=b"q", expected=0, kgp=False):
             stdout=slave_fd,
             stderr=slave_fd,
             cwd=str(ROOT),
-            env=dict(os.environ, TERM="xterm-256color"),
+            env=dict(os.environ, TERM="xterm-256color", **(env or {})),
             start_new_session=True,
             close_fds=True,
         )
@@ -522,6 +524,8 @@ def run_example(name, marker, keys=(), quit_key=b"q", expected=0, kgp=False):
             if proc.poll() is not None:
                 raise AssertionError(f"{name}: exited after {key!r}; {bytes(out[-2000:])!r}")
 
+        if before_quit is not None:
+            before_quit(proc)
         os.write(master_fd, quit_key)
         wait_for(lambda: proc.poll() is not None, "exit")
         for _ in range(3):
@@ -548,6 +552,52 @@ def run_example(name, marker, keys=(), quit_key=b"q", expected=0, kgp=False):
             proc.kill()
             proc.wait(timeout=5)
         os.close(slave_fd)
+
+
+def processes_with_env(entry):
+    """Pids of the processes that have `entry` (NAME=value) in their environment."""
+    found = []
+    for proc_dir in Path("/proc").glob("[0-9]*"):
+        try:
+            if entry in (proc_dir / "environ").read_bytes().split(b"\0"):
+                found.append(int(proc_dir.name))
+        except OSError:
+            pass
+    return found
+
+
+def run_showcase_test():
+    # The shell of the terminal tab inherits the marker, which finds it if it survives.
+    marker = f"smoke-{os.getpid()}"
+    entry = f"CURSED_SMOKE={marker}".encode()
+
+    def shell_is_visible(proc):
+        # Without this, the stray check below could pass because it finds nothing at all.
+        if Path("/proc").is_dir() and not set(processes_with_env(entry)) - {proc.pid}:
+            raise AssertionError("widgets_showcase_demo: the shell was not found in /proc")
+
+    keys = (
+        (b"\x1bOQ", b"TREE-PANEL"),
+        (b"\x1bOS", b"REPL-PANEL"),
+        (b"print('ok'..'ay')\r", b"okay"),
+        (b"\x1bOR", b"TERMINAL-PANEL"),
+        (b"echo m$((6*7))m\r", b"m42m"),
+        (b"\x1bOP", b"PIE-PANEL"),
+        # "Extra" is drawn by the body of the dialog, not by its frame.
+        (b"o", b"Extra"),
+        (b"\x1b", b"PIE-PANEL"),
+    )
+    run_example(
+        "widgets_showcase_demo",
+        b"PIE-PANEL",
+        keys=keys,
+        quit_key=b"\x11",
+        env={"SHELL": "/bin/sh", "CURSED_SMOKE": marker},
+        before_quit=shell_is_visible,
+    )
+    stray = processes_with_env(entry)
+    if stray:
+        raise AssertionError(f"widgets_showcase_demo: stray child processes {stray}")
 
 
 def run_example_tests():
@@ -579,6 +629,7 @@ def main():
     run_test()
     run_layer1_tests()
     run_example_tests()
+    run_showcase_test()
     print("[PASS] test_pty_term.py")
     return 0
 

@@ -621,24 +621,33 @@ end)
 -- calls them, so the wrappers have to be tail calls.
 
 -- tui.checkbox("Label") or with options.
+---@type fun(opts?: Cursed.CheckboxOpts|string|number): Cursed.Checkbox
 WidgetsApi.checkbox = Checkbox.new
 
 -- tui.big_text("12:34") or with options.
+---@type fun(opts?: Cursed.BigTextOpts|string|number): Cursed.BigText
 WidgetsApi.big_text = BigText.new
 
+---@type fun(opts?: Cursed.ScrollbarOpts): Cursed.Scrollbar
 WidgetsApi.scrollbar = Scrollbar.new
+---@type fun(opts?: Cursed.MenuOpts): Cursed.Menu
 WidgetsApi.menu = Menu.new
 
 -- Drawn by g.modal(modal, function(g, area) ... end).
+---@type fun(opts?: Cursed.ModalOpts): Cursed.Modal
 WidgetsApi.modal = Modal.new
 
 -- Drawn by g.scroll_area(area, rect, function(g, content) ... end), or around a
 -- single widget by g.draw(area, rect, widget).
+---@param opts? Cursed.ScrollAreaOpts
+---@return Cursed.ScrollArea
 function WidgetsApi.scroll_area(opts)
   return ScrollArea.new(opts, WidgetsApi.block)
 end
 
 -- tui.tree({ nodes... }) or with options.
+---@param opts? Cursed.TreeOpts|(string|number|Cursed.TreeNode)[]
+---@return Cursed.Tree
 function WidgetsApi.tree(opts)
   return Tree.new(opts, WidgetsApi.block)
 end
@@ -663,6 +672,8 @@ function SessionPie:close(manager)
   return Pie.close(self, manager)
 end
 
+---@param opts? Cursed.PieOpts
+---@return Cursed.Pie
 function WidgetsApi.pie(opts)
   return Pie.new(opts, WidgetsApi.block, SessionPie)
 end
@@ -703,11 +714,15 @@ function SessionTerminal:close()
 end
 
 -- tui.terminal({ cmd = "htop", args = {} }). Call terminal:poll() in update.
+---@param opts? Cursed.TerminalOpts
+---@return Cursed.Terminal
 function WidgetsApi.terminal(opts)
   return Terminal.new(opts, WidgetsApi.block, SessionTerminal)
 end
 
 -- tui.repl() evaluates Lua in a sandbox, tui.repl({ mode = "custom", eval = fn }) calls fn.
+---@param opts? Cursed.ReplOpts
+---@return Cursed.Repl
 function WidgetsApi.repl(opts)
   return Repl.new(opts, WidgetsApi.block)
 end
