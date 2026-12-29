@@ -9,6 +9,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -145,6 +146,22 @@ static void dump_constants(void) {
   CONST(SIGWINCH);
   CONST(SIGINT);
   CONST(SIGTERM);
+  CONST(SIGHUP);
+  CONST(SIGQUIT);
+  CONST(SIGKILL);
+  CONST(SIGCONT);
+  CONST(SIG_BLOCK);
+  CONST(SIG_UNBLOCK);
+  CONST(SIG_SETMASK);
+
+  CONST(WNOHANG);
+  CONST(X_OK);
+  CONST(TIOCSCTTY);
+  CONST(O_NOCTTY);
+  CONST(O_CLOEXEC);
+  CONST(F_GETFD);
+  CONST(F_SETFD);
+  CONST(FD_CLOEXEC);
 
   CONST(POLLIN);
   CONST(POLLOUT);
@@ -179,9 +196,6 @@ static void dump_constants(void) {
 #ifdef __linux__
   CONST(TCGETS);
   CONST(TCSETS);
-  CONST(SIG_BLOCK);
-  CONST(SIG_UNBLOCK);
-  CONST(SIG_SETMASK);
   CONST(SFD_NONBLOCK);
   CONST(SFD_CLOEXEC);
   CONST(MAP_ANONYMOUS);
@@ -199,8 +213,6 @@ static void dump_constants(void) {
   CONST(ECHOK);
 #else
   CONST(MAP_ANON);
-  CONST(SIGHUP);
-  CONST(SIGQUIT);
   CONST(EVFILT_READ);
   CONST(EVFILT_SIGNAL);
   CONST(EV_ADD);

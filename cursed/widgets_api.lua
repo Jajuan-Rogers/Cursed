@@ -15,6 +15,7 @@ local Paragraph = require("cursed.widgets.paragraph")
 local Pie = require("cursed.widgets.pie")
 local Progress = require("cursed.widgets.progress")
 local Sanitize = require("cursed.core.sanitize")
+local Repl = require("cursed.widgets.repl")
 local ScrollArea = require("cursed.widgets.scroll_area")
 local Scrollbar = require("cursed.widgets.scrollbar")
 local Session = require("cursed.session")
@@ -22,6 +23,7 @@ local Sparkline = require("cursed.widgets.sparkline")
 local Spinner = require("cursed.widgets.spinner")
 local Table = require("cursed.widgets.table")
 local Tabs = require("cursed.widgets.tabs")
+local Terminal = require("cursed.widgets.terminal")
 local Tree = require("cursed.widgets.tree")
 local palette = require("cursed.core.palette")
 
@@ -663,6 +665,51 @@ end
 
 function WidgetsApi.pie(opts)
   return Pie.new(opts, WidgetsApi.block, SessionPie)
+end
+
+-- A terminal that the running session closes, whichever way it ends. One made before
+-- tui.run is adopted when it is first polled or drawn.
+local SessionTerminal = setmetatable({}, { __index = Terminal })
+SessionTerminal.__index = SessionTerminal
+
+local function adopt(self)
+  local session = Session.current()
+  if session ~= nil and session ~= self._session and not self._closed then
+    session:register_resource(self)
+    self._session = session
+  end
+end
+
+function SessionTerminal:start()
+  adopt(self)
+  return Terminal.start(self)
+end
+
+function SessionTerminal:poll()
+  if self._session == nil then adopt(self) end
+  return Terminal.poll(self)
+end
+
+function SessionTerminal:render(frame, rect)
+  if self._session == nil then adopt(self) end
+  return Terminal.render(self, frame, rect)
+end
+
+--- Ends the program and frees the pseudoterminal before the session ends.
+function SessionTerminal:close()
+  if self._session then self._session:unregister_resource(self) end
+  self._session = nil
+  return Terminal.close(self)
+end
+
+-- tui.terminal({ cmd = "htop", args = {} }). Call terminal:poll() in update.
+function WidgetsApi.terminal(opts)
+  return Terminal.new(opts, WidgetsApi.block, SessionTerminal)
+end
+
+-- tui.repl() evaluates Lua in a sandbox, tui.repl({ mode = "custom", eval = fn }) calls fn.
+function WidgetsApi.repl(opts)
+  return Repl.new(opts, WidgetsApi.block)
 end
 
 return WidgetsApi

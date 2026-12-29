@@ -36,6 +36,8 @@ TUI.tree = WidgetsApi.tree
 TUI.menu = WidgetsApi.menu
 TUI.modal = WidgetsApi.modal
 TUI.pie = WidgetsApi.pie
+TUI.terminal = WidgetsApi.terminal
+TUI.repl = WidgetsApi.repl
 TUI.image = MediaApi.image
 TUI.video = MediaApi.video
 

@@ -1103,6 +1103,45 @@ local function make_layer1_new_widgets_workload()
   })
 end
 
+-- What a full-screen program and a scrolling one write, fed to the screens directly: a
+-- child process would only add noise. The REPLs show output, history and a long input.
+local function make_layer1_terminal_repl_workload()
+  local log_chunk = "\27[1;32mok\27[0m \27[38;5;208mbuild\27[39m \27[38;2;90;160;255mstep\27[0m "
+    .. "caf\195\169 \230\151\165\230\156\172 e\204\129\r\n\27]0;title\7\27[K\ttab\r\n"
+  local screen_chunk = "\27[H\27[7m top \27[27m\27[K\27[3;10H\27[44mload\27[0m\27[5;1H\27[2K"
+    .. "\27(0lqqk\27(B\27[2;8r\27[8;1H\n\27[r\27[10;4H\27[3P\27[2@\27[4X\27[6n\27_Ga=T;AAAA\27\\"
+  local log = tui.terminal({ cmd = "sh", auto_start = false, title = "Log", scrollback = 200 })
+  local full = tui.terminal({ cmd = "sh", auto_start = false, border = true })
+  full:feed("\27[?1049h")
+  local repl = tui.repl({ title = "Lua", max_lines = 100 })
+  for i = 1, 60 do repl:submit("print('line', " .. i .. ") return " .. i .. " * 2") end
+  repl:set_input(("local \230\151\165 = 1 "):rep(8))
+  local plain = tui.repl({ prompt = "$ ", show_scrollbar = false })
+  plain:append("ready", "green"):set_input("help")
+  local ticks = 0
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      log:feed(log_chunk)
+      full:feed(screen_chunk)
+      log:poll()
+      full:screen():clear_reply()
+      log:scroll(ticks % 20 < 10 and 1 or -2)
+      repl:handle_wheel(0, ticks % 20 < 10 and 1 or -1)
+    end,
+    draw = function(g)
+      local top, bottom = g.split_v("*", "*")
+      local a, b = g.split_h(top, "*", "*")
+      g.draw(log, a)
+      g.draw(full, b)
+      local c, d = g.split_h(bottom, "*", "*")
+      g.draw(repl, c)
+      g.draw(plain, d)
+    end,
+  })
+end
+
 workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,
@@ -1139,6 +1178,14 @@ workloads[#workloads + 1] = {
   warmup = 3000,
   frames = 5000,
   fn = make_layer1_new_widgets_workload(),
+  max_alloc_kb = 128,
+}
+
+workloads[#workloads + 1] = {
+  name = "layer1_terminal_repl",
+  warmup = 3000,
+  frames = 5000,
+  fn = make_layer1_terminal_repl_workload(),
   max_alloc_kb = 128,
 }
 

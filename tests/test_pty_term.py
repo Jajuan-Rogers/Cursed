@@ -408,7 +408,52 @@ def run_layer1_tests():
         keys=b"x",
         message=b"boom [31m]0;title end",
     )
+    run_terminal_repl()
     run_layer1_without_tty()
+
+
+TERMINAL_REPL_APP = r"""
+local shell = tui.terminal({ cmd = "/bin/sh", args = { "-c", "echo pid=$$; exec cat" } })
+local repl = tui.repl()
+local screen, checked = shell:screen(), false
+local function alive(pid) return os.execute("kill -0 " .. pid .. " 2>/dev/null") == 0 end
+tui.run({
+  exit = false,
+  update = function()
+    shell:poll()
+    local pid = screen:line_text(1):match("^pid=(%d+)$")
+    if pid and not checked then
+      checked = true
+      PID = pid
+      assert(alive(pid), "the child is not running")
+      shell:write("pi\27]52;c;AAAA\7ng\n")
+      repl:submit("6 * 7")
+    end
+  end,
+  keypressed = function()
+    assert(repl._lines[2] == "42", "REPL result")
+    if MODE == "error" then error("boom") end
+    tui.quit()
+  end,
+  draw = function(g)
+    local top, bottom = g.split_v("*", 6)
+    g.draw(shell, top)
+    g.draw(repl, bottom)
+    if checked and shell:screen():line_text(3) ~= "" then g.print(1, g.height, "READY") end
+  end,
+})
+if shell:is_alive() or alive(PID) then os.exit(9) end
+os.exit(MODE == "error" and 3 or 0)
+"""
+
+
+def run_terminal_repl():
+    before = shm_segments()
+    run_layer1("terminal and REPL", TERMINAL_REPL_APP, 0, keys=b"x")
+    run_layer1("terminal and Lua error", 'MODE = "error"\n' + TERMINAL_REPL_APP, 3, keys=b"x")
+    leaked = shm_segments() - before
+    if leaked:
+        raise AssertionError(f"terminal and REPL: leaked shm segments {sorted(leaked)}")
 
 
 def shm_segments():
