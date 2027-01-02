@@ -1070,6 +1070,8 @@ local function native_size(rect_w, rect_h, backend, cell_px)
     if cw < 1 then cw = 1 end
     if ch < 1 then ch = 1 end
     return rect_w * cw, rect_h * ch
+  elseif backend == "octant" then
+    return rect_w * 2, rect_h * 4
   elseif backend == "sextant" then
     return rect_w * 2, rect_h * 3
   elseif backend == "halfblock" then
@@ -1088,7 +1090,8 @@ local function resolve_backend(frame, opts)
   end
   if backend == "auto" or backend == nil then backend = "kgp" end
   if backend == "pixel" then backend = "kgp" end
-  if backend ~= "kgp" and backend ~= "sextant" and backend ~= "halfblock" then
+  if backend ~= "kgp" and backend ~= "octant" and backend ~= "sextant"
+    and backend ~= "halfblock" then
     backend = "kgp"
   end
   return backend

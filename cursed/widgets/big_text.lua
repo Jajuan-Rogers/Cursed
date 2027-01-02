@@ -7,6 +7,7 @@ local floor = math.floor
 local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
 local cell = require("cursed.core.cell")
+local Blitter = require("cursed.media.blitter")
 
 local WHERE = "tui.big_text"
 local MAX_BYTES = 4096
@@ -63,13 +64,16 @@ local function utf8_char(cp)
 end
 
 local HALFBLOCKS = { "▀", "▄", "█" }
-local SEXTANTS, BRAILLE = {}, {}
+local OCTANTS, SEXTANTS, BRAILLE = {}, {}, {}
 for mask = 1, 63 do
   SEXTANTS[mask] = utf8_char(0x1FB00 + mask - 1 - (mask > 21 and 1 or 0)
     - (mask > 42 and 1 or 0))
 end
 SEXTANTS[21], SEXTANTS[42], SEXTANTS[63] = "▌", "▐", "█"
-for mask = 1, 255 do BRAILLE[mask] = utf8_char(0x2800 + mask) end
+for mask = 1, 255 do
+  BRAILLE[mask] = utf8_char(0x2800 + mask)
+  OCTANTS[mask] = ffi.string(Blitter.OCTANT_GLYPHS[mask], Blitter.OCTANT_LENGTHS[mask])
+end
 
 -- A mode packs px_w x px_h font pixels into one cell, whose glyph is glyphs[mask].
 -- `weights` are the mask bits of those pixels, row by row. `stretch` repeats a cell.
@@ -100,6 +104,7 @@ end
 
 local MODES = {
   halfblock = new_mode(1, 2, 1, 4, { 1, 2 }, HALFBLOCKS),
+  octant = new_mode(2, 4, 1, 2, { 1, 2, 4, 8, 16, 32, 64, 128 }, OCTANTS),
   sextant = new_mode(2, 3, 1, 3, { 1, 2, 4, 8, 16, 32 }, SEXTANTS),
   braille = new_mode(2, 4, 1, 2,
     { 0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80 }, BRAILLE),

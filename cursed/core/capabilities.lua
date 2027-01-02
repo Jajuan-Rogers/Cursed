@@ -19,6 +19,8 @@ local SIXEL_COLORS_QUERY = "\x1b[?1;1;0S"
 -- kernel.
 local SIXEL_SIZE_QUERY = "\x1b[?2;1;0S"
 local CELL_SIZE_QUERY = "\x1b[16t"
+-- The name and version of the terminal (XTVERSION).
+local VERSION_QUERY = "\x1b[>0q"
 local CURSOR_QUERY = "\x1b[6n"
 local DA1_QUERY = "\x1b[c"
 
@@ -74,6 +76,27 @@ local function find_color(response, code)
   return color
 end
 
+-- The first versions that draw the octant characters of Unicode 16 themselves. With other
+-- terminals it depends on the font, and nothing tells. VTE, which is inside of GNOME Terminal
+-- and many more, calls 0.78.0 "VTE(7800)".
+local OCTANTS_SINCE = {
+  kitty = { 0, 40, 0 }, foot = { 1, 20, 0 }, ghostty = { 1, 1, 3 }, vte = { 7800, 0, 0 },
+}
+
+-- Whether the answer to VERSION_QUERY, as in "kitty(0.42.1)" or "ghostty 1.2.0", is from a
+-- terminal that draws octants.
+local function has_octants(version)
+  local name, major, rest = version:match("^(%a+)[ %(]+(%d+)([%d%.]*)")
+  local since = name and OCTANTS_SINCE[name:lower()]
+  if since == nil then return false end
+  local minor, patch = rest:match("^%.(%d+)%.?(%d*)")
+  local found = { tonumber(major), tonumber(minor) or 0, tonumber(patch) or 0 }
+  for i = 1, 3 do
+    if found[i] ~= since[i] then return found[i] > since[i] end
+  end
+  return true
+end
+
 -- nil if the terminal did not answer, or nonsense.
 local function positive(digits, most)
   local value = tonumber(digits)
@@ -104,6 +127,7 @@ local function analyze(response)
     kgp_shm = contains(response, KGP_SHM_OK) or contains(response, KGP_SHM_OK_TMUX),
     kitty_keyboard = find_answer(response, "u") ~= nil,
     sync_output = contains(response, SYNC_SET) or contains(response, SYNC_RESET),
+    octant = has_octants(response:match("\27P>|([^\27]*)\27") or ""),
     da1 = da1 ~= nil,
   }
 end
@@ -242,6 +266,7 @@ function Capabilities.detect(terminal, opts)
       .. SIXEL_COLORS_QUERY
       .. SIXEL_SIZE_QUERY
       .. CELL_SIZE_QUERY
+      .. VERSION_QUERY
       .. (opts.cursor and CURSOR_QUERY or "")
       .. DA1_QUERY
 
@@ -275,14 +300,19 @@ function Capabilities.detect(terminal, opts)
   -- tmux says that it draws sixel images even when the terminal around it does not, and then
   -- shows a placeholder. So there they have to be asked for.
   local sixel = analysis.sixel == true and not kgp
+  -- tmux answers with its own name, so octants have to be asked for there as well.
+  local octant = analysis.octant == true
   local forced = opts.force_blitter
   local blitter
-  if forced == "kgp" or forced == "sixel" or forced == "sextant" or forced == "halfblock" then
+  if forced == "kgp" or forced == "sixel" or forced == "octant"
+    or forced == "sextant" or forced == "halfblock" then
     blitter = forced
   elseif kgp then
     blitter = "kgp"
   elseif sixel and not tmux then
     blitter = "sixel"
+  elseif octant then
+    blitter = "octant"
   elseif truecolor then
     blitter = "sextant"
   else
@@ -296,6 +326,7 @@ function Capabilities.detect(terminal, opts)
     sync_output = sync_output,
     truecolor = truecolor,
     tmux = tmux,
+    octant = octant,
     blitter = blitter,
     sixel = analysis.sixel == true,
     sixel_colors = analysis.sixel_colors,

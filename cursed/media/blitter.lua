@@ -456,9 +456,334 @@ function Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
   return true, cols, rows
 end
 
+-- Octants -----------------------------------------------------------------------
+
+-- Characters with 2 x 4 blocks, from Unicode 16. Bit 0 of a mask is the top left block,
+-- bit 1 the one to its right, and so on row by row: as the numbers in names such as
+-- "BLOCK OCTANT-1235" minus 1. U+1CD00 to U+1CDE5 are in the order of the masks, without
+-- those that older characters have.
+local OCTANT_GLYPHS = ffi.new("uint8_t[256][4]")
+local OCTANT_LENGTHS = ffi.new("uint8_t[256]")
+local OLDER_OCTANTS = {
+  [0] = 0x20, [1] = 0x1CEA8, [2] = 0x1CEAB, [3] = 0x1FB82, [5] = 0x2598, [10] = 0x259D,
+  [15] = 0x2580, [20] = 0x1FBE6, [40] = 0x1FBE7, [63] = 0x1FB85, [64] = 0x1CEA3,
+  [80] = 0x2596, [85] = 0x258C, [90] = 0x259E, [95] = 0x259B, [128] = 0x1CEA0,
+  [160] = 0x2597, [165] = 0x259A, [170] = 0x2590, [175] = 0x259C, [192] = 0x2582,
+  [240] = 0x2584, [245] = 0x2599, [250] = 0x259F, [252] = 0x2586, [255] = 0x2588,
+}
+
+local function init_octant_table()
+  local next_cp = 0x1CD00
+  for mask = 0, 255 do
+    local cp = OLDER_OCTANTS[mask]
+    if cp == nil then cp, next_cp = next_cp, next_cp + 1 end
+    local row = OCTANT_GLYPHS[mask]
+    if cp < 0x80 then
+      row[0], OCTANT_LENGTHS[mask] = cp, 1
+    elseif cp < 0x10000 then
+      row[0] = bor(0xE0, rshift(cp, 12))
+      row[1] = bor(0x80, band(rshift(cp, 6), 0x3F))
+      row[2] = bor(0x80, band(cp, 0x3F))
+      OCTANT_LENGTHS[mask] = 3
+    else
+      row[0] = bor(0xF0, rshift(cp, 18))
+      row[1] = bor(0x80, band(rshift(cp, 12), 0x3F))
+      row[2] = bor(0x80, band(rshift(cp, 6), 0x3F))
+      row[3] = bor(0x80, band(cp, 0x3F))
+      OCTANT_LENGTHS[mask] = 4
+    end
+  end
+end
+
+init_octant_table()
+Blitter.OCTANT_GLYPHS = OCTANT_GLYPHS
+Blitter.OCTANT_LENGTHS = OCTANT_LENGTHS
+
+-- The eight pixels of the current cell as 0xAABBGGRR, in memory for the same reason as
+-- SAMPLES. What is done for each of them is written out eight times instead of being in a
+-- function: LuaJIT would start traces in a function that is called so often, and give up on
+-- it, and on everything that calls it, when they end up in the loop around it.
+local PIXELS = ffi.new("int32_t[8]")
+local PIXEL_POINTER = ffi.typeof("const int32_t *")
+local KEYS = ffi.new("int32_t[8]")
+
+local function opaque_pixels()
+  return bor(
+    rshift(PIXELS[0], 31),
+    lshift(rshift(PIXELS[1], 31), 1),
+    lshift(rshift(PIXELS[2], 31), 2),
+    lshift(rshift(PIXELS[3], 31), 3),
+    lshift(rshift(PIXELS[4], 31), 4),
+    lshift(rshift(PIXELS[5], 31), 5),
+    lshift(rshift(PIXELS[6], 31), 6),
+    lshift(rshift(PIXELS[7], 31), 7)
+  )
+end
+
+-- Most cells of charts and drawings are.
+local function is_one_color()
+  local p = PIXELS[0]
+  return p == PIXELS[1] and p == PIXELS[2] and p == PIXELS[3] and p == PIXELS[4]
+    and p == PIXELS[5] and p == PIXELS[6] and p == PIXELS[7]
+end
+
+-- The darkest and the brightest pixel, as in select_extremes.
+local function pixel_extremes()
+  KEYS[0] = (band(PIXELS[0], 255) * LUM_R + band(rshift(PIXELS[0], 8), 255) * LUM_G
+    + band(rshift(PIXELS[0], 16), 255) * LUM_B) * 8
+  KEYS[1] = (band(PIXELS[1], 255) * LUM_R + band(rshift(PIXELS[1], 8), 255) * LUM_G
+    + band(rshift(PIXELS[1], 16), 255) * LUM_B) * 8
+  KEYS[2] = (band(PIXELS[2], 255) * LUM_R + band(rshift(PIXELS[2], 8), 255) * LUM_G
+    + band(rshift(PIXELS[2], 16), 255) * LUM_B) * 8
+  KEYS[3] = (band(PIXELS[3], 255) * LUM_R + band(rshift(PIXELS[3], 8), 255) * LUM_G
+    + band(rshift(PIXELS[3], 16), 255) * LUM_B) * 8
+  KEYS[4] = (band(PIXELS[4], 255) * LUM_R + band(rshift(PIXELS[4], 8), 255) * LUM_G
+    + band(rshift(PIXELS[4], 16), 255) * LUM_B) * 8
+  KEYS[5] = (band(PIXELS[5], 255) * LUM_R + band(rshift(PIXELS[5], 8), 255) * LUM_G
+    + band(rshift(PIXELS[5], 16), 255) * LUM_B) * 8
+  KEYS[6] = (band(PIXELS[6], 255) * LUM_R + band(rshift(PIXELS[6], 8), 255) * LUM_G
+    + band(rshift(PIXELS[6], 16), 255) * LUM_B) * 8
+  KEYS[7] = (band(PIXELS[7], 255) * LUM_R + band(rshift(PIXELS[7], 8), 255) * LUM_G
+    + band(rshift(PIXELS[7], 16), 255) * LUM_B) * 8
+  local lo = min(KEYS[0], KEYS[1] + 1, KEYS[2] + 2, KEYS[3] + 3,
+    KEYS[4] + 4, KEYS[5] + 5, KEYS[6] + 6, KEYS[7] + 7)
+  local hi = max(KEYS[0] + 7, KEYS[1] + 6, KEYS[2] + 5, KEYS[3] + 4,
+    KEYS[4] + 3, KEYS[5] + 2, KEYS[6] + 1, KEYS[7])
+  return band(lo, 7), 7 - band(hi, 7), rshift(lo, 3) == rshift(hi, 3)
+end
+
+-- The pixel whose color is the least like that of pixel 0, or 0 if they are all the same.
+local function farthest_pixel()
+  local p = PIXELS[0]
+  local r, g, b = band(p, 255), band(rshift(p, 8), 255), band(rshift(p, 16), 255)
+  p = PIXELS[1]
+  KEYS[1] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  p = PIXELS[2]
+  KEYS[2] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  p = PIXELS[3]
+  KEYS[3] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  p = PIXELS[4]
+  KEYS[4] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  p = PIXELS[5]
+  KEYS[5] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  p = PIXELS[6]
+  KEYS[6] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  p = PIXELS[7]
+  KEYS[7] = (band(p, 255) - r) ^ 2 + (band(rshift(p, 8), 255) - g) ^ 2
+    + (band(rshift(p, 16), 255) - b) ^ 2
+  local best = max(KEYS[1] * 8 + 6, KEYS[2] * 8 + 5, KEYS[3] * 8 + 4, KEYS[4] * 8 + 3,
+    KEYS[5] * 8 + 2, KEYS[6] * 8 + 1, KEYS[7] * 8)
+  if best < 8 then return 0 end
+  return 7 - band(best, 7)
+end
+
+-- The pixels that are closer to `hi` than to `lo`, see build_sextant_mask.
+local function build_octant_mask(hi, lo)
+  local h, l = PIXELS[hi], PIXELS[lo]
+  local hr, hg, hb = band(h, 255), band(rshift(h, 8), 255), band(rshift(h, 16), 255)
+  local lr, lg, lb = band(l, 255), band(rshift(l, 8), 255), band(rshift(l, 16), 255)
+  local limit = lr * lr + lg * lg + lb * lb - hr * hr - hg * hg - hb * hb + 1
+  local nr, ng, nb = 2 * (lr - hr), 2 * (lg - hg), 2 * (lb - hb)
+  return bor(
+    rshift(band(PIXELS[0], 255) * nr + band(rshift(PIXELS[0], 8), 255) * ng
+      + band(rshift(PIXELS[0], 16), 255) * nb - limit, 31),
+    lshift(rshift(band(PIXELS[1], 255) * nr + band(rshift(PIXELS[1], 8), 255) * ng
+      + band(rshift(PIXELS[1], 16), 255) * nb - limit, 31), 1),
+    lshift(rshift(band(PIXELS[2], 255) * nr + band(rshift(PIXELS[2], 8), 255) * ng
+      + band(rshift(PIXELS[2], 16), 255) * nb - limit, 31), 2),
+    lshift(rshift(band(PIXELS[3], 255) * nr + band(rshift(PIXELS[3], 8), 255) * ng
+      + band(rshift(PIXELS[3], 16), 255) * nb - limit, 31), 3),
+    lshift(rshift(band(PIXELS[4], 255) * nr + band(rshift(PIXELS[4], 8), 255) * ng
+      + band(rshift(PIXELS[4], 16), 255) * nb - limit, 31), 4),
+    lshift(rshift(band(PIXELS[5], 255) * nr + band(rshift(PIXELS[5], 8), 255) * ng
+      + band(rshift(PIXELS[5], 16), 255) * nb - limit, 31), 5),
+    lshift(rshift(band(PIXELS[6], 255) * nr + band(rshift(PIXELS[6], 8), 255) * ng
+      + band(rshift(PIXELS[6], 16), 255) * nb - limit, 31), 6),
+    lshift(rshift(band(PIXELS[7], 255) * nr + band(rshift(PIXELS[7], 8), 255) * ng
+      + band(rshift(PIXELS[7], 16), 255) * nb - limit, 31), 7)
+  )
+end
+
+local BIT_COUNT = ffi.new("uint8_t[256]")
+for mask = 1, 255 do BIT_COUNT[mask] = BIT_COUNT[rshift(mask, 1)] + band(mask, 1) end
+
+-- 65536 / count, rounded up. That divides sums of up to 8 * 255 without an error.
+local RECIPROCALS = ffi.new("int32_t[9]")
+for count = 1, 8 do RECIPROCALS[count] = math.ceil(65536 / count) end
+
+-- Gives the cell the average color of the pixels in the mask, and that of the others as the
+-- background if `all` is true. That is closer to the picture than the color of any one pixel.
+-- Red and blue are added up in one number: sums of eight do not overflow into each other.
+local function set_colors(c, mask, all)
+  local rb = band(PIXELS[0], 0xFF00FF, -band(mask, 1))
+    + band(PIXELS[1], 0xFF00FF, -band(rshift(mask, 1), 1))
+    + band(PIXELS[2], 0xFF00FF, -band(rshift(mask, 2), 1))
+    + band(PIXELS[3], 0xFF00FF, -band(rshift(mask, 3), 1))
+    + band(PIXELS[4], 0xFF00FF, -band(rshift(mask, 4), 1))
+    + band(PIXELS[5], 0xFF00FF, -band(rshift(mask, 5), 1))
+    + band(PIXELS[6], 0xFF00FF, -band(rshift(mask, 6), 1))
+    + band(PIXELS[7], 0xFF00FF, -band(rshift(mask, 7), 1))
+  local g = band(rshift(PIXELS[0], 8), 0xFF, -band(mask, 1))
+    + band(rshift(PIXELS[1], 8), 0xFF, -band(rshift(mask, 1), 1))
+    + band(rshift(PIXELS[2], 8), 0xFF, -band(rshift(mask, 2), 1))
+    + band(rshift(PIXELS[3], 8), 0xFF, -band(rshift(mask, 3), 1))
+    + band(rshift(PIXELS[4], 8), 0xFF, -band(rshift(mask, 4), 1))
+    + band(rshift(PIXELS[5], 8), 0xFF, -band(rshift(mask, 5), 1))
+    + band(rshift(PIXELS[6], 8), 0xFF, -band(rshift(mask, 6), 1))
+    + band(rshift(PIXELS[7], 8), 0xFF, -band(rshift(mask, 7), 1))
+  local count = BIT_COUNT[mask]
+  local scale, half = RECIPROCALS[count], rshift(count, 1)
+  c.fg = bor(RGB_FLAG,
+    lshift(rshift((band(rb, 0xFFFF) + half) * scale, 16), 16),
+    lshift(rshift((g + half) * scale, 16), 8),
+    rshift((rshift(rb, 16) + half) * scale, 16))
+  if not all then return end
+  -- All pixels are the same when the mask is full.
+  if mask == 255 then
+    c.bg = c.fg
+    return
+  end
+  rb = band(PIXELS[0], 0xFF00FF)
+    + band(PIXELS[1], 0xFF00FF)
+    + band(PIXELS[2], 0xFF00FF)
+    + band(PIXELS[3], 0xFF00FF)
+    + band(PIXELS[4], 0xFF00FF)
+    + band(PIXELS[5], 0xFF00FF)
+    + band(PIXELS[6], 0xFF00FF)
+    + band(PIXELS[7], 0xFF00FF) - rb
+  g = band(rshift(PIXELS[0], 8), 0xFF)
+    + band(rshift(PIXELS[1], 8), 0xFF)
+    + band(rshift(PIXELS[2], 8), 0xFF)
+    + band(rshift(PIXELS[3], 8), 0xFF)
+    + band(rshift(PIXELS[4], 8), 0xFF)
+    + band(rshift(PIXELS[5], 8), 0xFF)
+    + band(rshift(PIXELS[6], 8), 0xFF)
+    + band(rshift(PIXELS[7], 8), 0xFF) - g
+  scale, half = RECIPROCALS[8 - count], rshift(8 - count, 1)
+  c.bg = bor(RGB_FLAG,
+    lshift(rshift((band(rb, 0xFFFF) + half) * scale, 16), 16),
+    lshift(rshift((g + half) * scale, 16), 8),
+    rshift((rshift(rb, 16) + half) * scale, 16))
+end
+
+local function write_octant(c, mask)
+  local row = OCTANT_GLYPHS[mask]
+  c.ch[0] = row[0]
+  c.ch[1] = row[1]
+  c.ch[2] = row[2]
+  c.ch[3] = row[3]
+  c.ch_len = OCTANT_LENGTHS[mask]
+  c.width = 1
+  c.attrs = 0
+end
+
+-- Draws one cell from the pixels at the columns `left` and `right` of four rows.
+local function octant_cell(cells, cell_base, cx, bw, pixels, left, right, row0, row1, row2, row3)
+  PIXELS[0], PIXELS[1] = pixels[row0 + left], pixels[row0 + right]
+  PIXELS[2], PIXELS[3] = pixels[row1 + left], pixels[row1 + right]
+  PIXELS[4], PIXELS[5] = pixels[row2 + left], pixels[row2 + right]
+  PIXELS[6], PIXELS[7] = pixels[row3 + left], pixels[row3 + right]
+
+  local opaque = opaque_pixels()
+  if opaque == 0 then return end
+  local c = cells[cell_base + (cx - 1)]
+  clear_wide_partner(cells, cell_base, cx, bw, c)
+  if opaque ~= 255 then
+    write_octant(c, opaque)
+    set_colors(c, opaque, false)
+  elseif is_one_color() then
+    write_octant(c, 255)
+    local p = PIXELS[0]
+    c.fg = pack_rgb(band(p, 255), band(rshift(p, 8), 255), band(rshift(p, 16), 255))
+    c.bg = c.fg
+  else
+    local lo, hi, flat = pixel_extremes()
+    if flat then
+      local far = farthest_pixel()
+      if far ~= 0 then lo, hi = 0, far end
+    end
+    local mask = build_octant_mask(hi, lo)
+    write_octant(c, mask)
+    set_colors(c, mask, true)
+  end
+end
+
+-- Draws the row `cy` of the screen.
+local function draw_octant_row(cells, bw, ptr, cy, rx, ry, x0, x1, step_x, step_y, sw, sh)
+  local row = (cy - ry) * 4
+  local row0 = sample_fx(step_y, row, sh) * sw
+  local row1 = sample_fx(step_y, row + 1, sh) * sw
+  local row2 = sample_fx(step_y, row + 2, sh) * sw
+  local row3 = sample_fx(step_y, row + 3, sh) * sw
+  local cell_base = (cy - 1) * bw
+  if x1 - x0 > 1 then
+    for cx = x0, x1 do
+      local col = (cx - rx) * 2
+      octant_cell(cells, cell_base, cx, bw, ptr, sample_fx(step_x, col, sw),
+        sample_fx(step_x, col + 1, sw), row0, row1, row2, row3)
+    end
+  else
+    local col = (x0 - rx) * 2
+    octant_cell(cells, cell_base, x0, bw, ptr, sample_fx(step_x, col, sw),
+      sample_fx(step_x, col + 1, sw), row0, row1, row2, row3)
+    if x1 > x0 then
+      octant_cell(cells, cell_base, x1, bw, ptr, sample_fx(step_x, col + 2, sw),
+        sample_fx(step_x, col + 3, sw), row0, row1, row2, row3)
+    end
+  end
+end
+
+function Blitter.octant(buffer, rect, rgba, src_w, src_h, opts)
+  if type(buffer) ~= "table" or type(rect) ~= "table" then return false end
+  if not buffer.cells then return false end
+  local bw = to_int(buffer.width, 0)
+  local bh = to_int(buffer.height, 0)
+  if bw <= 0 or bh <= 0 then return false end
+
+  local sw = to_int(src_w, 0)
+  local sh = to_int(src_h, 0)
+  if sw <= 0 or sh <= 0 or type(rgba) ~= "cdata" then return false end
+
+  local rx, ry, cols, rows = resolve_dest_rect(rect, sw, sh, opts)
+  if not rx or cols <= 0 or rows <= 0 then return false end
+
+  local x0 = rx < 1 and 1 or rx
+  local x1 = rx + cols - 1
+  if x1 > bw then x1 = bw end
+  local y0 = ry < 1 and 1 or ry
+  local y1 = ry + rows - 1
+  if y1 > bh then y1 = bh end
+  if x1 < x0 or y1 < y0 then return true, cols, rows end
+
+  local ptr = ffi.cast(PIXEL_POINTER, rgba)
+  local cells = buffer.cells
+  local step_x = make_step(sw, cols * 2)
+  local step_y = make_step(sh, rows * 4)
+
+  -- One or two rows stay out of the loop as well.
+  if y1 - y0 > 1 then
+    for cy = y0, y1 do
+      draw_octant_row(cells, bw, ptr, cy, rx, ry, x0, x1, step_x, step_y, sw, sh)
+    end
+  else
+    draw_octant_row(cells, bw, ptr, y0, rx, ry, x0, x1, step_x, step_y, sw, sh)
+    if y1 > y0 then draw_octant_row(cells, bw, ptr, y1, rx, ry, x0, x1, step_x, step_y, sw, sh) end
+  end
+
+  return true, cols, rows
+end
+
 function Blitter.blit(mode, buffer, rect, rgba, src_w, src_h, opts)
   if mode == "halfblock" then
     return Blitter.halfblock(buffer, rect, rgba, src_w, src_h, opts)
+  elseif mode == "octant" then
+    return Blitter.octant(buffer, rect, rgba, src_w, src_h, opts)
   elseif mode == "sextant" then
     return Blitter.sextant(buffer, rect, rgba, src_w, src_h, opts)
   end

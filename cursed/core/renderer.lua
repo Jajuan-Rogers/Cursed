@@ -382,7 +382,7 @@ function Renderer.new(a, b, c, d)
       active_blitter = "kgp"
     end
   end
-  if active_blitter ~= "kgp" and active_blitter ~= "sextant"
+  if active_blitter ~= "kgp" and active_blitter ~= "octant" and active_blitter ~= "sextant"
     and active_blitter ~= "halfblock" and active_blitter ~= "sixel" then
     active_blitter = "kgp"
   end
@@ -494,7 +494,8 @@ function Renderer:set_blitter(mode)
     else
       active = "kgp"
     end
-  elseif mode == "kgp" or mode == "sextant" or mode == "halfblock" or mode == "sixel" then
+  elseif mode == "kgp" or mode == "sixel" or mode == "octant" or mode == "sextant"
+    or mode == "halfblock" then
     active = mode
   else
     return nil, "invalid blitter mode: " .. tostring(mode)

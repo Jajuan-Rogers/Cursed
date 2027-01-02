@@ -21,7 +21,7 @@ local MAX_SLICES = 64
 local TWO_PI = 2 * pi
 local KEYS = Options.set_of("slices inner_radius backend show_legend show_labels "
   .. "show_percent style title border border_style")
-local BACKENDS = Options.set_of("auto pixel sextant halfblock braille ascii")
+local BACKENDS = Options.set_of("auto pixel octant sextant halfblock braille ascii")
 local ENTRY_KEYS = { name = true, value = true, color = true }
 
 local PALETTE = {
