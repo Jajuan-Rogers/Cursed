@@ -416,7 +416,11 @@ TERMINAL_REPL_APP = r"""
 local shell = tui.terminal({ cmd = "/bin/sh", args = { "-c", "echo pid=$$; exec cat" } })
 local repl = tui.repl()
 local screen, checked = shell:screen(), false
-local function alive(pid) return os.execute("kill -0 " .. pid .. " 2>/dev/null") == 0 end
+-- LuaJIT returns true instead of 0 when it is built with the Lua 5.2 extensions.
+local function alive(pid)
+  local status = os.execute("kill -0 " .. pid .. " 2>/dev/null")
+  return status == 0 or status == true
+end
 tui.run({
   exit = false,
   update = function()

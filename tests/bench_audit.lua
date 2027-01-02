@@ -621,104 +621,104 @@ workloads[#workloads + 1] = {
   name = "full_stack_render",
   warmup = 1200,
   frames = 5000,
-  fn = make_full_stack_workload(),
+  make = make_full_stack_workload,
 }
 workloads[#workloads + 1] = {
   name = "layout_and_canvas",
   warmup = 1000,
   frames = 5000,
-  fn = make_canvas_workload(),
+  make = make_canvas_workload,
 }
 workloads[#workloads + 1] = {
   name = "blitter_halfblock",
   warmup = 200,
   frames = 5000,
-  fn = make_blitter_workload("halfblock"),
+  make = function() return make_blitter_workload("halfblock") end,
 }
 workloads[#workloads + 1] = {
   name = "blitter_sextant",
   warmup = 200,
   frames = 5000,
-  fn = make_blitter_workload("sextant"),
+  make = function() return make_blitter_workload("sextant") end,
 }
 workloads[#workloads + 1] = {
   name = "parser_feed",
   warmup = 1000,
   frames = 5000,
-  fn = make_parser_workload(),
+  make = make_parser_workload,
 }
 
 workloads[#workloads + 1] = {
   name = "markup_parse",
   warmup = 500,
   frames = 5000,
-  fn = make_markup_workload(),
+  make = make_markup_workload,
 }
 workloads[#workloads + 1] = {
   name = "raster_canvas_sextant",
   warmup = 2000,
   frames = 500,
-  fn = make_raster_workload("sextant"),
+  make = function() return make_raster_workload("sextant") end,
 }
 workloads[#workloads + 1] = {
   name = "raster_canvas_kgp",
   warmup = 2000,
   frames = 200,
-  fn = make_raster_workload("kgp"),
+  make = function() return make_raster_workload("kgp") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel",
   warmup = 3000,
   frames = 2000,
-  fn = make_chart_workload("pixel"),
+  make = function() return make_chart_workload("pixel") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_braille",
   warmup = 200,
   frames = 2000,
-  fn = make_chart_workload("braille"),
+  make = function() return make_chart_workload("braille") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_sextant",
   warmup = 3000,
   frames = 2000,
-  fn = make_chart_workload("sextant"),
+  make = function() return make_chart_workload("sextant") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_ascii",
   warmup = 10000,
   frames = 2000,
-  fn = make_chart_workload("ascii"),
+  make = function() return make_chart_workload("ascii") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_heatmap",
   warmup = 3000,
   frames = 2000,
-  fn = make_heatmap_workload(),
+  make = make_heatmap_workload,
 }
 workloads[#workloads + 1] = {
   name = "color_lerp_rgb",
   warmup = 1000,
   frames = 100000,
-  fn = make_lerp_rgb_workload(),
+  make = make_lerp_rgb_workload,
 }
 workloads[#workloads + 1] = {
   name = "color_lerp_oklab",
   warmup = 1000,
   frames = 100000,
-  fn = make_lerp_oklab_workload(),
+  make = make_lerp_oklab_workload,
 }
 workloads[#workloads + 1] = {
   name = "gradient_sample",
   warmup = 1000,
   frames = 100000,
-  fn = make_gradient_sample_workload(),
+  make = make_gradient_sample_workload,
 }
 workloads[#workloads + 1] = {
   name = "spring_step",
   warmup = 1000,
   frames = 100000,
-  fn = make_spring_step_workload(),
+  make = make_spring_step_workload,
 }
 
 local function make_buffer_string_workload(sample)
@@ -835,37 +835,37 @@ workloads[#workloads + 1] = {
   name = "buffer_set_string_ascii",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_string_workload(string.rep("HelloWorld", 8)),
+  make = function() return make_buffer_string_workload(string.rep("HelloWorld", 8)) end,
 }
 workloads[#workloads + 1] = {
   name = "buffer_set_string_cjk",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_string_workload(string.rep("中文测试", 10)),
+  make = function() return make_buffer_string_workload(string.rep("中文测试", 10)) end,
 }
 workloads[#workloads + 1] = {
   name = "buffer_set_bytes_ascii",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_bytes_workload(string.rep("HelloWorld", 8)),
+  make = function() return make_buffer_bytes_workload(string.rep("HelloWorld", 8)) end,
 }
 workloads[#workloads + 1] = {
   name = "buffer_set_bytes_cjk",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_bytes_workload(string.rep("中文测试", 10)),
+  make = function() return make_buffer_bytes_workload(string.rep("中文测试", 10)) end,
 }
 workloads[#workloads + 1] = {
   name = "outbuf_numbers",
   warmup = 10000,
   frames = 5000,
-  fn = make_outbuf_numbers_workload(),
+  make = make_outbuf_numbers_workload,
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel_640_area",
   warmup = 200,
   frames = 200,
-  fn = make_chart_640_workload(),
+  make = make_chart_640_workload,
 }
 
 -- Drives a real Layer 1 session; only the terminal is fake. Every step is due.
@@ -1146,14 +1146,14 @@ workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_text_layout_workload(),
+  make = make_layer1_text_layout_workload,
   max_alloc_kb = 128,
 }
 workloads[#workloads + 1] = {
   name = "layer1_events",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_events_workload(),
+  make = make_layer1_events_workload,
   max_alloc_kb = 128,
 }
 
@@ -1161,7 +1161,7 @@ workloads[#workloads + 1] = {
   name = "layer1_chart",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_chart_workload("kgp"),
+  make = function() return make_layer1_chart_workload("kgp") end,
   max_alloc_kb = 128,
 }
 
@@ -1169,7 +1169,7 @@ workloads[#workloads + 1] = {
   name = "layer1_widgets",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_widgets_workload(),
+  make = make_layer1_widgets_workload,
   max_alloc_kb = 128,
 }
 
@@ -1179,7 +1179,7 @@ workloads[#workloads + 1] = {
   frames = 5000,
   -- So many branches take a while to be compiled, and the traces count as memory.
   post_warmup = 6000,
-  fn = make_layer1_new_widgets_workload(),
+  make = make_layer1_new_widgets_workload,
   max_alloc_kb = 128,
 }
 
@@ -1187,16 +1187,41 @@ workloads[#workloads + 1] = {
   name = "layer1_terminal_repl",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_terminal_repl_workload(),
+  make = make_layer1_terminal_repl_workload,
   max_alloc_kb = 128,
 }
 
-local audit_ok, audit_err = xpcall(function()
+-- Each workload gets a process of its own, like an app. LuaJIT never forgives code that it
+-- has given up on, so that in one process the earlier workloads decide how well, and when,
+-- the later ones are compiled.
+--   luajit tests/bench_audit.lua [name]   runs only the workloads whose name contains `name`
+--   luajit tests/bench_audit.lua --one name   runs one workload in this process
+if arg[1] ~= "--one" then
+  local function quote(text) return "'" .. text:gsub("'", "'\\''") .. "'" end
+  local luajit = quote(arg[-1] or "luajit") .. " " .. quote(arg[0]) .. " --one "
+  local ran, failed = 0, {}
   for i = 1, #workloads do
-    local w = workloads[i]
-    run_workload(w.name, w.warmup, w.frames, w.fn or w.make(), w.post_warmup, w.max_alloc_kb)
-    run_cleanups(shm_cleanups)
+    local name = workloads[i].name
+    if not arg[1] or name:find(arg[1], 1, true) then
+      ran = ran + 1
+      io.stdout:flush()
+      local status = os.execute(luajit .. quote(name))
+      if status ~= 0 and status ~= true then failed[#failed + 1] = name end
+    end
   end
+  check(ran > 0, "no such workload: " .. tostring(arg[1]))
+  check(#failed == 0, "failed workloads: " .. table.concat(failed, " "))
+  print("[PASS] tests/bench_audit.lua")
+  return true
+end
+
+local audit_ok, audit_err = xpcall(function()
+  local w = nil
+  for i = 1, #workloads do
+    if workloads[i].name == arg[2] then w = workloads[i] end
+  end
+  check(w, "no such workload: " .. tostring(arg[2]))
+  run_workload(w.name, w.warmup, w.frames, w.make(), w.post_warmup, w.max_alloc_kb)
 end, debug.traceback)
 
 collectgarbage("restart")
@@ -1210,5 +1235,4 @@ if not audit_ok then
   error(audit_err, 0)
 end
 check(#leaked == 0, "leaked shared memory: " .. table.concat(leaked, " "))
-print("[PASS] tests/bench_audit.lua")
 return true

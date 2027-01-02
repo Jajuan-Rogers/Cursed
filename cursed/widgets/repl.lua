@@ -18,6 +18,7 @@ local tonumber, tostring, type = tonumber, tostring, type
 local floor, max = math.floor, math.max
 local concat, insert, unpack = table.concat, table.insert, unpack
 local gethook, sethook, getinfo = debug.gethook, debug.sethook, debug.getinfo
+local debug_getmetatable, rawget = debug.getmetatable, rawget
 local byte, find, format, gmatch = string.byte, string.find, string.format, string.gmatch
 local gsub, match, rep, sub = string.gsub, string.match, string.rep, string.sub
 local decode_utf8, char_width, is_combining = cell.decode_utf8, cell.char_width, cell.is_combining
@@ -592,12 +593,121 @@ end)
 
 -- Evaluation ------------------------------------------------------------------------
 
+-- One `a .. b .. c` is a single instruction. The hook can't interrupt it, and it can build
+-- hundreds of times the text that exists so far. Therefore, sandboxed code is compiled as
+-- `a ..K.. b ..K.. c`, where K is this value. It looks at each operand, from the right.
+local CONCAT = "__cursed_concat"
+local SMALL = 4096
+
+local function check_type(value)
+  local kind = type(value)
+  if kind == "string" or kind == "number" then return end
+  local mt = debug_getmetatable(value)
+  if type(mt) ~= "table" or rawget(mt, "__concat") == nil then
+    error("attempt to concatenate a " .. kind .. " value", 3)
+  end
+end
+
+local long_operand = {}
+function long_operand.__concat(left, operand)
+  local right, text = operand[1], to_text(left)
+  if text == nil then check_type(left) end
+  if text and #text + #right > MAX_STRING then
+    abort = MEMORY
+    error(abort, 0)
+  end
+  return left .. right
+end
+
+local function check_operand(_, right)
+  local text = to_text(right)
+  if text == nil then check_type(right) end
+  if text == nil or #text <= SMALL then return right end
+  return setmetatable({ text }, long_operand)
+end
+jit.off(check_operand)
+jit.off(check_type)
+jit.off(long_operand.__concat)
+
+local concat_check = setmetatable({}, {
+  __concat = check_operand,
+  __metatable = false,
+})
+
+-- Returns the position after the string, comment or other token at `i`, and whether the
+-- token is `..`. `source` is known to be valid Lua.
+local function next_token(source, i)
+  local b = byte(source, i)
+  if b == 34 or b == 39 then -- quoted string
+    i = i + 1
+    local c = byte(source, i)
+    while c and c ~= b do
+      i = i + (c == 92 and 2 or 1)
+      c = byte(source, i)
+    end
+    return i + 1
+  end
+  local comment = b == 45 and byte(source, i + 1) == 45
+  if comment or b == 91 then
+    local level = match(source, "^%[(=*)%[", comment and i + 2 or i)
+    if level then
+      local _, last = find(source, "]" .. level .. "]", i + 2, true)
+      return (last or #source) + 1
+    end
+    if comment then return (find(source, "[\r\n]", i) or #source) + 1 end
+    return i + 1
+  end
+  if find(source, "^%.?%d", i) then -- number
+    local c = byte(source, i)
+    while c do
+      local sign = find(source, "^[eEpP][+-]", i)
+      if not sign and not find(source, "^[%w_.]", i) then break end
+      i = i + (sign and 2 or 1)
+      c = byte(source, i)
+    end
+    return i
+  end
+  if find(source, "^[%a_\128-\255]", i) then return (select(2, find(source, "^[%w_\128-\255]+", i))) + 1 end
+  if find(source, "^%.%.%.", i) then return i + 3 end
+  if find(source, "^%.%.", i) then return i + 2, true end
+  return i + 1
+end
+
+local function guard_concat(source)
+  if not find(source, "..", 1, true) then return source end
+  local parts, from, i, size = {}, 1, 1, #source
+  while i <= size do
+    local next_i, is_concat = next_token(source, i)
+    if is_concat then
+      parts[#parts + 1] = sub(source, from, next_i - 1)
+      parts[#parts + 1] = CONCAT .. ".. "
+      from = next_i
+    end
+    i = next_i
+  end
+  parts[#parts + 1] = sub(source, from)
+  return concat(parts)
+end
+
+local function compile_sandboxed(source)
+  local chunk, err = loadstring(source, "=repl", "t")
+  if not chunk then return nil, err end
+  if find(source, CONCAT, 1, true) then return nil, CONCAT .. " is reserved" end
+  chunk, err = loadstring("local " .. CONCAT .. " = ... return function(...) "
+    .. guard_concat(source) .. "\nend", "=repl", "t")
+  if not chunk then return nil, err end
+  return chunk(concat_check)
+end
+
+local function load_text(source) return loadstring(source, "=repl", "t") end
+
 local function compile(self, line)
   if #line > MAX_SOURCE then return nil, "the line is too long" end
   if self._sandbox and find(line, "[%z\27]") then return nil, "bytecode is not allowed" end
-  local chunk = loadstring("return " .. line, "=repl", "t")
+  local load = self._sandbox and compile_sandboxed or load_text
+  local chunk = load("return " .. line)
   if chunk then return chunk end
-  return loadstring(line, "=repl", "t")
+  return load(line)
 end
 
 local function eval_lua(self, line)
