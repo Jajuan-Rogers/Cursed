@@ -5,6 +5,7 @@ local bor = bit.bor
 
 local Block = require("cursed.widgets.block")
 local Layout = require("cursed.layout.layout")
+local app_error = require("cursed.core.app_error")
 local Options = require("cursed.core.options")
 local Rect = require("cursed.layout.rect")
 local Scratch = require("cursed.core.scratch")
@@ -34,11 +35,11 @@ end
 
 local function read_rect(rect)
   if type(rect) ~= "table" then
-    error("expected a rect, got " .. type(rect), 3)
+    app_error("expected a rect, got " .. type(rect))
   end
   local x, y, w, h = rect.x, rect.y, rect.width, rect.height
   if not (is_finite(x) and is_finite(y) and is_finite(w) and is_finite(h)) then
-    error("rect fields x, y, width and height must be finite numbers", 3)
+    app_error("rect fields x, y, width and height must be finite numbers")
   end
   x, y, w, h = to_coord(x), to_coord(y), to_coord(w), to_coord(h)
   if w < 0 then w = 0 end
@@ -49,7 +50,7 @@ end
 local function resolve_color(color)
   if color == nil then return 0 end
   local packed = palette.resolve(color)
-  if packed == nil then error("unknown color: " .. tostring(color), 3) end
+  if packed == nil then app_error("unknown color: " .. tostring(color)) end
   return packed
 end
 
@@ -76,13 +77,13 @@ function DrawContext.new()
   local scratch = Rect.new(0, 0, 0, 0)
 
   local function check_live()
-    if S.frame == nil then error("g can only be used inside draw(g)", 3) end
+    if S.frame == nil then app_error("g can only be used inside draw(g)") end
   end
 
   local function take_rect(x, y, w, h)
     if rect_used >= rect_cap then
       if rect_cap >= MAX_RECTS then
-        error("draw used more than " .. MAX_RECTS .. " rects in one frame", 3)
+        app_error("draw used more than " .. MAX_RECTS .. " rects in one frame")
       end
       for i = rect_cap + 1, rect_cap * 2 do rects[i] = Rect.new(0, 0, 0, 0) end
       rect_cap = rect_cap * 2
@@ -114,7 +115,7 @@ function DrawContext.new()
       return
     end
     local flag = Options.ATTRS[name]
-    if flag == nil then error("unknown attr: " .. tostring(name), 2) end
+    if flag == nil then app_error("unknown attr: " .. tostring(name)) end
     S.attrs = bor(S.attrs, flag)
   end
 
@@ -123,7 +124,7 @@ function DrawContext.new()
   function g.decimals(n)
     check_live()
     if type(n) ~= "number" or not (n >= 0 and n <= 6) or n ~= math.floor(n) then
-      error("g.decimals expects an integer from 0 to 6", 2)
+      app_error("g.decimals expects an integer from 0 to 6")
     end
     S.decimals = n
   end
@@ -133,7 +134,7 @@ function DrawContext.new()
   local function apply_size(slot, size)
     if type(size) == "number" then
       if not is_finite(size) or size < 0 then
-        error("split sizes must be finite and not negative", 4)
+        app_error("split sizes must be finite and not negative")
       end
       slot.kind = "length"
       slot.value = to_coord(size)
@@ -151,8 +152,8 @@ function DrawContext.new()
       end
     end
     if parsed == nil then
-      error("invalid split size: " .. tostring(size)
-        .. " (expected a cell count, \"*\", \"2*\" or \"30%\")", 4)
+      app_error("invalid split size: " .. tostring(size)
+        .. " (expected a cell count, \"*\", \"2*\" or \"30%\")")
     end
     slot.kind = parsed.kind
     slot.value = parsed.value
@@ -160,14 +161,14 @@ function DrawContext.new()
   end
 
   local function split(direction, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
-    if S.frame == nil then error("g can only be used inside draw(g)", 3) end
+    if S.frame == nil then app_error("g can only be used inside draw(g)") end
     local rect = g.area
     if type(a1) == "table" then
       rect = a1
       a1, a2, a3, a4, a5, a6, a7, a8, a9 = a2, a3, a4, a5, a6, a7, a8, a9, a10
     end
     local n
-    if a1 == nil then error("split needs at least one size", 3)
+    if a1 == nil then app_error("split needs at least one size")
     elseif a2 == nil then n = 1
     elseif a3 == nil then n = 2
     elseif a4 == nil then n = 3
@@ -176,7 +177,7 @@ function DrawContext.new()
     elseif a7 == nil then n = 6
     elseif a8 == nil then n = 7
     elseif a9 == nil then n = 8
-    else error("split supports at most 8 parts", 3) end
+    else app_error("split supports at most 8 parts") end
 
     local x, y, w, h = read_rect(rect)
     sizes[1], sizes[2], sizes[3], sizes[4] = a1, a2 or 0, a3 or 0, a4 or 0
@@ -241,7 +242,7 @@ function DrawContext.new()
     check_live()
     local x, y, w, h = read_rect(rect)
     if not is_finite(n) or n < 0 then
-      error("g.inset expects a finite margin that is not negative", 2)
+      app_error("g.inset expects a finite margin that is not negative")
     end
     n = to_coord(n)
     w, h = w - 2 * n, h - 2 * n
@@ -263,7 +264,7 @@ function DrawContext.new()
     elseif kind == "boolean" then
       out:append_text(value and "true" or "false")
     else
-      error("cannot draw a " .. kind .. " value as text", 4)
+      app_error("cannot draw a " .. kind .. " value as text")
     end
   end
 
@@ -377,7 +378,7 @@ function DrawContext.new()
     a9, a10, a11, a12, a13, a14, a15, a16)
     check_live()
     if not (is_finite(x) and is_finite(y)) then
-      error("g.print expects finite coordinates", 2)
+      app_error("g.print expects finite coordinates")
     end
     format(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16)
     write_rows(to_coord(x), to_coord(y), MAX_COORD, MAX_COORD)
@@ -422,7 +423,7 @@ function DrawContext.new()
     local kind = type(widget)
     if kind ~= "function" and (kind ~= "table" or (type(widget.render) ~= "function"
       and type(widget.render_stateful) ~= "function")) then
-      error("g.draw expects a widget", 2)
+      app_error("g.draw expects a widget")
     end
     local x, y, w, h = read_rect(rect)
     local right, bottom = x + w, y + h
@@ -472,10 +473,10 @@ function DrawContext.new()
   local function check_host(widget, body, name)
     if type(widget) ~= "table" or type(widget.begin) ~= "function"
       or type(widget.finish) ~= "function" then
-      error("g." .. name .. " expects a tui." .. name, 3)
+      app_error("g." .. name .. " expects a tui." .. name)
     end
     if type(body) ~= "function" then
-      error("g." .. name .. " expects a function that draws the content", 3)
+      app_error("g." .. name .. " expects a function that draws the content")
     end
   end
 
