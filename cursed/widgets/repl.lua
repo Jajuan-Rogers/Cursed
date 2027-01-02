@@ -692,7 +692,6 @@ end
 local function compile_sandboxed(source)
   local chunk, err = loadstring(source, "=repl", "t")
   if not chunk then return nil, err end
-  if find(source, CONCAT, 1, true) then return nil, CONCAT .. " is reserved" end
   chunk, err = loadstring("local " .. CONCAT .. " = ... return function(...) "
     .. guard_concat(source) .. "\nend", "=repl", "t")
   if not chunk then return nil, err end
@@ -704,6 +703,9 @@ local function load_text(source) return loadstring(source, "=repl", "t") end
 local function compile(self, line)
   if #line > MAX_SOURCE then return nil, "the line is too long" end
   if self._sandbox and find(line, "[%z\27]") then return nil, "bytecode is not allowed" end
+  if self._sandbox and find(line, CONCAT, 1, true) then
+    return nil, CONCAT .. " is reserved"
+  end
   local load = self._sandbox and compile_sandboxed or load_text
   local chunk = load("return " .. line)
   if chunk then return chunk end
