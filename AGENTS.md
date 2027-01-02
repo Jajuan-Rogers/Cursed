@@ -53,6 +53,7 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - C Shim: `csrc/media_shim.c`
 - LÖVE-style API: `cursed/{graphics,gui,keyboard,mouse,timer,window,event}.lua`, state in `cursed/core/draw_state.lua`
 - LuaLS types: `cursed/types/`. Every public function needs hover docs (`tests/test_hover_docs.lua`).
+- Guide: `docs/index.html` is made by `make docs` from `docs/src` (texts, examples, recorder). Run it after changing hover docs or `docs/src`; never edit the HTML. Gate: `tests/test_docs.lua`.
 - Gates: `luajit tests/run.lua` | `CI=true TERM=xterm-256color luajit tests/bench_audit.lua`
 
 ## 8. Token & Compute Discipline

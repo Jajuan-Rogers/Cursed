@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- Made by `make docs` from docs/src. Edit the files there, not this one.
+     Fonts: Atkinson Hyperlegible Next (Braille Institute of America) and JetBrains Mono (The JetBrains Mono
+     Project Authors), both under the SIL Open Font License 1.1, https://openfontlicense.org -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cursed</title>
+<meta name="description" content="The guide to Cursed: terminal apps in Lua that feel like LÖVE. Lessons, widgets, a cookbook and the whole reference.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23ff5ca8' d='M3 1h9v3H6v8h6v3H3z'/%3E%3Cpath fill='%234fe0f0' d='M9 6h4v4H9z'/%3E%3C/svg%3E">
+<script>
+document.documentElement.classList.add("js");
+try { var theme = localStorage.getItem("cursed-theme"); } catch (e) {}
+if (theme) document.documentElement.dataset.theme = theme;
+</script>
+<style>
+{{STYLE}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+  <button type="button" class="icon menu" aria-label="Pages" aria-expanded="false" aria-controls="nav"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
+  <a class="brand" href="#welcome"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="a" d="M3 1h9v3H6v8h6v3H3z"/><path class="b" d="M9 6h4v4H9z"/></svg>Cursed <small>{{VERSION}}</small></a>
+  <button type="button" class="find"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg><span>Search the guide</span><kbd>/</kbd></button>
+  <button type="button" class="icon theme" aria-label="Switch between light and dark"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path class="half" d="M10 3.5a6.5 6.5 0 0 1 0 13z"/></svg></button>
+</header>
+<nav id="nav" aria-label="Pages">
+{{NAV}}
+</nav>
+<div class="shade"></div>
+<main id="main" tabindex="-1">
+{{ARTICLES}}
+</main>
+<dialog class="search" aria-label="Search the guide">
+  <input type="search" placeholder="A widget, a function, a question" aria-label="Search" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="results">
+  <ul id="results" role="listbox"></ul>
+  <p class="keys"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Enter</kbd> open <kbd>Esc</kbd> close</p>
+</dialog>
+<div class="popover" role="tooltip" hidden></div>
+<div class="say" aria-live="polite"></div>
+<script type="application/octet-stream" id="data">{{DATA}}</script>
+<script>
+{{SCRIPT}}
+</script>
+</body>
+</html>
