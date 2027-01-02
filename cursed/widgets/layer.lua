@@ -57,27 +57,41 @@ Layer.new = Options.guard(function(opts)
   }, Layer)
 end)
 
+-- The setters are for every frame. Options.guard is not: LuaJIT can't compile the return
+-- from a function that it began to compile inside of a pcall.
+local function checked(name, value, low, high)
+  if type(value) == "number" and value >= low and value <= high then return value end
+  local _, problem = pcall(Options.number, WHERE, name, value, low, high)
+  return app_error(problem)
+end
+
 -- nil keeps the current value.
-Layer.set_position = Options.guard(function(self, x, y)
-  self._x, self._y = coordinate("x", x, self._x), coordinate("y", y, self._y)
+function Layer:set_position(x, y)
+  if x ~= nil then x = floor(checked("x", x, -MAX_COORD, MAX_COORD)) else x = self._x end
+  if y ~= nil then y = floor(checked("y", y, -MAX_COORD, MAX_COORD)) else y = self._y end
+  self._x, self._y = x, y
   return self
-end)
+end
 
 -- nil is as large as what the layer is drawn on.
-Layer.set_size = Options.guard(function(self, width, height)
-  self._width, self._height = extent("width", width), extent("height", height)
+function Layer:set_size(width, height)
+  if width ~= nil then width = floor(checked("width", width, 0, MAX_COORD)) end
+  if height ~= nil then height = floor(checked("height", height, 0, MAX_COORD)) end
+  self._width, self._height = width, height
   return self
-end)
+end
 
-Layer.set_opacity = Options.guard(function(self, opacity)
-  self._opacity = opacity_of(opacity)
+function Layer:set_opacity(opacity)
+  if opacity == nil then opacity = 1 end
+  self._opacity = floor(checked("opacity", opacity, 0, 1) * Blend.OPAQUE + 0.5)
   return self
-end)
+end
 
-Layer.set_z = Options.guard(function(self, z)
-  self._z = z_of(z)
+function Layer:set_z(z)
+  if z ~= nil then z = checked("z", z, -MAX_Z, MAX_Z) end
+  self._z = z
   return self
-end)
+end
 
 function Layer:position() return self._x, self._y end
 function Layer:size() return self._width, self._height end

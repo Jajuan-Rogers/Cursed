@@ -432,6 +432,33 @@ tests["layers_check_their_options"] = function()
   end)
 end
 
+-- LuaJIT can begin to compile anywhere, so each setter is called first after other counts.
+tests["layer_setters_can_be_compiled_from_everywhere"] = function()
+  local traceerr = require("jit.vmdef").traceerr
+  local layer = tui.layer({ width = 3, height = 3 })
+  local setters = {
+    function(i) layer:set_opacity(i % 50 / 50) end,
+    function(i) layer:set_position(i % 9, 2) end,
+    function(i) layer:set_size(i % 9, 2) end,
+    function(i) layer:set_z(i % 9) end,
+  }
+  local problem
+  local function on_trace(what, _, _, _, code)
+    local text = what == "abort" and tostring(traceerr[code])
+    if text and text:find("NYI", 1, true) then problem = text end
+  end
+  jit.attach(on_trace, "trace")
+  for n = 1, #setters do
+    for first = 1, 40 do
+      jit.flush()
+      for i = 1, first do setters[n](i) end
+      for i = 1, 200 do setters[n](i) end
+    end
+  end
+  jit.attach(on_trace)
+  check_eq(problem, nil)
+end
+
 tests["layers_survive_odd_sizes_and_errors"] = function()
   for _, size in ipairs({ { 0, 0 }, { 1, 1 }, { 2, 2 }, { 200, 60 } }) do
     for _, at in ipairs({ -1e6, -1, 0, 1, 5, 1e6 }) do
