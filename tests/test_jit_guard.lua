@@ -15,10 +15,12 @@ if not jit.status() then
   return true
 end
 
-local function is_blacklisted(fn)
+local function header(fn)
   local op = bit.band(jitu.funcbc(fn, 0), 0xFF)
-  return vmdef.bcnames:sub(op * 6 + 1, op * 6 + 6) == "IFUNCF"
+  return (vmdef.bcnames:sub(op * 6 + 1, op * 6 + 6):gsub(" ", ""))
 end
+
+local function is_blacklisted(fn) return header(fn) == "IFUNCF" end
 
 local function upvalue(fn, wanted)
   for i = 1, 255 do
@@ -28,11 +30,20 @@ local function upvalue(fn, wanted)
   end
 end
 
--- Hot functions whose caller is interpreted are what LuaJIT gives up on.
 local function call_often(fn, ...)
   for _ = 1, 300000 do fn(...) end
 end
 jit.off(call_often)
+
+-- When LuaJIT gives up on a function by itself depends on its version and on what ran before.
+-- A function that gets hot while it is switched off ends up in the same state each time. The
+-- guard does not know about this jit.off, because it is not a Guard.off.
+local function blacklist(fn, ...)
+  jit.flush()
+  jit.off(fn)
+  call_often(fn, ...)
+  check(is_blacklisted(fn), "not blacklisted, but " .. header(fn))
+end
 
 local function nothing() end
 local function app_function() end
@@ -41,10 +52,9 @@ tui.guard_test = app_function
 
 local protected = upvalue(Scratch.protected_call, "call")
 check(type(protected) == "function", "scratch.lua has no `call`")
-call_often(Common.to_int, 1.5)
+blacklist(Common.to_int, 1.5)
 call_often(protected, nothing)
 call_often(app_function)
-check(is_blacklisted(Common.to_int), "a hot helper is blacklisted")
 check(is_blacklisted(protected), "jit.off shows as blacklisted")
 check(is_blacklisted(app_function), "jit.off shows as blacklisted in the app")
 
@@ -55,9 +65,7 @@ check(is_blacklisted(app_function), "functions of the app are left alone")
 tui.guard_test = nil
 
 -- The same by drawing frames.
-call_often(Common.to_int, 1.5)
-call_often(Common.to_int, 1.5)
-check(is_blacklisted(Common.to_int), "blacklisted again")
+blacklist(Common.to_int, 1.5)
 local renderer = tui.Renderer.new(10, 2, function(_, len) return len end)
 for _ = 1, 500 do renderer:draw({ cols = 10, rows = 2 }, nothing) end
 check(not is_blacklisted(Common.to_int), "the renderer lifts blacklisting")
