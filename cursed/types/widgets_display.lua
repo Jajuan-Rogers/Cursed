@@ -30,7 +30,7 @@
 ---@field max? number Full-size value, `0` or more. Default: largest value.
 ---@field direction? Cursed.BarDirection Default `"vertical"`.
 ---@field style? Cursed.Style Bar style.
----@field value_style? Cursed.Style Style of value text.
+---@field value_style? Cursed.Style Style of the bars, on top of `style`.
 ---@field label_style? Cursed.Style Style of bar captions.
 
 ---@alias Cursed.ProgressColumn "spinner"|"description"|"bar"|"percentage"|"count"|"speed"|"eta"

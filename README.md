@@ -6,6 +6,10 @@ Cursed is an immediate-mode terminal UI engine for LuaJIT 2.1 with a Ratatui-sty
 widget layer, direct cell-buffer rendering, Kitty Graphics Protocol (KGP) media,
 Unicode fallback blitters, and Braille 2x4 subpixel plotting.
 
+**[docs/index.html](docs/index.html) is the guide.** Open it in a browser: a first app in five
+steps, lessons, every widget with an example to try, a cookbook and the whole reference. It is one
+file and works offline.
+
 ## Requirements
 
 - LuaJIT 2.1 (`luajit`)
@@ -334,6 +338,12 @@ supported until 1.0.
   `Table`/`TableState`, `Gauge`, `Tabs`, `Layout`, `Constraint`, and `Rect`.
 - **Runtime & FFI:** `tui.run`, `Frame`, `Buffer`, `Renderer`, `Terminal`,
   `Capabilities`, `Parser`, and `Posix`.
+
+## The guide
+
+`make docs` writes `docs/index.html` from `docs/src`: the texts are in `content`, the examples in
+`examples`, and the reference comes from the hover docs in the code. The pictures are recordings of
+the examples, which it runs in a scripted terminal. Run it after changing one of them.
 
 ## Tests and benchmarks
 

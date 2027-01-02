@@ -33,7 +33,10 @@
 ---again.
 ---
 ---```lua
----function files.activated(self) open(self:selected().path) end
+---function files.activated(self)
+---  local row, node = self:selected()
+---  open(node.data.path)
+---end
 ---```
 ---@field activated? fun(self: Cursed.Tree)
 ---Replaces all nodes, resets selection and scroll, and returns `self`.

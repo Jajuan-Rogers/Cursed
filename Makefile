@@ -52,6 +52,10 @@ check-asan: csrc/media_shim.c csrc/media_limits.h $(SHIM_TARGET)
 	done
 	rm -f $(ASAN_SHIM)
 
+# Runs the examples in docs/src and writes the guide, docs/index.html. Needs Python 3 and the shim.
+docs: $(SHIM_TARGET)
+	python3 docs/src/build.py
+
 dump_abi: tools/dump_abi.c csrc/media_limits.h
 	$(CC) -O2 -Wall -Wextra -Werror -o $@ $<
 
@@ -72,4 +76,4 @@ install: shim
 clean:
 	rm -f libmedia_shim.so libmedia_shim.dylib $(ASAN_SHIM) dump_abi
 
-.PHONY: all shim check-asan check-abi check-version install clean
+.PHONY: all shim docs check-asan check-abi check-version install clean

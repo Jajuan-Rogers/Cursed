@@ -45,3 +45,6 @@ libmedia_shim.dylib
 
 # ABI probe binary
 dump_abi
+
+# Python
+__pycache__/
