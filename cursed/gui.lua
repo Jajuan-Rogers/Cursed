@@ -154,23 +154,28 @@ end
 -- Input -------------------------------------------------------------------------------
 
 -- Calls `widget.changed` and `widget.activated`, which apps set.
-local function notify(widget, before, activated)
+-- `column` is that of a table whose cells can be selected.
+local function notify(widget, before, activated, column)
   if widget._value ~= nil and widget.changed ~= nil then
     local now = widget:_value()
     if now ~= before then
       -- The value of a text box is a number that counts its changes: joining its lines for
       -- each key would be slow.
-      if widget._changed_value then now = widget:_changed_value() end
-      widget.changed(widget, now)
+      local second
+      if widget._changed_value then now, second = widget:_changed_value() end
+      widget.changed(widget, now, second)
     end
   end
-  if activated and widget.activated ~= nil then widget.activated(widget, activated) end
+  if widget._notify ~= nil then widget:_notify() end
+  if (activated or column) and widget.activated ~= nil then
+    widget.activated(widget, activated or nil, column)
+  end
 end
 
 local function send_key(widget, key, mods)
   local before = widget._value and widget:_value()
-  local used, activated = widget:handle_key(key, mods)
-  if used then notify(widget, before, activated) end
+  local used, activated, column = widget:handle_key(key, mods)
+  if used then notify(widget, before, activated, column) end
   return used
 end
 
@@ -265,10 +270,10 @@ function Gui:pressed(x, y, button)
           self.chosen = widget
         end
         local before = widget._value and widget:_value()
-        local used, activated = widget:handle_mouse(lx, ly, button)
+        local used, activated, column = widget:handle_mouse(lx, ly, button)
         if used then
           self.grabbed, self.grabbed_entry = widget, i
-          notify(widget, before, activated)
+          notify(widget, before, activated, column)
           return true
         end
       end
