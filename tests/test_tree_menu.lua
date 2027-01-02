@@ -696,17 +696,12 @@ function tests.menu_limits_sanitize_edges_and_alloc()
   })
   alloc_menu:open(1)
   alloc_menu:handle_key("enter")
-  local function draw()
-    tree:render(alloc_frame, alloc_rect)
-    alloc_menu:render(alloc_frame, alloc_rect)
-  end
-  for _ = 1, 200 do draw() end
-  collectgarbage("collect")
-  collectgarbage("stop")
-  local before = collectgarbage("count")
-  for _ = 1, 200 do draw() end
-  local delta = collectgarbage("count") - before
-  collectgarbage("restart")
+  local delta = support.allocated_kb(function()
+    for _ = 1, 200 do
+      tree:render(alloc_frame, alloc_rect)
+      alloc_menu:render(alloc_frame, alloc_rect)
+    end
+  end)
   check(delta < 32, "alloc delta " .. tostring(delta))
 end
 

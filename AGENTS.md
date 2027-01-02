@@ -23,7 +23,9 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **Forbidden inside hot loops:** `pairs()`, `next()`, `string.format()`, `string.gsub()`, string concatenation in loops (`s = s .. x`), `table.concat()` on freshly allocated tables, `pcall()`, closures (`FNEW`), and `ffi.new()`. Prefer numeric `for` loops, integer arithmetic, `ffi.C` / `ffi.copy` / `ffi.fill`, and pre-allocated reusable C/Lua buffers (`uint8_t*`).
 - **Buffer reuse:** Reuse framebuffers, ANSI output buffers, RGBA pixel buffers, and layout result tables across frames; grow geometrically only when needed.
 - **Zero-copy media:** Stream KGP frames directly from reusable C-backed RGBA buffers (`t=s` when probed readable, `t=d` fallback). Never copy raw pixel data through Lua strings on the video hot path.
-- **Benchmark gate:** `CI=true TERM=xterm-256color luajit tests/bench_audit.lua` must exit `0` with **0 NYI aborts** and **≤ 128 KB GC delta**. Never loosen thresholds.
+- **Benchmark gate:** `CI=true TERM=xterm-256color luajit tests/bench_audit.lua` must exit `0` with **0 NYI aborts**, **≤ 128 KB GC delta**, every workload within its `MAX_US` frame time, and no drawing more than 2.5x slower after other drawing than alone (`mixed`). Never loosen thresholds.
+- **Short loops:** A loop called from another loop must not usually run only once or twice. LuaJIT blacklists it for the rest of the process, with every loop around it (10x slower). Draw one or two items without the loop, like `aa_line_loop` in `raster_canvas.lua`. Gate: `tests/test_short_loops.lua`.
+- **Switching the JIT off:** Inside `cursed/`, use `Guard.off` (`cursed/core/jit_guard.lua`), never `jit.off`. The guard lifts blacklisting every 500 frames and would otherwise switch the function on again.
 
 ## 5. Robustness, Resource Safety & Adversarial Testing
 - **Terminal safety:** Every interactive path/demo must wrap execution in `xpcall` and guarantee full restoration (cooked `termios`, exit alt-screen, show cursor, disable mouse/Kitty keyboard modes, delete KGP images `d=A`) even on Lua errors, `SIGINT`, or `SIGTERM`.

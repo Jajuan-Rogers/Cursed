@@ -110,6 +110,35 @@ local function draw_ok(draw, cols, rows)
   return lines, term
 end
 
+-- KB that `spin` allocates after a first call to warm up. Traces that LuaJIT compiles late
+-- count as memory too, so a call during which that happened is measured again. Code that
+-- allocates does so each time.
+local function allocated_kb(spin)
+  local stops = 0
+  local function on_trace(what)
+    if what == "stop" then stops = stops + 1 end
+  end
+  spin()
+  jit.attach(on_trace, "trace")
+  local delta
+  for _ = 1, 4 do
+    collectgarbage("collect")
+    collectgarbage("stop")
+    stops = 0
+    local before = collectgarbage("count")
+    local ok, err = pcall(spin)
+    delta = collectgarbage("count") - before
+    collectgarbage("restart")
+    if not ok then
+      jit.attach(on_trace)
+      error(err, 0)
+    end
+    if stops == 0 then break end
+  end
+  jit.attach(on_trace)
+  return delta
+end
+
 local function count(text, needle)
   local n, pos = 0, 1
   while true do
@@ -178,6 +207,7 @@ return {
   run = run,
   draw_ok = draw_ok,
   count = count,
+  allocated_kb = allocated_kb,
   check_restored = check_restored,
   shm_segments = shm_segments,
   assert_no_injection = assert_no_injection,

@@ -1,5 +1,6 @@
 local ffi = require("ffi")
 local bit = require("bit")
+local Guard = require("cursed.core.jit_guard")
 
 local platform
 local os_name = ffi.os
@@ -310,7 +311,7 @@ local function fork_exec(slave, path, argv, envp, has_cwd, cwd, max_fd)
   c_execve(path, argv, envp)
   c_exit(127)
 end
-jit.off(fork_exec)
+Guard.off(fork_exec)
 
 local function set_flag(fd, get, set, flag)
   local flags = fcntl(fd, get)
@@ -524,7 +525,7 @@ local function pty_spawn(path, argv, envp, cwd, cols, rows)
   -- Keeps the strings alive until here.
   return pty, argv_storage and envp_storage and paths_storage and nil
 end
-jit.off(pty_spawn)
+Guard.off(pty_spawn)
 
 -- Bytes read, 0 when none are available, or -1 when the other side is closed.
 local function pty_read(fd, buf, count)

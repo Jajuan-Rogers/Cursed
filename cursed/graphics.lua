@@ -321,6 +321,13 @@ end
 -- Writes out.buf from `first` up to `len`. Returns the cell after the text.
 local function write_bytes(x, y, left, first, len, fg, max_width)
   local buffer, bytes, attrs, bg = S.buffer, out.buf, S.attrs, text_bg()
+  local count = len - first
+  if count < 3 and (count < 1 or bytes[first] ~= 10) and (count < 2 or bytes[first + 1] ~= 10) then
+    -- One or two bytes stay out of the loop, which LuaJIT would blacklist: see aa_line_loop
+    -- in raster_canvas.lua.
+    buffer:set_bytes(x, y, bytes, count, fg, bg, attrs, max_width, first)
+    return first, y
+  end
   local start = first
   for i = first, len - 1 do
     if bytes[i] == 10 then
@@ -335,6 +342,12 @@ end
 -- Columns of the bytes `first` up to `last` (exclusive).
 local function measure(first, last)
   local bytes, width, i = out.buf, 0, first
+  if i >= last then return 0 end
+  -- One or two characters stay out of the loop, see write_bytes.
+  local cp1, second = decode(bytes, i, last)
+  if second >= last then return char_width(cp1) end
+  local cp2, third = decode(bytes, second, last)
+  if third >= last then return char_width(cp1) + char_width(cp2) end
   while i < last do
     local b = bytes[i]
     if b >= 0x20 and b < 0x7F then
@@ -345,6 +358,16 @@ local function measure(first, last)
     end
   end
   return width
+end
+
+-- Prints the color and the text at `i` of a table. Returns where the next text goes.
+local function print_part(text, i, x, y, left)
+  local color = resolve_color("print", text[i])
+  out:reset()
+  append_value("print", text[i + 1])
+  local len = out.pos
+  local start, row = write_bytes(x, y, left, 0, len, color, nil)
+  return (row == y and x or left) + measure(start, len), row
 end
 
 ---Prints text with its first character at `x`, `y`.
@@ -370,16 +393,15 @@ function Graphics.print(text, x, y)
     write_bytes(x, y, x, 0, out.pos, S.fg, nil)
     return
   end
-  local left = x
-  for i = 1, #text - 1, 2 do
-    local color = resolve_color("print", text[i])
-    out:reset()
-    append_value("print", text[i + 1])
-    local len = out.pos
-    local start, row = write_bytes(x, y, left, 0, len, color, nil)
-    x = (row == y and x or left) + measure(start, len)
-    y = row
+  local left, count = x, #text
+  if count < 2 then return end
+  if count < 6 then
+    -- One or two parts stay out of the loop, see write_bytes.
+    x, y = print_part(text, 1, x, y, left)
+    if count > 3 then print_part(text, 3, x, y, left) end
+    return
   end
+  for i = 1, count - 1, 2 do x, y = print_part(text, i, x, y, left) end
 end
 
 -- Where the line that starts at `first` ends, where the next one starts, and its width.

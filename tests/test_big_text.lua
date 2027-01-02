@@ -221,14 +221,9 @@ function tests.zero_alloc()
   local frame = Frame.new({ buffer = Buffer.new(40, 20) })
   local bt = BigText.new({ text = "hello world" })
   local rect = { x = 1, y = 1, width = 40, height = 20 }
-  for i = 1, 200 do bt:render(frame, rect) end
-  collectgarbage("collect")
-  collectgarbage("stop")
-  local before = collectgarbage("count")
-  for i = 1, 200 do bt:render(frame, rect) end
-  local after = collectgarbage("count")
-  local delta = (after - before) * 1024
-  collectgarbage("restart")
+  local delta = 1024 * support.allocated_kb(function()
+    for _ = 1, 200 do bt:render(frame, rect) end
+  end)
   check(delta < 32768, "render allocates " .. delta .. " bytes")
 end
 

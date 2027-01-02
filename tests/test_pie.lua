@@ -294,13 +294,7 @@ function tests.zero_allocation()
         pie:set_value("a", 1)
       end
     end
-    spin()
-    collectgarbage("collect")
-    collectgarbage("stop")
-    local before = collectgarbage("count")
-    spin()
-    local delta = collectgarbage("count") - before
-    collectgarbage("restart")
+    local delta = support.allocated_kb(spin)
     check(delta < 32, mode .. " allocated " .. delta .. " KB")
     pie:close(manager)
     if manager then manager:cleanup() end
@@ -312,13 +306,7 @@ function tests.set_value_zero_allocation()
   local function spin()
     for i = 1, 200 do pie:set_value("a", i % 2 + 1) end
   end
-  spin()
-  collectgarbage("collect")
-  collectgarbage("stop")
-  local before = collectgarbage("count")
-  spin()
-  local delta = collectgarbage("count") - before
-  collectgarbage("restart")
+  local delta = support.allocated_kb(spin)
   check(delta < 32, "allocated " .. delta .. " KB")
 end
 

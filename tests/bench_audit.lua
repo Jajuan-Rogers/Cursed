@@ -23,6 +23,7 @@ local tui = require("cursed")
 
 local function check(condition, message)
   if not condition then error(message or "audit assertion failed", 2) end
+  return condition
 end
 
 local trace_starts = 0
@@ -104,6 +105,45 @@ local function reset_events()
   abort_list = {}
 end
 
+-- The most microseconds that a frame may take: 2.5 times the slowest of the CI machines (x64
+-- and ARM Linux, macOS) in January 2027. Loops that LuaJIT gives up on cost ten times more.
+-- Make the code faster instead of raising a limit.
+local MAX_US = {
+  full_stack_render = 170,
+  layout_and_canvas = 150,
+  blitter_halfblock = 77,
+  blitter_sextant = 930,
+  parser_feed = 3.5,
+  markup_parse = 3,
+  raster_canvas_sextant = 460,
+  raster_canvas_kgp = 1400,
+  chart_pixel = 570,
+  chart_braille = 730,
+  chart_sextant = 590,
+  chart_ascii = 350,
+  chart_heatmap = 150,
+  color_lerp_rgb = 0.1,
+  color_lerp_oklab = 0.4,
+  gradient_sample = 0.1,
+  spring_step = 0.1,
+  kgp_shm_diff = 2.7,
+  kgp_shm_diff_tmux = 6,
+  buffer_set_string_ascii = 0.8,
+  buffer_set_string_cjk = 28,
+  buffer_set_bytes_ascii = 0.8,
+  buffer_set_bytes_cjk = 56,
+  outbuf_numbers = 9.2,
+  chart_pixel_640_area = 4400,
+  layer1_text_layout = 110,
+  layer1_events = 76,
+  layer1_chart = 3600,
+  layer1_widgets = 120,
+  layer1_new_widgets = 460,
+  layer1_terminal_repl = 160,
+  love_graphics = 310,
+  love_gui = 220,
+}
+
 local MAX_GC_KB = 128
 -- A trace that LuaJIT compiles late is memory too, and some take 100 KB. Frames during which
 -- that happened are measured again. Code that leaks or allocates is over the limit each time.
@@ -137,13 +177,18 @@ local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
   for _ = 1, warmup do fn() end
   post_warmup = tonumber(post_warmup) or 0
   for _ = 1, post_warmup do fn() end
-  local elapsed, alloc_delta_kb, gc_delta
+  local max_us = check(MAX_US[name], name .. ": has no limit in MAX_US")
+  local elapsed, alloc_delta_kb, gc_delta = math.huge, nil, nil
   measuring = true
   for _ = 1, MAX_WINDOWS do
     local stops_before = trace_stops
-    elapsed, alloc_delta_kb, gc_delta = measure(frames, fn)
+    local window
+    window, alloc_delta_kb, gc_delta = measure(frames, fn)
+    -- Other processes can only make it slower, so the fastest measurement counts.
+    elapsed = math.min(elapsed, window)
+    local too_slow = elapsed * 1000000 / frames > max_us
     local too_large = gc_delta >= MAX_GC_KB or alloc_delta_kb > (max_alloc_kb or math.huge)
-    if not too_large or trace_stops == stops_before then break end
+    if not too_slow and (not too_large or trace_stops == stops_before) then break end
   end
   measuring = false
   local alloc_b_per_frame = alloc_delta_kb * 1024 / frames
@@ -166,12 +211,15 @@ local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
   end
   check(#nyi_list == 0, name .. ": hot path has NYI trace aborts")
   check(gc_delta < MAX_GC_KB, name .. ": GC delta too large: " .. tostring(gc_delta) .. "KB")
+  check(avg_us <= max_us, string.format("%s: too slow: %.2fus/frame, limit %gus",
+    name, avg_us, max_us))
   if max_alloc_kb then
     print(string.format("[AUDIT] %s: gc_stopped_alloc=%.1fKB limit=%dKB",
       name, alloc_delta_kb, max_alloc_kb))
     check(alloc_delta_kb <= max_alloc_kb, name .. ": GC-stopped allocation too large: "
       .. tostring(alloc_delta_kb) .. "KB")
   end
+  return avg_us
 end
 
 local function discard_write(ptr, len)
@@ -1296,37 +1344,99 @@ workloads[#workloads + 1] = {
   max_alloc_kb = 128,
 }
 
--- Each workload gets a process of its own, like an app. LuaJIT never forgives code that it
--- has given up on, so that in one process the earlier workloads decide how well, and when,
--- the later ones are compiled.
+-- An app that draws all kinds of things, one after the other, must draw each as fast as an
+-- app that draws nothing else. LuaJIT never forgives code that it has given up on, so this
+-- is where loops that it cannot always compile are found out.
+local MIXED = {
+  "raster_canvas_sextant", "raster_canvas_kgp", "chart_pixel", "chart_sextant", "chart_ascii",
+  "chart_braille", "full_stack_render", "layer1_text_layout", "love_graphics",
+}
+local MAX_MIXED_RATIO = 2.5
+
+local function find_workload(name)
+  for i = 1, #workloads do
+    if workloads[i].name == name then return workloads[i] end
+  end
+  error("no such workload: " .. tostring(name), 0)
+end
+
+-- `alone` has the time of each workload in a process of its own, on this machine.
+local function run_mixed(alone)
+  local guard = require("cursed.core.jit_guard")
+  local slow = {}
+  for i = 1, #MIXED do
+    local name = MIXED[i]
+    local draw = find_workload(name).make()
+    -- Some workloads draw without a renderer, which would do this.
+    local function fn()
+      guard.frame()
+      draw()
+    end
+    for _ = 1, 1500 do fn() end
+    local best = math.huge
+    for _ = 1, MAX_WINDOWS do
+      best = math.min(best, (measure(300, fn)) * 1000000 / 300)
+      if best <= alone[name] * MAX_MIXED_RATIO then break end
+    end
+    local ratio = best / alone[name]
+    print(string.format("[AUDIT] mixed %s: avg=%.2fus/frame alone=%.2fus ratio=%.2f limit=%.1f",
+      name, best, alone[name], ratio, MAX_MIXED_RATIO))
+    if ratio > MAX_MIXED_RATIO then slow[#slow + 1] = name end
+  end
+  check(#slow == 0, "slower after other drawing: " .. table.concat(slow, " "))
+end
+
+-- Each workload gets a process of its own, so that the earlier ones do not decide how well,
+-- and when, the later ones are compiled. `mixed` then runs some of them in one process.
 --   luajit tests/bench_audit.lua [name]   runs only the workloads whose name contains `name`
---   luajit tests/bench_audit.lua --one name   runs one workload in this process
+--   luajit tests/bench_audit.lua --one name [file]   runs one workload in this process, and
+--     adds its time to the file
 if arg[1] ~= "--one" then
   local function quote(text) return "'" .. text:gsub("'", "'\\''") .. "'" end
   local luajit = quote(arg[-1] or "luajit") .. " " .. quote(arg[0]) .. " --one "
+  local only = arg[1]
+  local mixed = not only or ("mixed"):find(only, 1, true) ~= nil
+  local needed = {}
+  for i = 1, mixed and #MIXED or 0 do needed[MIXED[i]] = true end
+  local times = os.tmpname()
   local ran, failed = 0, {}
+  local function run(name)
+    ran = ran + 1
+    io.stdout:flush()
+    local status = os.execute(luajit .. quote(name) .. " " .. quote(times))
+    if status ~= 0 and status ~= true then failed[#failed + 1] = name end
+  end
   for i = 1, #workloads do
     local name = workloads[i].name
-    if not arg[1] or name:find(arg[1], 1, true) then
-      ran = ran + 1
-      io.stdout:flush()
-      local status = os.execute(luajit .. quote(name))
-      if status ~= 0 and status ~= true then failed[#failed + 1] = name end
-    end
+    if not only or name:find(only, 1, true) or needed[name] then run(name) end
   end
-  check(ran > 0, "no such workload: " .. tostring(arg[1]))
+  if mixed then
+    if #failed == 0 then run("mixed") else print("[AUDIT] mixed: skipped after the failures") end
+  end
+  os.remove(times)
+  check(ran > 0, "no such workload: " .. tostring(only))
   check(#failed == 0, "failed workloads: " .. table.concat(failed, " "))
   print("[PASS] tests/bench_audit.lua")
   return true
 end
 
 local audit_ok, audit_err = xpcall(function()
-  local w = nil
-  for i = 1, #workloads do
-    if workloads[i].name == arg[2] then w = workloads[i] end
+  if arg[2] == "mixed" then
+    local alone = {}
+    for line in io.lines(check(arg[3], "mixed needs the file with the times")) do
+      local name, time = line:match("^(%S+) (%S+)$")
+      alone[name] = tonumber(time)
+    end
+    run_mixed(alone)
+    return
   end
-  check(w, "no such workload: " .. tostring(arg[2]))
-  run_workload(w.name, w.warmup, w.frames, w.make(), w.post_warmup, w.max_alloc_kb)
+  local w = find_workload(arg[2])
+  local avg_us = run_workload(w.name, w.warmup, w.frames, w.make(), w.post_warmup, w.max_alloc_kb)
+  if arg[3] then
+    local file = assert(io.open(arg[3], "a"))
+    file:write(w.name, " ", avg_us, "\n")
+    file:close()
+  end
 end, debug.traceback)
 
 collectgarbage("restart")

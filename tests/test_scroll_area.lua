@@ -426,20 +426,10 @@ function tests.zero_allocation()
   local child = function(f, r)
     f.buffer:fill(1, 1, r.width, r.height, 0, 0, 0, ".")
   end
-  -- Both times the same loop: another one would be compiled while it is measured, and
-  -- its traces count as memory.
-  local function render(count)
-    for _ = 1, count do area:render(frame, rect, child) end
-  end
-  render(200)
-  collectgarbage()
-  collectgarbage()
-  local before = collectgarbage("count")
-  collectgarbage("stop")
-  render(200)
-  collectgarbage("restart")
-  local after = collectgarbage("count")
-  check(after - before < 32, "allocation delta " .. (after - before) .. " KB")
+  local delta = support.allocated_kb(function()
+    for _ = 1, 200 do area:render(frame, rect, child) end
+  end)
+  check(delta < 32, "allocation delta " .. delta .. " KB")
 end
 
 support.run_tests("tests/test_scroll_area.lua", tests)

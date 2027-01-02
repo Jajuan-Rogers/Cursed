@@ -128,6 +128,8 @@ function BLOCK:inner(rect, out)
   return out
 end
 
+-- Both draw runs of one or two cells without the loop, which LuaJIT would blacklist: see
+-- aa_line_loop in raster_canvas.lua. set_cell skips what is outside of the buffer.
 local function draw_horizontal(buffer, x1, x2, y, glyph, fg, bg, attrs)
   local bw = buffer.width
   local bh = buffer.height
@@ -135,6 +137,11 @@ local function draw_horizontal(buffer, x1, x2, y, glyph, fg, bg, attrs)
   if x1 < 1 then x1 = 1 end
   if x2 > bw then x2 = bw end
   if x2 < x1 then return end
+  if x2 - x1 < 2 then
+    buffer:set_cell(x1, y, glyph, fg, bg, attrs, 1)
+    if x2 > x1 then buffer:set_cell(x2, y, glyph, fg, bg, attrs, 1) end
+    return
+  end
   for x = x1, x2 do
     buffer:set_cell(x, y, glyph, fg, bg, attrs, 1)
   end
@@ -147,6 +154,11 @@ local function draw_vertical(buffer, x, y1, y2, glyph, fg, bg, attrs)
   if y1 < 1 then y1 = 1 end
   if y2 > bh then y2 = bh end
   if y2 < y1 then return end
+  if y2 - y1 < 2 then
+    buffer:set_cell(x, y1, glyph, fg, bg, attrs, 1)
+    if y2 > y1 then buffer:set_cell(x, y2, glyph, fg, bg, attrs, 1) end
+    return
+  end
   for y = y1, y2 do
     buffer:set_cell(x, y, glyph, fg, bg, attrs, 1)
   end
@@ -178,13 +190,13 @@ function BLOCK:render(frame, rect)
       local glyph_bottom = bottom and self.bl or self.v
       if rh == 1 then
         local glyph = top and self.tl or self.v
-        draw_vertical(buffer, rx, ry, ry, glyph, bfg, bbg, battrs)
+        buffer:set_cell(rx, ry, glyph, bfg, bbg, battrs, 1)
       else
-        draw_vertical(buffer, rx, ry, ry, glyph_top, bfg, bbg, battrs)
+        buffer:set_cell(rx, ry, glyph_top, bfg, bbg, battrs, 1)
         if rh > 2 then
           draw_vertical(buffer, rx, ry + 1, ry + rh - 2, self.v, bfg, bbg, battrs)
         end
-        draw_vertical(buffer, rx, ry + rh - 1, ry + rh - 1, glyph_bottom, bfg, bbg, battrs)
+        buffer:set_cell(rx, ry + rh - 1, glyph_bottom, bfg, bbg, battrs, 1)
       end
     end
 
@@ -194,13 +206,13 @@ function BLOCK:render(frame, rect)
       local glyph_bottom = bottom and self.br or self.v
       if rh == 1 then
         local glyph = top and self.tr or self.v
-        draw_vertical(buffer, col, ry, ry, glyph, bfg, bbg, battrs)
+        buffer:set_cell(col, ry, glyph, bfg, bbg, battrs, 1)
       else
-        draw_vertical(buffer, col, ry, ry, glyph_top, bfg, bbg, battrs)
+        buffer:set_cell(col, ry, glyph_top, bfg, bbg, battrs, 1)
         if rh > 2 then
           draw_vertical(buffer, col, ry + 1, ry + rh - 2, self.v, bfg, bbg, battrs)
         end
-        draw_vertical(buffer, col, ry + rh - 1, ry + rh - 1, glyph_bottom, bfg, bbg, battrs)
+        buffer:set_cell(col, ry + rh - 1, glyph_bottom, bfg, bbg, battrs, 1)
       end
     end
 
