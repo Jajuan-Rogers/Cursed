@@ -25,6 +25,7 @@ local function collect_caps(opts, term)
       timeout_ms = cap_opts.timeout_ms or opts.capability_timeout_ms or 120,
       force_blitter = cap_opts.force_blitter or opts.blitter or "auto",
       tmux = cap_opts.tmux,
+      cursor = opts.inline ~= nil and opts.inline ~= false,
       term = cap_opts.term,
       colorterm = cap_opts.colorterm,
       write_fn = cap_opts.write_fn or opts.capability_write_fn,

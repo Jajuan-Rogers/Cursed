@@ -121,6 +121,15 @@ local function push_focus(self, target, focused)
   target[#target + 1] = ev
 end
 
+-- The row of the cursor, which Renderer asks for in inline mode.
+local function push_position(self, target, row)
+  local ev = alloc_event(self)
+  ev.type = "position"
+  ev.key, ev.char, ev.codepoint, ev.event_type = nil, nil, nil, nil
+  ev.kind, ev.button, ev.x, ev.y, ev.text = nil, nil, 1, row, nil
+  target[#target + 1] = ev
+end
+
 -- Pasted text, as one event. Control characters are gone, and "\n" ends each line.
 local function push_paste(self, target)
   local len = self._paste_len
@@ -227,6 +236,8 @@ function Parser.new()
     _paste_len = 0,
     _paste_match = 0,
     _paste_cr = false,
+    -- Whether answers to CSI 6 n are expected.
+    wants_position = false,
   }, Parser)
   return self
 end
@@ -727,6 +738,11 @@ function Parser:_handle_csi(target)
   elseif final == 81 then
     key = "f2"
   elseif final == 82 then
+    -- F3 has a modifier here, which is never 1. The cursor is in column 1.
+    if self.wants_position and np == 2 and p1 == 1 then
+      push_position(self, target, p0)
+      return
+    end
     key = "f3"
   elseif final == 83 then
     key = "f4"

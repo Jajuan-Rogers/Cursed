@@ -19,6 +19,12 @@ local ALT_SCREEN_EXIT = "\x1b[?1049l"
 local CURSOR_HIDE = "\x1b[?25l"
 local CURSOR_SHOW = "\x1b[?25h"
 local SGR_RESET = "\x1b[0m"
+local WRAP_ENABLE = "\x1b[?7h"
+local WRAP_DISABLE = "\x1b[?7l"
+local ERASE_BELOW = "\x1b[J"
+local CURSOR_SAVE = "\x1b7"
+local CURSOR_RESTORE = "\x1b8"
+local CURSOR_QUERY = "\x1b[6n"
 local STRING_TERMINATOR = "\x1b\\"
 local MOUSE_ENABLE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 local MOUSE_DISABLE = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
@@ -117,6 +123,23 @@ local function append_cursor_move(self, pos, row, col)
   pos = append_uint(self, pos, col)
   pos = append_byte(self, pos, 72)
   return pos
+end
+
+-- `\x1b[<n><final>`, or nothing for 0.
+local function append_move(self, pos, count, final)
+  if count <= 0 then return pos end
+  pos = append_literal(self, pos, "\x1b[")
+  if count > 1 then pos = append_uint(self, pos, count) end
+  return append_byte(self, pos, final)
+end
+
+-- Inline mode does not know its place on the screen, so moves are relative to the row the
+-- cursor is in. That stays right when the terminal scrolls.
+local function append_inline_move(self, pos, from_row, row, col)
+  pos = append_move(self, pos, row - from_row, 66)
+  pos = append_move(self, pos, from_row - row, 65)
+  if col == 1 then return append_byte(self, pos, 13) end
+  return append_move(self, pos, col, 71)
 end
 
 local function append_attr_param(self, pos, first, code)
@@ -314,6 +337,11 @@ function Renderer.new(a, b, c, d)
     -- true: entered here; false: known to be on the main screen; nil: unknown,
     -- because nothing has told this renderer which screen it is on.
     alt_screen_active = nil,
+    -- See enter_inline. Not ready: its rows have to be made or found again.
+    inline = false,
+    inline_ready = false,
+    inline_saved = false,
+    inline_clear = false,
     _output_desync = false,
   }, Renderer)
 
@@ -479,6 +507,7 @@ end
 
 function Renderer:invalidate()
   self.force_full = true
+  self.inline_ready = false
   self.cur_x = -1
   self.cur_y = -1
   if self.image_manager and self.image_manager.invalidate then
@@ -533,6 +562,94 @@ local function emit_now(self, text)
     return nil, err
   end
   return pos
+end
+
+-- Inline mode: the app has some rows below the prompt instead of the whole screen.
+--
+-- Between frames the cursor waits in the first column of the first of these rows. Terminals
+-- keep it with its text when they wrap lines anew, so after a resize everything from there on
+-- is the app's, whatever became of it. A frame clears it and makes room again.
+function Renderer:enter_inline(fresh_line)
+  self.inline = true
+  self.inline_ready = false
+  self.inline_saved = false
+  self.alt_screen_active = false
+  local manager = self.image_manager
+  if type(manager) == "table" then manager.inline = true end
+  -- Without wrapping, a glyph that is wider than expected can't push the cursor down a row.
+  return emit_now(self, (fresh_line and "\r\n" or "\r") .. WRAP_DISABLE)
+end
+
+-- Queues lines that are printed above an inline app with the next frame. They must be
+-- sanitized, each ends with CR LF. `long` tells that one of them may wrap.
+function Renderer:print_above(lines, long)
+  local above = self.above
+  if not above then
+    above = {}
+    self.above = above
+  end
+  above[#above + 1] = lines
+  self.above_long = self.above_long or long
+end
+
+-- What sets the text color, for lines of print_above.
+function Renderer:color_sequence(color)
+  local pos = append_literal(self, 0, "\x1b[")
+  pos = append_color_sgr(self, pos, true, true, color)
+  return ffi.string(self.out_buf, append_byte(self, pos, 109))
+end
+
+-- Starts a frame whose rows have moved or are not there yet. The cursor is at 1, 1 before and
+-- after, but that may be another place on the screen.
+local function begin_inline(self, pos)
+  pos = append_literal(self, pos, SYNC_BEGIN .. SGR_RESET)
+  self.cur_fg, self.cur_bg, self.cur_attrs = 0, 0, 0
+  -- After a failed write the cursor can be anywhere, but not its saved position.
+  if self._output_desync and self.inline_saved then pos = append_literal(self, pos, CURSOR_RESTORE) end
+  pos = append_byte(self, pos, 13)
+  local manager = self.image_manager
+  if manager and manager.invalidate then manager:invalidate() end
+  local above = self.above
+  if not self.inline_ready or above and self.above_long then
+    pos = append_literal(self, pos, ERASE_BELOW)
+  end
+  if above then
+    pos = append_literal(self, pos, WRAP_ENABLE)
+    for i = 1, #above do pos = append_literal(self, pos, above[i]) end
+    pos = append_literal(self, pos, WRAP_DISABLE)
+  end
+  for _ = 2, self.height do pos = append_byte(self, pos, 10) end
+  pos = append_move(self, pos, self.height - 1, 65)
+  pos = append_literal(self, pos, CURSOR_SAVE)
+  if self.mouse_enabled then pos = append_literal(self, pos, CURSOR_QUERY) end
+  return pos
+end
+
+-- The last row that shows something, or 0.
+local function last_row(buffer)
+  local words, width = buffer._u32, buffer.width
+  for y = buffer.height, 1, -1 do
+    local first = (y - 1) * width * 5
+    for u = first, first + width * 5 - 5, 5 do
+      if words[u] ~= 32 or words[u + 4] ~= 0 or rshift(words[u + 2], 16) ~= 0 then return y end
+    end
+  end
+  return 0
+end
+
+-- Leaves the last frame on the screen, or removes it, with the cursor below.
+local function leave_inline(self)
+  local pos = append_literal(self, 0, SGR_RESET)
+  if self._output_desync and self.inline_saved then pos = append_literal(self, pos, CURSOR_RESTORE) end
+  pos = append_byte(self, pos, 13)
+  if self.inline_ready and not self.inline_clear then
+    local last = last_row(self.prev)
+    pos = append_move(self, pos, last < self.height and last or last - 1, 66)
+    if last > 0 and last == self.height then pos = append_literal(self, pos, "\r\n") end
+  end
+  pos = append_literal(self, pos, ERASE_BELOW .. WRAP_ENABLE)
+  self.inline, self.inline_ready = false, false
+  return emit_now(self, ffi.string(self.out_buf, pos))
 end
 
 -- The main and alternate screens keep separate Kitty keyboard stacks, so a mode
@@ -786,7 +903,16 @@ end
 
 function Renderer:teardown()
   local last_err = nil
-  if self._output_desync then
+  local inline = self.inline
+  if inline and self.above then
+    -- The images would be drawn again in the wrong place.
+    local manager = self.image_manager
+    self.image_manager = nil
+    pcall(self.flush, self)
+    self.image_manager = manager
+  end
+  local desync = self._output_desync
+  if desync then
     -- A failed write may have stopped inside an escape sequence or a
     -- synchronized update. End both so the cleanup below is interpreted.
     pcall(emit_now, self, STRING_TERMINATOR .. SYNC_END)
@@ -794,7 +920,8 @@ function Renderer:teardown()
   end
   if self.image_manager then
     if type(self.image_manager.cleanup) == "function" then
-      local ok, sequence, cleanup_err = pcall(self.image_manager.cleanup, self.image_manager)
+      local ok, sequence, cleanup_err = pcall(self.image_manager.cleanup, self.image_manager,
+        nil, not self.inline_clear)
       if not ok then
         last_err = sequence
       elseif sequence and #sequence > 0 then
@@ -844,6 +971,12 @@ function Renderer:teardown()
   end
   if self.title_saved then
     local ok, pos, err = pcall(self.set_title, self, nil)
+    if not ok then last_err = pos elseif not pos then last_err = err end
+  end
+  if inline then
+    self._output_desync = desync
+    local ok, pos, err = pcall(leave_inline, self)
+    self._output_desync = false
     if not ok then last_err = pos elseif not pos then last_err = err end
   end
   local ok0, pos0, err0 = pcall(self.reset_style, self)
@@ -899,6 +1032,15 @@ function Renderer:flush()
     pos = append_literal(self, pos, STRING_TERMINATOR)
   end
 
+  local inline = self.inline
+  if inline then
+    if self.above or not self.inline_ready or self._output_desync then
+      pos = begin_inline(self, pos)
+      active, force = true, true
+    end
+    self.cur_x, self.cur_y = 1, 1
+  end
+
   local cur_x, cur_y = self.cur_x, self.cur_y
   local cur_fg, cur_bg, cur_attrs = self.cur_fg, self.cur_bg, self.cur_attrs
 
@@ -927,7 +1069,11 @@ function Renderer:flush()
           local cx = x + 1
           local cy = y + 1
           if cur_x ~= cx or cur_y ~= cy then
-            pos = append_cursor_move(self, pos, cy, cx)
+            if inline then
+              pos = append_inline_move(self, pos, cur_y, cy, cx)
+            else
+              pos = append_cursor_move(self, pos, cy, cx)
+            end
             cur_x = cx
             cur_y = cy
           end
@@ -1063,6 +1209,8 @@ function Renderer:flush()
     end
   end
 
+  if inline and active then pos = append_inline_move(self, pos, cur_y, 1, 1) end
+
   local manager = self.image_manager
   local deferred = manager and type(manager.commit) == "function"
     and type(manager.rollback) == "function"
@@ -1113,6 +1261,10 @@ function Renderer:flush()
 
   if deferred then manager:commit() end
   self._output_desync = false
+  if inline then
+    self.inline_ready, self.inline_saved = true, true
+    self.above, self.above_long = nil, nil
+  end
   self.cur_x = cur_x
   self.cur_y = cur_y
   self.cur_fg = cur_fg
