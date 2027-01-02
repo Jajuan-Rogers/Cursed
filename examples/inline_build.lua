@@ -47,6 +47,12 @@ local function draw_bar(x, y, width, part)
 end
 
 function tui.draw()
+  -- The last frame stays on the screen, so it has the result and no bars.
+  if done == #FILES then
+    tui.setColor("green")
+    tui.print(("Built %d files in %.1f s, %d warnings"):format(done, elapsed, warnings), 1, 1)
+    return
+  end
   local width = tui.getWidth()
   tui.setStyle("bold")
   tui.print(("%d of %d files, %d warnings, %.1f s"):format(done, #FILES, warnings, elapsed), 1, 1)
