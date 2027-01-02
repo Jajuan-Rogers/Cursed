@@ -84,7 +84,7 @@ local function find_member(class, name, seen)
   return found
 end
 
-local pipe = assert(io.popen("ls cursed/types/*.lua cursed/*.lua cursed/core/*.lua"))
+local pipe = assert(io.popen("ls cursed/types/*.lua cursed/*.lua cursed/core/*.lua cursed/lib/*.lua"))
 for path in pipe:lines() do read_file(path) end
 pipe:close()
 
@@ -122,7 +122,9 @@ local CURSED = class_of("Cursed")
 local MODULES = {
   graphics = "Cursed.Graphics", keyboard = "Cursed.Keyboard", mouse = "Cursed.Mouse",
   timer = "Cursed.Timer", window = "Cursed.Window", event = "Cursed.EventModule",
-  gui = "Cursed.GuiModule",
+  gui = "Cursed.GuiModule", str = "Cursed.StrModule", tbl = "Cursed.TblModule",
+  math = "Cursed.MathModule", date = "Cursed.DateModule", fs = "Cursed.FsModule",
+  json = "Cursed.JsonModule", process = "Cursed.ProcessModule",
 }
 for module_name, class_name in pairs(MODULES) do
   assert(classes[class_name], "no class " .. class_name)
@@ -175,7 +177,7 @@ local WIDGETS = {
   { "BigText", tui.big_text("") }, { "Scrollbar", tui.scrollbar({}) },
   { "ScrollArea", tui.scroll_area({}) }, { "Tree", tui.tree({}) }, { "Menu", tui.menu({}) },
   { "Modal", tui.modal({}) }, { "Layer", tui.layer({}) },
-  { "Textbox", tui.textbox({}) }, { "Pie", tui.pie({}) }, { "Repl", tui.repl({}) },
+  { "Calendar", tui.calendar({}) }, { "Textbox", tui.textbox({}) }, { "Pie", tui.pie({}) }, { "Repl", tui.repl({}) },
   { "Terminal", tui.terminal({ auto_start = false }) },
 }
 for i = 1, #WIDGETS do

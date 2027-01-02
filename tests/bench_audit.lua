@@ -113,6 +113,7 @@ local MAX_US = {
   layout_and_canvas = 150,
   blitter_halfblock = 77,
   blitter_sextant = 930,
+  blitter_octant = 1350,
   parser_feed = 3.5,
   markup_parse = 3,
   raster_canvas_sextant = 460,
@@ -135,6 +136,7 @@ local MAX_US = {
   outbuf_numbers = 9.2,
   chart_pixel_640_area = 4400,
   layer1_text_layout = 110,
+  layer1_selection = 1000,
   layer1_events = 76,
   layer1_chart = 3600,
   layer1_widgets = 120,
@@ -713,6 +715,12 @@ workloads[#workloads + 1] = {
   warmup = 200,
   frames = 5000,
   make = function() return make_blitter_workload("sextant") end,
+}
+workloads[#workloads + 1] = {
+  name = "blitter_octant",
+  warmup = 200,
+  frames = 5000,
+  make = function() return make_blitter_workload("octant") end,
 }
 workloads[#workloads + 1] = {
   name = "parser_feed",
@@ -1374,6 +1382,42 @@ local function make_layer1_new_widgets_workload()
   })
 end
 
+-- Widgets with something selected in them: marked rows, cells, days.
+local function make_layer1_selection_workload()
+  local items, rows = {}, {}
+  for i = 1, 100 do
+    items[i] = "file " .. i .. ".lua"
+    rows[i] = { "row " .. i, tostring(i * 7), i % 3 == 0 and "" or "ok" }
+  end
+  local list = tui.list({ items = items, multi_select = true, title = "Files", selected = 1 })
+  for i = 1, 100, 3 do list:mark(i) end
+  local cells = tui.table({ header = { "name", "size", "state" }, rows = rows, selection = "cell",
+    row_highlight_style = { bg = "#202040" }, column_highlight_style = { bg = "#202040" } })
+  local columns = tui.table({ header = { "a", "b" }, rows = rows, widths = { "*", 8 },
+    selection = "column", selected_column = 2 })
+  local calendar = tui.calendar({ selected = "2027-02-10", week_numbers = true, border = true,
+    marks = { "2027-02-03", "2027-02-17" } })
+  local ticks = 0
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      list:handle_key(ticks % 80 < 40 and "down" or "up")
+      cells:handle_key(ticks % 4 < 2 and "right" or "left")
+      cells:handle_key(ticks % 80 < 40 and "down" or "up")
+      columns:handle_wheel(0, ticks % 80 < 40 and -1 or 1)
+      calendar:handle_key(ticks % 10 < 5 and "right" or "left")
+    end,
+    draw = function(g)
+      local a, b, c, d = g.split_h("*", "*", "*", 25)
+      g.draw(list, a)
+      g.draw(cells, b)
+      g.draw(columns, c)
+      g.draw(calendar, d)
+    end,
+  })
+end
+
 -- What a full-screen program and a scrolling one write, fed to the screens directly: a
 -- child process would only add noise. The REPLs show output, history and a long input.
 local function make_layer1_terminal_repl_workload()
@@ -1413,6 +1457,13 @@ local function make_layer1_terminal_repl_workload()
   })
 end
 
+workloads[#workloads + 1] = {
+  name = "layer1_selection",
+  warmup = 3000,
+  frames = 5000,
+  make = make_layer1_selection_workload,
+  max_alloc_kb = 128,
+}
 workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,

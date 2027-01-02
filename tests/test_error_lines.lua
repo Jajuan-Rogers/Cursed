@@ -244,10 +244,35 @@ tests["modules"] = function()
   end)
 end
 
+tests["helpers"] = function()
+  check_lines("helpers", {
+    function() local _ = tui.str.split(nil) end,
+    function() local _ = tui.str.padEnd("a", "x") end,
+    function() local _ = tui.str.number("x") end,
+    function() local _ = tui.tbl.keys(nil) end,
+    function() local _ = tui.tbl.map({ 1 }, {}) end,
+    function() local _ = tui.tbl.range(1, 5, 0) end,
+    function() local _ = tui.math.clamp(1, "x", 2) end,
+    function() local _ = tui.math.sum({ "x" }) end,
+    function() local _ = tui.date.add("nope", 1) end,
+    function() local _ = tui.date.format("2027-01-01", "%Q") end,
+    function() local _ = tui.fs.read(nil) end,
+    function() local _ = tui.fs.configDirectory("../x") end,
+    function() local _ = tui.json.encode({ nothing }) end,
+    function() local _ = tui.json.encode({ { { 0 / 0 } } }) end,
+    function() local _ = tui.json.decode(nil) end,
+    function() local _ = tui.process.run("ls") end,
+    function() local _ = tui.process.run({ "ls" }, { nope = 1 }) end,
+    function() local _ = tui.class("X", {}) end,
+    function() tui.timer.after("x", nothing) end,
+    function() tui.timer.every(1) end,
+  })
+end
+
 tests["widgets"] = function()
   for _, name in ipairs({ "chart", "list", "table", "tabs", "paragraph", "gauge", "sparkline",
     "barchart", "canvas", "progress", "checkbox", "big_text", "scrollbar", "scroll_area", "tree",
-    "textbox", "menu", "modal", "layer", "pie", "terminal", "repl", "console" }) do
+    "textbox", "menu", "modal", "calendar", "layer", "pie", "terminal", "repl", "console" }) do
     check_line(name, function() local _ = tui[name]({ nope = 1 }) end)
   end
   local chart = tui.chart({ series = { { name = "a" }, { name = "h", kind = "heatmap" } } })
@@ -282,7 +307,16 @@ tests["widgets"] = function()
     function() tui.checkbox("a"):set_label({}) end,
     function() tui.list({ "a" }):select("x") end,
     function() tui.list({ "a" }):set_items(1) end,
+    function() tui.list({ "a" }):mark(1) end,
+    function() tui.list({ multi_select = true }):mark(1) end,
+    function() tui.list({ "a" }):mark_all() end,
     function() tui.table({}):set_rows(1) end,
+    function() tui.table({}):select_cell(1, 1) end,
+    function() tui.table({ selection = "cell" }):select_cell(0) end,
+    function() tui.calendar():select("x") end,
+    function() tui.calendar():mark("x") end,
+    function() tui.calendar():mark("2027-01-01", "nope") end,
+    function() tui.calendar():show_month("x") end,
     function() tui.tabs({ "a" }):set_titles(1) end,
     function() tui.paragraph("a"):set_text({ { { nope = 1 } } }) end,
     function() tui.barchart({ 1 }):set_bars({ "x" }) end,
