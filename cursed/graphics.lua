@@ -579,7 +579,9 @@ end
 
 -- A cell has 2 x 4 braille dots. `band(word, mask)` tells braille glyphs from others.
 local BRAILLE, BRAILLE_MASK = 0x0080A0E2, 0x00C0FCFF
-local DOTS = ffi.new("uint8_t[2][4]", { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } })
+-- By column and row. With two dimensions, DOTS[1] would be an object, which a trace that is
+-- left before it gets to the row has to create.
+local DOTS = ffi.new("uint8_t[8]", { 0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80 })
 
 -- Adds dots to a cell. They join those that are already there.
 local function put_dots(buffer, x, y, dots, fg, attrs)
@@ -595,7 +597,7 @@ end
 -- `px`, `py` count dots from 0. The center of cell 1, 1 is at 0.5, 1.5.
 local function put_dot(buffer, px, py, fg, attrs)
   local x, y = rshift(px, 1), rshift(py, 2)
-  put_dots(buffer, x + 1, y + 1, DOTS[band(px, 1)][band(py, 3)], fg, attrs)
+  put_dots(buffer, x + 1, y + 1, DOTS[band(px, 1) * 4 + band(py, 3)], fg, attrs)
 end
 
 local function to_dots(x, y) return (x - 1) * 2 + 0.5, (y - 1) * 4 + 1.5 end
@@ -795,8 +797,8 @@ end
 -- The dots of one row of a cell, from dot `first` to dot `last`, that are in the cell.
 local function row_dots(row, left, first, last)
   local dots = 0
-  if left >= first and left <= last then dots = DOTS[0][row] end
-  if left + 1 >= first and left + 1 <= last then dots = bor(dots, DOTS[1][row]) end
+  if left >= first and left <= last then dots = DOTS[row] end
+  if left + 1 >= first and left + 1 <= last then dots = bor(dots, DOTS[4 + row]) end
   return dots
 end
 
