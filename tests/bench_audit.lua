@@ -143,6 +143,7 @@ local MAX_US = {
   love_graphics = 310,
   love_gui = 220,
   love_layers = 400,
+  love_textbox = 400,
 }
 
 local MAX_GC_KB = 128
@@ -1127,6 +1128,27 @@ local function make_love_layers_workload()
   }, nil, 120, 36)
 end
 
+-- Two text boxes while someone types, selects and scrolls.
+local function make_love_textbox_workload()
+  local ticks = 0
+  local name = tui.textbox({ title = "Name", text = "J\195\169r\195\180me" })
+  local notes = tui.textbox({ multiline = true, title = "Notes",
+    text = ("The quick brown fox jumps over the lazy dog, \228\184\173\230\150\135. "):rep(4000)
+      .. ("\nshort"):rep(200) })
+  notes:set_cursor(1, 200)
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      notes:handle_wheel(0, ticks % 40 < 20 and -1 or 1)
+    end,
+    draw = function()
+      tui.graphics.draw(name, 1, 1, 40, 3)
+      tui.graphics.draw(notes, 1, 4, 120, 33)
+    end,
+  }, "\27[D\27[1;2D\27[1;2D", 120, 36)
+end
+
 -- Widgets that take input, with the lookups for the focus.
 local function make_love_gui_workload()
   local ticks = 0
@@ -1392,6 +1414,13 @@ workloads[#workloads + 1] = {
   warmup = 3000,
   frames = 5000,
   make = make_love_layers_workload,
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
+  name = "love_textbox",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_textbox_workload,
   max_alloc_kb = 128,
 }
 

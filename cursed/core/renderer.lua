@@ -4,6 +4,7 @@ local band, bor, bnot, rshift = bit.band, bit.bor, bit.bnot, bit.rshift
 
 local cell = require("cursed.core.cell")
 local Buffer = require("cursed.core.buffer")
+local base64 = require("cursed.kgp.base64")
 local Guard = require("cursed.core.jit_guard")
 local Rect = require("cursed.layout.rect")
 local Frame = require("cursed.core.frame")
@@ -25,6 +26,8 @@ local MOUSE_MOTION_ENABLE = "\x1b[?1003h"
 local MOUSE_MOTION_DISABLE = "\x1b[?1003l"
 local FOCUS_ENABLE = "\x1b[?1004h"
 local FOCUS_DISABLE = "\x1b[?1004l"
+local PASTE_ENABLE = "\x1b[?2004h"
+local PASTE_DISABLE = "\x1b[?2004l"
 -- Saving and restoring the title needs a terminal with a title stack. Others ignore it.
 local TITLE_SAVE = "\x1b[22;2t"
 local TITLE_RESTORE = "\x1b[23;2t"
@@ -616,6 +619,25 @@ function Renderer:disable_focus()
   return emit_now(self, FOCUS_DISABLE)
 end
 
+-- Marks pasted text, so that it arrives as one event and not as keys.
+function Renderer:enable_paste()
+  local pos, err = emit_now(self, PASTE_ENABLE)
+  if not pos then return nil, err end
+  self.paste_enabled = true
+  return pos
+end
+
+function Renderer:disable_paste()
+  self.paste_enabled = false
+  return emit_now(self, PASTE_DISABLE)
+end
+
+-- Puts text on the clipboard of the computer with the terminal. Terminals without OSC 52
+-- ignore it, and some ask the user first.
+function Renderer:set_clipboard(text)
+  return emit_now(self, "\x1b]52;c;" .. base64.encode(text) .. STRING_TERMINATOR)
+end
+
 -- `title` must not contain control characters. nil brings back the original title.
 function Renderer:set_title(title)
   if title == nil then
@@ -814,6 +836,10 @@ function Renderer:teardown()
   end
   if self.focus_enabled then
     local ok, pos, err = pcall(self.disable_focus, self)
+    if not ok then last_err = pos elseif not pos then last_err = err end
+  end
+  if self.paste_enabled then
+    local ok, pos, err = pcall(self.disable_paste, self)
     if not ok then last_err = pos elseif not pos then last_err = err end
   end
   if self.title_saved then

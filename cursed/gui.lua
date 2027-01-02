@@ -157,7 +157,12 @@ end
 local function notify(widget, before, activated)
   if widget._value ~= nil and widget.changed ~= nil then
     local now = widget:_value()
-    if now ~= before then widget.changed(widget, now) end
+    if now ~= before then
+      -- The value of a text box is a number that counts its changes: joining its lines for
+      -- each key would be slow.
+      if widget._changed_value then now = widget:_changed_value() end
+      widget.changed(widget, now)
+    end
   end
   if activated and widget.activated ~= nil then widget.activated(widget, activated) end
 end
@@ -195,6 +200,23 @@ function Gui:key(key, mods)
     return true
   end
   return false
+end
+
+-- Returns true if a widget took the pasted text. Nothing behind an open dialog gets it.
+function Gui:paste(text)
+  local at = self:focus_entry()
+  while at do
+    local widget = at.widget
+    if widget.handle_paste then
+      local before = widget._value and widget:_value()
+      if widget:handle_paste(text) then
+        notify(widget, before)
+        return true
+      end
+    end
+    at = at.container > 0 and self.entries[at.container] or nil
+  end
+  return self.modal ~= nil
 end
 
 -- Converts a screen cell to the coordinates that the widget was drawn with. Returns nil

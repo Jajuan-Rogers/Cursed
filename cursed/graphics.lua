@@ -101,7 +101,7 @@ local function resolve_color(name, color)
       S.blended = true
       return Blend.with_alpha(packed, alpha)
     end
-    fail(name, "a color table needs three or four numbers from 0 to 1")
+    fail(name, "a color table needs three numbers from 0 to 1, and may have an alpha")
   end
   local packed
   if kind == "string" and (#color == 9 or #color == 5) and color:byte(1) == 35 then

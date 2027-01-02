@@ -842,6 +842,17 @@ function Repl:handle_key(key, mods)
   return insert_text(self, key)
 end
 
+-- The input has one line, so line breaks become spaces.
+function Repl:handle_paste(text)
+  if type(text) ~= "string" then return false end
+  text = Sanitize.text((text:gsub("[\r\n\t]+", " ")))
+  local room = MAX_INPUT - #self._text
+  if #text > room then text = Sanitize.text(sub(text, 1, room)) end
+  local pos = self._pos
+  set_text(self, sub(self._text, 1, pos) .. text .. sub(self._text, pos + 1), pos + #text)
+  return true
+end
+
 function Repl:handle_wheel(_, dy)
   if not Options.is_finite(dy) then return false end
   return scroll_by(self, floor(dy * WHEEL_LINES))

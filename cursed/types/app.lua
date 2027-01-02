@@ -96,3 +96,7 @@
 ---
 ---Text was typed: one character.
 ---@field textinput? fun(text: string)
+---
+---Text was pasted that no widget took. Lines end with `"\n"`, and control characters are gone.
+---Without this callback, a paste arrives as keys.
+---@field pasted? fun(text: string)

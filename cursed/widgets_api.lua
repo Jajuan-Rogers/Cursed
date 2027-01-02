@@ -26,6 +26,7 @@ local Spinner = require("cursed.widgets.spinner")
 local Table = require("cursed.widgets.table")
 local Tabs = require("cursed.widgets.tabs")
 local Terminal = require("cursed.widgets.terminal")
+local Textbox = require("cursed.widgets.textbox")
 local Tree = require("cursed.widgets.tree")
 local palette = require("cursed.core.palette")
 
@@ -740,6 +741,13 @@ end)
 -- tui.checkbox("Label") or with options.
 ---@type fun(opts?: Cursed.CheckboxOpts|string|number): Cursed.Checkbox
 WidgetsApi.checkbox = Checkbox.new
+
+-- tui.textbox("text") or with options.
+---@param opts? Cursed.TextboxOptions|string
+---@return Cursed.Textbox
+function WidgetsApi.textbox(opts)
+  return Textbox.new(opts, WidgetsApi.block)
+end
 
 -- tui.big_text("12:34") or with options.
 ---@type fun(opts?: Cursed.BigTextOpts|string|number): Cursed.BigText

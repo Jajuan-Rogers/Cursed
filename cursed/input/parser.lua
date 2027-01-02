@@ -5,6 +5,9 @@ local bor = bit.bor
 local lshift = bit.lshift
 local rshift = bit.rshift
 
+local OutBuf = require("cursed.core.outbuf")
+local Sanitize = require("cursed.core.sanitize")
+
 local STATE_GROUND = 0
 local STATE_ESC = 1
 local STATE_CSI = 2
@@ -14,10 +17,19 @@ local STATE_OSC = 5
 local STATE_STRING = 6
 local STATE_CSI_IGNORE = 7
 local STATE_X10 = 8
+-- Between CSI 200~ and CSI 201~, see Renderer:enable_paste.
+local STATE_PASTE = 9
 
 local MAX_ACC = 64
 local MAX_STRING_LEN = 4096
 local INPUT_CAP = 4096
+-- The rest of a larger paste is dropped.
+local MAX_PASTE = 16777216
+local PASTE_CAP = 4096
+-- A buffer that grew larger than this is not kept.
+local PASTE_KEEP = 65536
+local PASTE_END = { [0] = 27, 91, 50, 48, 49, 126 }
+local PASTE_END_LEN = 6
 
 local ASCII = {}
 for i = 0, 127 do
@@ -41,6 +53,8 @@ Parser.STATE_OSC = STATE_OSC
 Parser.STATE_STRING = STATE_STRING
 Parser.STATE_CSI_IGNORE = STATE_CSI_IGNORE
 Parser.STATE_X10 = STATE_X10
+Parser.STATE_PASTE = STATE_PASTE
+Parser.MAX_PASTE = MAX_PASTE
 Parser.MAX_ACC = MAX_ACC
 Parser.MAX_STRING_LEN = MAX_STRING_LEN
 
@@ -70,6 +84,7 @@ local function push_key(self, target, key, ctrl, alt, shift, codepoint, char, su
   ev.button = nil
   ev.x = nil
   ev.y = nil
+  ev.text = nil
   local index = #target + 1
   target[index] = ev
   return index
@@ -90,6 +105,7 @@ local function push_mouse(self, target, kind, button, x, y, shift, alt, ctrl)
   ev.super = nil
   ev.event_type = nil
   ev.codepoint = nil
+  ev.text = nil
   local index = #target + 1
   target[index] = ev
   return index
@@ -101,8 +117,64 @@ local function push_focus(self, target, focused)
   ev.type = "focus"
   ev.focused = focused
   ev.key, ev.char, ev.codepoint, ev.event_type = nil, nil, nil, nil
+  ev.kind, ev.button, ev.x, ev.y, ev.text = nil, nil, nil, nil, nil
+  target[#target + 1] = ev
+end
+
+-- Pasted text, as one event. Control characters are gone, and "\n" ends each line.
+local function push_paste(self, target)
+  local len = self._paste_len
+  -- A paste that was cut off may end within a character, which is dropped here.
+  local out = OutBuf.new(len)
+  Sanitize.append_ptr(out, self._paste, len, true)
+  self._paste_len = 0
+  if self._paste_cap > PASTE_KEEP then
+    self._paste, self._paste_cap = ffi.new("uint8_t[?]", PASTE_CAP), PASTE_CAP
+  end
+  if out.pos == 0 then return end
+  local ev = alloc_event(self)
+  ev.type = "paste"
+  ev.text = out:get_string()
+  ev.key, ev.char, ev.codepoint, ev.event_type = nil, nil, nil, nil
   ev.kind, ev.button, ev.x, ev.y = nil, nil, nil, nil
   target[#target + 1] = ev
+end
+
+local function append_paste(self, byte)
+  local len = self._paste_len
+  local was_cr = self._paste_cr
+  self._paste_cr = byte == 13
+  -- Terminals send CR for the end of a line, as if Enter was pressed.
+  if byte == 13 then byte = 10 elseif byte == 10 and was_cr then return end
+  if len >= self._paste_cap then
+    if len >= MAX_PASTE then return end
+    local cap = self._paste_cap * 2
+    local buf = ffi.new("uint8_t[?]", cap)
+    ffi.copy(buf, self._paste, len)
+    self._paste, self._paste_cap = buf, cap
+  end
+  self._paste[len] = byte
+  self._paste_len = len + 1
+end
+
+-- Returns true when the paste has ended.
+local function feed_paste(self, byte)
+  local matched = self._paste_match
+  if byte == PASTE_END[matched] then
+    matched = matched + 1
+    self._paste_match = matched
+    return matched == PASTE_END_LEN
+  end
+  if matched > 0 then
+    self._paste_match = 0
+    for i = 0, matched - 1 do append_paste(self, PASTE_END[i]) end
+    if byte == 27 then
+      self._paste_match = 1
+      return false
+    end
+  end
+  append_paste(self, byte)
+  return false
 end
 
 local function encode_utf8(cp)
@@ -150,6 +222,11 @@ function Parser.new()
     _input_cap = INPUT_CAP,
     _pool = {},
     _pool_idx = 0,
+    _paste = ffi.new("uint8_t[?]", PASTE_CAP),
+    _paste_cap = PASTE_CAP,
+    _paste_len = 0,
+    _paste_match = 0,
+    _paste_cr = false,
   }, Parser)
   return self
 end
@@ -172,7 +249,23 @@ function Parser:reset()
   self.nparams = 0
   self.params_invalid = false
   self.event_code = 0
+  self._paste_len = 0
+  self._paste_match = 0
   return self
+end
+
+-- Whether a paste has begun and not ended.
+function Parser:has_pending_paste() return self.state == STATE_PASTE end
+
+-- Ends a paste whose end got lost, so that the keys work again.
+function Parser:flush_paste(out_events)
+  if self.state ~= STATE_PASTE then return 0 end
+  local target = out_events or self.events
+  local before = #target
+  if before == 0 then self._pool_idx = 0 end
+  self.state = STATE_GROUND
+  push_paste(self, target)
+  return #target - before, target
 end
 
 function Parser:has_pending_esc()
@@ -892,6 +985,11 @@ function Parser:feed(buf_or_str, len, out_events)
             -- X10 mouse report: CSI M followed by three raw bytes.
             self.state = STATE_X10
             self.acc_len = 0
+          elseif byte == 126 and self.acc_len == 3 and acc[0] == 50 and acc[1] == 48
+            and acc[2] == 48 then
+            self.state = STATE_PASTE
+            self.acc_len = 0
+            self._paste_len, self._paste_match, self._paste_cr = 0, 0, false
           else
             self:_handle_csi(target)
             self.state = STATE_GROUND
@@ -981,6 +1079,12 @@ function Parser:feed(buf_or_str, len, out_events)
           else
             self.string_len = next_len
           end
+        end
+
+      elseif state == STATE_PASTE then
+        if feed_paste(self, byte) then
+          self.state = STATE_GROUND
+          push_paste(self, target)
         end
 
       elseif state == STATE_SS3 then

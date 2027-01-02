@@ -62,6 +62,16 @@
 ---Text was typed: one character, with Shift and the keyboard layout applied.
 ---@field textinput? fun(text: string)
 ---
+---Called with text that was pasted, if no widget takes it. See `tui.textbox`.
+---
+---Lines end with `"\n"`, and control characters are gone. Without this callback, a paste
+---arrives as keys.
+---
+---```lua
+---function tui.pasted(text) input = input .. text end
+---```
+---@field pasted? fun(text: string)
+---
 ---A mouse button was pressed on a cell. `1` is left, `2` right, `3` middle.
 ---@field mousepressed? fun(x: integer, y: integer, button: integer, mods: Cursed.KeyMods)
 ---
@@ -194,6 +204,14 @@
 ---@field progress fun(options?: Cursed.ProgressOptions): Cursed.Progress
 
 ---@class Cursed
+---Creates a box for typing text, with one line or many.
+---
+---```lua
+---local name = tui.textbox({ placeholder = "Your name" })
+---local notes = tui.textbox({ multiline = true, title = "Notes" })
+---```
+---@field textbox fun(options?: Cursed.TextboxOptions|string): Cursed.Textbox
+---
 ---Creates a checkbox from a label or options.
 ---
 ---```lua

@@ -1,5 +1,5 @@
 ---@meta _
--- Checkbox and big text.
+-- Text box, checkbox and big text.
 
 ---@class (exact) Cursed.CheckboxOptions
 ---@field label? string|number Text after the box. Default `""`.
@@ -168,3 +168,173 @@ function BigText:measure() end
 
 ---@alias Cursed.CheckboxOpts Cursed.CheckboxOptions
 ---@alias Cursed.BigTextOpts Cursed.BigTextOptions
+
+---@class (exact) Cursed.TextboxOptions: Cursed.BlockOptions
+---@field text? string The text to start with.
+---@field placeholder? string Shown while the box is empty.
+---@field multiline? boolean Several lines: Enter starts a new one. Default `false`.
+---@field wrap? boolean Break long lines. Default `true`. Otherwise they scroll sideways.
+---@field password? boolean Show dots instead of the text. Default `false`.
+---@field max_length? integer The most characters that fit. Default: no limit.
+---@field read_only? boolean The text can be selected and not changed. Default `false`.
+---@field style? Cursed.Style Style of the text and the box.
+---@field selection_style? Cursed.Style Style of selected text. Default reverse.
+---@field placeholder_style? Cursed.Style Default dim.
+
+---A box for typing text. Created by `tui.textbox`, drawn by `tui.graphics.draw`.
+---
+---It handles the keyboard, the mouse and pasted text by itself while it has the focus:
+---
+---- Arrows, Home, End, PageUp and PageDown move. With Ctrl or Alt they move by words.
+---- Shift, or dragging the mouse, selects. A double click selects a word, a third the line.
+---- Ctrl+A selects all. Ctrl+Z and Ctrl+Y undo and redo.
+---- Ctrl+X cuts and Ctrl+V pastes. Ctrl+C copies, if `tui.run` has `ctrl_c_quits = false`.
+---- Ctrl+W, Ctrl+U and Ctrl+K delete a word, and up to the start or end of the line.
+---
+---```lua
+---local name = tui.textbox({ placeholder = "Your name" })
+---function name.activated(self) greet(self:text()) end
+---function tui.draw() tui.graphics.draw(name, 1, 1, 30, 1) end
+---```
+---@class Cursed.Textbox: Cursed.WidgetBase
+---
+---Set this to be told when the user changes the text.
+---
+---```lua
+---function search.changed(self, text) results = find_all(text) end
+---```
+---@field changed? fun(self: Cursed.Textbox, text: string)
+---
+---Set this to be told when the user presses Enter, or Ctrl+Enter or Alt+Enter in a box with
+---several lines.
+---
+---```lua
+---function search.activated(self) open_first(self:text()) end
+---```
+---@field activated? fun(self: Cursed.Textbox)
+local Textbox = {}
+
+---Returns the text. Lines end with `"\n"`.
+---@return string text
+---@nodiscard
+function Textbox:text() end
+
+---Replaces the text, puts the cursor at its end and returns `self`. This cannot be undone.
+---@param text? string
+---@return Cursed.Textbox textbox
+function Textbox:set_text(text) end
+
+---Removes the text and returns `self`.
+---@return Cursed.Textbox textbox
+function Textbox:clear() end
+
+---Puts text at the cursor, in place of the selection, and returns `self`.
+---@param text string
+---@return Cursed.Textbox textbox
+function Textbox:insert(text) end
+
+---Returns the selected text, or `nil`.
+---@return string? text
+---@nodiscard
+function Textbox:selected_text() end
+
+---Selects all text and returns `self`.
+---@return Cursed.Textbox textbox
+function Textbox:select_all() end
+
+---Copies the selected text. Returns `false` if nothing is selected.
+---
+---The terminal also puts it on the clipboard of the computer, if it lets programs do that.
+---A password is never copied.
+---@return boolean copied
+function Textbox:copy() end
+
+---Copies the selected text and deletes it. Returns `false` if nothing is selected.
+---@return boolean cut
+function Textbox:cut() end
+
+---Takes back the last change. Returns `false` if there is none.
+---@return boolean changed
+function Textbox:undo() end
+
+---Makes the change again that `undo` took back. Returns `false` if there is none.
+---@return boolean changed
+function Textbox:redo() end
+
+---Returns where the cursor is, both from `1`.
+---@return integer line
+---@return integer column Counts characters.
+---@nodiscard
+function Textbox:cursor() end
+
+---Moves the cursor and returns `self`.
+---@param line integer
+---@param column integer Counts characters, from `1`.
+---@return Cursed.Textbox textbox
+function Textbox:set_cursor(line, column) end
+
+---Returns the number of characters. The end of a line counts as one.
+---@return integer characters
+---@nodiscard
+function Textbox:length() end
+
+---Returns the number of lines, `1` or more.
+---@return integer lines
+---@nodiscard
+function Textbox:line_count() end
+
+---Sets what is shown while the box is empty and returns `self`.
+---@param text? string
+---@return Cursed.Textbox textbox
+function Textbox:set_placeholder(text) end
+
+---Sets whether the user cannot change the text and returns `self`.
+---@param read_only? boolean Default `true`.
+---@return Cursed.Textbox textbox
+function Textbox:set_read_only(read_only) end
+
+---Returns whether the user cannot change the text.
+---@return boolean read_only
+---@nodiscard
+function Textbox:is_read_only() end
+
+---Shows or hides the cursor and returns `self`. `tui.graphics.draw` does this for you.
+---@param focused boolean
+---@return Cursed.Textbox textbox
+function Textbox:set_focused(focused) end
+
+---Returns whether it has the keyboard focus.
+---@return boolean focused
+---@nodiscard
+function Textbox:is_focused() end
+
+---Handles a key. Only needed with `tui.run({ ... })`.
+---@param key Cursed.Key
+---@param modifiers? Cursed.KeyMods
+---@return boolean used
+---@return boolean? finished Whether Enter was pressed to finish.
+function Textbox:handle_key(key, modifiers) end
+
+---Puts pasted text in place of the selection. Only needed with `tui.run({ ... })`.
+---@param text string
+---@return boolean used
+function Textbox:handle_paste(text) end
+
+---Handles a click. Only needed with `tui.run({ ... })`.
+---@param col number Screen column (1-based).
+---@param row number Screen row (1-based).
+---@param button? Cursed.MouseButton
+---@return boolean used
+function Textbox:handle_mouse(col, row, button) end
+
+---Selects up to a cell while the mouse button is down.
+---@param col number Screen column (1-based).
+---@param row number Screen row (1-based).
+---@return boolean used
+function Textbox:handle_drag(col, row) end
+
+---Scrolls. Only needed with `tui.run({ ... })`.
+---@param delta_col number Not used.
+---@param delta_row number Positive is up.
+---@return boolean used
+function Textbox:handle_wheel(delta_col, delta_row) end

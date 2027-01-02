@@ -28,7 +28,8 @@
 
 ---A parsed input event. The table is pooled: copy what you keep.
 ---@class Cursed.Event
----@field type "key"|"mouse"
+---@field type "key"|"mouse"|"focus"|"paste"
+---@field text? string Pasted text (paste events only).
 ---@field key? Cursed.Key Key name (key events).
 ---@field char? string Typed text, if any (key events).
 ---@field codepoint? integer Unicode or Kitty key code (key events).
@@ -104,6 +105,7 @@ function Context:set_video(player) end
 ---@field target_fps? number Tick rate. Default `60`; `0` disables ticks.
 ---@field alt_screen? boolean Default `true`.
 ---@field mouse? boolean Default `true`.
+---@field paste? boolean Get pasted text as one event, not as keys. Default `false`.
 ---@field kitty_keyboard? boolean Default `true`.
 ---@field blitter? Cursed.Blitter Default `"auto"`.
 ---@field renderer? table

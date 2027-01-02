@@ -142,7 +142,7 @@ each_function(tui, function(name, value)
   end
 end)
 
-for _, name in ipairs({ "load", "update", "draw", "keypressed", "keyreleased", "textinput",
+for _, name in ipairs({ "load", "update", "draw", "keypressed", "keyreleased", "textinput", "pasted",
   "mousepressed", "mousereleased", "mousemoved", "wheelmoved", "resize", "focus" }) do
   check_function("callback tui." .. name, CURSED, name)
 end
@@ -174,7 +174,8 @@ local WIDGETS = {
   { "LogPane", tui.console({}) }, { "Checkbox", tui.checkbox("") },
   { "BigText", tui.big_text("") }, { "Scrollbar", tui.scrollbar({}) },
   { "ScrollArea", tui.scroll_area({}) }, { "Tree", tui.tree({}) }, { "Menu", tui.menu({}) },
-  { "Modal", tui.modal({}) }, { "Layer", tui.layer({}) }, { "Pie", tui.pie({}) }, { "Repl", tui.repl({}) },
+  { "Modal", tui.modal({}) }, { "Layer", tui.layer({}) },
+  { "Textbox", tui.textbox({}) }, { "Pie", tui.pie({}) }, { "Repl", tui.repl({}) },
   { "Terminal", tui.terminal({ auto_start = false }) },
 }
 for i = 1, #WIDGETS do

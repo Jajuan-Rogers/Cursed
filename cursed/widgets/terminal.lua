@@ -352,6 +352,16 @@ function Terminal:handle_key(key, mods)
   return true
 end
 
+-- Passes a paste on to the program, marked as one if it asked for that.
+function Terminal:handle_paste(text)
+  if type(text) ~= "string" then return false end
+  text = Sanitize.text(text, true):gsub("\n", "\r")
+  if self._screen.bracketed_paste then text = "\27[200~" .. text .. "\27[201~" end
+  if not self:write(text) then return false end
+  self._screen:scroll_to_bottom()
+  return true
+end
+
 -- Full-screen programs have no scrollback and get arrow keys instead, as in xterm.
 function Terminal:handle_wheel(_, dy)
   if not Options.is_finite(dy) or dy == 0 then return false end

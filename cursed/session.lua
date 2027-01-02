@@ -23,11 +23,14 @@ Session.__index = Session
 local MAX_DT = 0.25
 local ESC_TIMEOUT_MS = 25
 local SLEEP_SLICE_MS = 50
+-- After this many seconds without input, a paste that has not ended is taken as it is.
+local PASTE_TIMEOUT = 2
 local SIGINT_EXIT = 130
 -- Terminals that do not report key releases repeat a held key instead. It counts as down
 -- until this long after the last report.
 local HOLD_FIRST, HOLD_REPEAT = 0.5, 0.12
 local FPS_WINDOW = 1
+local MAX_CLIPBOARD = 100000
 
 local function set_of(names)
   local set = {}
@@ -36,7 +39,7 @@ local function set_of(names)
 end
 
 local CALLBACKS = set_of([[load update draw keypressed keyreleased textinput mousepressed
-  mousereleased mousemoved wheelmoved resize focus quit]])
+  mousereleased mousemoved wheelmoved resize focus pasted quit]])
 
 local RAW_KEYS = set_of([[setup on_start on_event handle_event on_tick tick render
   cleanup on_cleanup next_timeout_ms animations video player]])
@@ -140,6 +143,7 @@ function Session.new(app, love)
     registered = {},
     context = DrawContext.new(),
     esc_since = nil,
+    paste_since = nil,
     next_frame = nil,
     last_update = nil,
     mouse_x = nil,
@@ -299,6 +303,7 @@ function Session:start()
     renderer:enable_mouse(self.wants_motion or app.mousemoved ~= nil)
   end
   if self.love or app.focus then renderer:enable_focus() end
+  renderer:enable_paste()
   renderer:hide_cursor()
 end
 
@@ -340,6 +345,13 @@ function Session:want_motion()
   local renderer = self.renderer
   if self.loaded and self.app.mouse ~= false and renderer and not renderer.mouse_motion then
     self.motion_pending = true
+  end
+end
+
+-- Longer text is not sent: terminals have limits, too.
+function Session:set_clipboard(text)
+  if self.loaded and not self.closed and #text <= MAX_CLIPBOARD and self.renderer.set_clipboard then
+    self.renderer:set_clipboard(text)
   end
 end
 
@@ -396,6 +408,25 @@ function Session:_dispatch_key(event)
   end
 end
 
+local TYPED_KEYS = { ["\n"] = "enter", ["\t"] = "tab" }
+
+-- A paste goes to the widget with the focus, else to the app. An app that only knows keys
+-- gets it as if it was typed.
+function Session:_dispatch_paste(text)
+  local app = self.app
+  if self.gui:paste(text) then return end
+  if app.pasted then return app.pasted(text) end
+  if not (app.keypressed or app.textinput) then return end
+  local mods = self.mods
+  mods.ctrl, mods.alt, mods.shift, mods.super, mods.is_repeat = false, false, false, false, false
+  for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    if not self.running then return end
+    local key = TYPED_KEYS[char] or char
+    if app.keypressed then app.keypressed(self.love and Keys.to_love(key) or key, mods) end
+    if app.textinput and self.running and key == char then app.textinput(char) end
+  end
+end
+
 function Session:_dispatch_mouse(event)
   local app, mods = self.app, self.mods
   local kind, x, y = event.kind, event.x, event.y
@@ -438,6 +469,10 @@ function Session:_dispatch_events()
       self:_dispatch_key(event)
     elseif event.type == "focus" then
       self:_dispatch_focus(event.focused)
+    elseif event.type == "paste" then
+      self:_dispatch_paste(event.text)
+      -- The pool of events would keep it.
+      event.text = nil
     else
       self:_dispatch_mouse(event)
     end
@@ -508,6 +543,10 @@ function Session:_timeout_ms(now)
     local esc = self.esc_timeout_ms - (now - self.esc_since) * 1000
     if timeout == nil or esc < timeout then timeout = esc end
   end
+  if self.paste_since then
+    local paste = (PASTE_TIMEOUT - (now - self.paste_since)) * 1000
+    if timeout == nil or paste < timeout then timeout = paste end
+  end
   if timeout == nil then return -1 end
   if timeout <= 0 then return 0 end
   return math.ceil(timeout)
@@ -529,6 +568,7 @@ function Session:step(now)
   if event == "input" then
     self.parser:feed(data, nil, self.events)
     self.esc_since = self.parser:has_pending_esc() and now or nil
+    self.paste_since = self.parser:has_pending_paste() and now or nil
   elseif event == "resize" then
     self.dirty = true
   elseif event == "signal" then
@@ -541,6 +581,10 @@ function Session:step(now)
   if self.esc_since and (now - self.esc_since) * 1000 >= self.esc_timeout_ms then
     self.parser:flush_pending_esc(self.events)
     self.esc_since = nil
+  end
+  if self.paste_since and now - self.paste_since >= PASTE_TIMEOUT then
+    self.parser:flush_paste(self.events)
+    self.paste_since = nil
   end
 
   self:_dispatch_events()

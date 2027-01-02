@@ -248,6 +248,13 @@ for height = 1, 4 do
   widget_case("block 3x" .. height, 3, height, function() return tui.Block.new({ title = "a" }) end)
 end
 widget_case("paragraph one letter", 3, 1, function() return tui.Paragraph.new({ text = "a", wrap = true }) end)
+for width = 1, 3 do
+  for _, text in ipairs({ "", "a", "ab\n\nc", "\228\184\173" }) do
+    widget_case("textbox " .. width .. " " .. #text, width, 3, function()
+      return tui.textbox({ multiline = true, text = text }):set_focused(true):select_all()
+    end)
+  end
+end
 widget_case("gauge 3x1", 3, 1, function() return tui.Gauge.new({ ratio = 0.4, label = "a" }) end)
 widget_case("sparkline 3x1", 3, 1, function() return tui.Sparkline.new({ data = { 1, 2, 3 }, max = 3 }) end)
 widget_case("barchart 3x2", 3, 2, function()

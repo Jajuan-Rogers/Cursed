@@ -20,6 +20,18 @@ function Parser:reset() end
 ---@return boolean
 function Parser:has_pending_esc() end
 
+---Returns whether pasted text has begun to arrive and not ended.
+---@return boolean
+function Parser:has_pending_paste() end
+
+---Ends a paste whose end did not arrive, so that keys work again.
+---
+---Call it when nothing came for a while. `tui.run` does that after two seconds.
+---@param out_events? table[] Where to add the event.
+---@return integer count
+---@return table[]? events
+function Parser:flush_paste(out_events) end
+
 ---Parses bytes.
 ---
 ---The events are only valid until the next call.
@@ -141,6 +153,22 @@ function Renderer:enable_focus() end
 ---@return integer? bytes
 ---@return string? err
 function Renderer:disable_focus() end
+
+---Lets pasted text arrive as one event, of the type `"paste"` with a `text`.
+---@return integer? bytes
+---@return string? err
+function Renderer:enable_paste() end
+
+---Lets pasted text arrive as keys again.
+---@return integer? bytes
+---@return string? err
+function Renderer:disable_paste() end
+
+---Puts text on the clipboard of the computer, if the terminal allows that.
+---@param text string
+---@return integer? bytes
+---@return string? err
+function Renderer:set_clipboard(text) end
 
 ---Sets the window title.
 ---
