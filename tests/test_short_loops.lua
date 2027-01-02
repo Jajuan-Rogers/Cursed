@@ -255,6 +255,39 @@ for width = 1, 3 do
     end)
   end
 end
+-- Images of one or two cells, and cells of one or two pixels.
+for size = 1, 3 do
+  for _, kind in ipairs({ "plain", "mixed", "holes" }) do
+    case("sixel " .. size .. " " .. kind, function()
+      local manager = require("cursed.sixel.manager").new({})
+      local renderer = tui.Renderer.new({ width = 80, height = 24, blitter = "sixel",
+        caps = { blitter = "sixel" }, image_manager = manager,
+        write_fn = function(_, len) return len end })
+      local screen = { cols = 80, rows = 24, xpixel = 80 * size, ypixel = 24 * size * 2 }
+      local pixels, ids = {}, {}
+      for i = 0, 1 do
+        local data = ffi.new("uint32_t[?]", 64)
+        for at = 0, 63 do
+          data[at] = kind == "plain" and 0xFF0000FF + i * 256 or 0xFF000000 + at * 77777 + i
+          if kind == "holes" and at % 3 == i then data[at] = 0x40FFFFFF * (at % 2) end
+        end
+        pixels[i] = data
+      end
+      for i = 1, 20 do ids[i] = manager:upload_rgba(pixels[0], size, size) end
+      local ticks = 0
+      return function()
+        ticks = ticks + 1
+        for i = 1, 20 do manager:update_rgba(ids[i], pixels[(ticks + i) % 2], size, size) end
+        renderer:draw(screen, function(frame)
+          for i = 1, 20 do
+            frame.buffer:set_string(i * 4, 3, ticks % 3 == 0 and "a" or " ", 0, 0, 0)
+            manager:place(ids[i], i * 4 - (ticks % 5 == 0 and 1 or 0), 3, size, size, { z = -1 })
+          end
+        end)
+      end
+    end)
+  end
+end
 widget_case("gauge 3x1", 3, 1, function() return tui.Gauge.new({ ratio = 0.4, label = "a" }) end)
 widget_case("sparkline 3x1", 3, 1, function() return tui.Sparkline.new({ data = { 1, 2, 3 }, max = 3 }) end)
 widget_case("barchart 3x2", 3, 2, function()

@@ -144,6 +144,10 @@ local MAX_US = {
   love_gui = 220,
   love_layers = 400,
   love_textbox = 400,
+  love_inline = 60,
+  sixel_still = 90,
+  sixel_graphic = 450,
+  sixel_photo = 30000,
 }
 
 local MAX_GC_KB = 128
@@ -1149,6 +1153,70 @@ local function make_love_textbox_workload()
   }, "\27[D\27[1;2D\27[1;2D", 120, 36)
 end
 
+-- A progress display below the prompt, with lines printed above it.
+local function make_love_inline_workload()
+  local ticks, old_print, print_above = 0, print, nil
+  local step = make_layer1_workload({
+    inline = 8,
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      if ticks % 10 == 0 then print_above("compiled another file") end
+    end,
+    draw = function()
+      tui.rectangle("line", 1, 1, 120, 8)
+      for i = 1, 6 do
+        tui.print("task", 3, i + 1)
+        tui.print(ticks * i % 1000, 12, i + 1)
+        tui.setColor("green")
+        tui.rectangle("fill", 20, i + 1, ticks * i % 90, 1)
+        tui.setColor()
+      end
+    end,
+  }, nil, 120, 36)
+  -- The one of the app, while the results of the benchmarks go to the old one.
+  print_above, print = print, old_print
+  return step
+end
+
+-- Sixel images of 320x240 pixels. `kind` is "still" with text that changes next to it,
+-- "graphic" for a few colors with a part that moves, or "photo" for new pixels in each frame.
+local function make_sixel_workload(kind)
+  local SixelManager = require("cursed.sixel.manager")
+  local manager = SixelManager.new({})
+  local renderer = tui.Renderer.new({ width = 80, height = 24, write_fn = discard_write,
+    image_manager = manager, blitter = "sixel", caps = { truecolor = true, blitter = "sixel" } })
+  local width, height, pictures = 320, 240, {}
+  for i = 0, 3 do
+    local data = ffi.new("uint32_t[?]", width * height)
+    for y = 0, height - 1 do
+      for x = 0, width - 1 do
+        local r, g, b = math.floor(x / 40) * 30, math.floor(y / 30) * 30, 90
+        if kind == "photo" then
+          r = math.floor(128 + 100 * math.sin(x / 50 + i))
+          g, b = math.floor(y * 255 / height), (x * 3 + y + i * 9) % 256
+        elseif math.abs(x - 40 - i * 60) < 12 and math.abs(y - 100) < 12 then
+          r, g, b = 255, 255, 0
+        end
+        data[y * width + x] = 0xFF000000 + b * 65536 + g * 256 + r
+      end
+    end
+    pictures[i] = data
+  end
+  local id = manager:upload_rgba(pictures[0], width, height)
+  local size = { cols = 80, rows = 24, xpixel = 640, ypixel = 384 }
+  local ticks, options = 0, {}
+  local function draw(frame)
+    frame.buffer:set_string(50 + ticks % 20, 3, "moving", 0, 0, 0)
+    manager:place(id, 2, 2, 40, 15, options)
+  end
+  return function()
+    ticks = ticks + 1
+    if kind ~= "still" then manager:update_rgba(id, pictures[ticks % 4], width, height) end
+    renderer:draw(size, draw)
+  end
+end
+
 -- Widgets that take input, with the lookups for the focus.
 local function make_love_gui_workload()
   local ticks = 0
@@ -1423,6 +1491,23 @@ workloads[#workloads + 1] = {
   make = make_love_textbox_workload,
   max_alloc_kb = 128,
 }
+
+workloads[#workloads + 1] = {
+  name = "love_inline",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_inline_workload,
+  max_alloc_kb = 1024,
+}
+for _, kind in ipairs({ "still", "graphic", "photo" }) do
+  workloads[#workloads + 1] = {
+    name = "sixel_" .. kind,
+    warmup = kind == "still" and 3000 or 200,
+    frames = kind == "still" and 5000 or 200,
+    make = function() return make_sixel_workload(kind) end,
+    max_alloc_kb = 128,
+  }
+end
 
 -- An app that draws all kinds of things, one after the other, must draw each as fast as an
 -- app that draws nothing else. LuaJIT never forgives code that it has given up on, so this

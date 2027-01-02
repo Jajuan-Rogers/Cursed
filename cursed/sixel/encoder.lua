@@ -44,7 +44,7 @@ local box_last = ffi.new("int32_t[256]")
 -- How much a box would gain from being cut, and the channel (bit shift) to cut it along.
 local box_score = ffi.new("double[256]")
 local box_shift = ffi.new("int32_t[256]")
-local levels = ffi.new("double[32]")
+local levels = ffi.new("double[256]")
 
 -- Exact colors, by open addressing. A key of 0 is free, since colors are stored opaque.
 local HASH = 1024
@@ -248,15 +248,53 @@ local function choose_colors(used, limit)
   return count
 end
 
--- Looked up once for each bin. Often that is the color of its own box, but not always.
-local function nearest(bin, count)
+-- The palette by green, with an entry far away at both ends.
+local sorted = ffi.new("int32_t[258]")
+local sorted_green = ffi.new("int32_t[258]")
+local FAR = 10000
+
+local function sort_palette(count)
+  sorted_green[0], sorted_green[count + 1] = -FAR, FAR
+  ffi.fill(levels, 256 * 8)
+  for i = 0, count - 1 do levels[pal_g[i]] = levels[pal_g[i]] + 1 end
+  local at = 1
+  for green = 0, 255 do
+    local here = levels[green]
+    levels[green] = at
+    at = at + here
+  end
+  for i = 0, count - 1 do
+    local green = pal_g[i]
+    local place = levels[green]
+    sorted[place], sorted_green[place] = i, green
+    levels[green] = place + 1
+  end
+end
+
+-- Looked up once for each bin. Often that is the color of its own box, but not always. Starts
+-- with the colors that have about the same green, and stops when no other can be nearer.
+local function nearest(bin)
   local r = band(bin, 31) * 8 + 4
   local g = band(rshift(bin, 5), 31) * 8 + 4
   local b = rshift(bin, 10) * 8 + 4
+  -- `levels` has the place after the last color with this green.
+  local above = levels[g]
+  local below = above - 1
   local best, best_distance = 0, math.huge
-  for i = 0, count - 1 do
-    local dr, dg, db = pal_r[i] - r, pal_g[i] - g, pal_b[i] - b
-    local distance = dr * dr * 2 + dg * dg * 4 + db * db
+  while true do
+    local down, up = g - sorted_green[below], sorted_green[above] - g
+    local dg, at = up, above
+    if down < up then
+      dg, at = down, below
+      below = below - 1
+    else
+      above = above + 1
+    end
+    local distance = dg * dg * 4
+    if distance >= best_distance or dg > 255 then break end
+    local i = sorted[at]
+    local dr, db = pal_r[i] - r, pal_b[i] - b
+    distance = distance + dr * dr * 2 + db * db
     if distance < best_distance then best, best_distance = i, distance end
   end
   lookup[bin] = best
@@ -275,7 +313,7 @@ local function index_dithered(pixels, stride, x0, y0, width, height, count)
       local r, g, b = band(color, 0xFF), band(rshift(color, 8), 0xFF), band(rshift(color, 16), 0xFF)
       local bin = bor(rshift(r, 3), lshift(rshift(g, 3), 5), lshift(rshift(b, 3), 10))
       index = lookup[bin]
-      if index == NO_COLOR then index = nearest(bin, count) end
+      if index == NO_COLOR then index = nearest(bin) end
       -- Plain areas stay plain, as the palette has their color.
       if abs(pal_r[index] - r) + abs(pal_g[index] - g) + abs(pal_b[index] - b) > CLOSE then
         -- Other patterns for the other channels, so that the hue averages out, too.
@@ -285,7 +323,7 @@ local function index_dithered(pixels, stride, x0, y0, width, height, count)
         g, b = min(255, max(0, g + offset)), min(255, max(0, b - offset))
         bin = bor(rshift(r, 3), lshift(rshift(g, 3), 5), lshift(rshift(b, 3), 10))
         index = lookup[bin]
-        if index == NO_COLOR then index = nearest(bin, count) end
+        if index == NO_COLOR then index = nearest(bin) end
       end
     end
     indexes[dest] = index
@@ -331,7 +369,7 @@ local function index_diffused(pixels, stride, x0, y0, width, height, count)
       b = min(255, max(0, band(rshift(color, 16), 0xFF) + b))
       local bin = bor(rshift(r, 3), lshift(rshift(g, 3), 5), lshift(rshift(b, 3), 10))
       index = lookup[bin]
-      if index == NO_COLOR then index = nearest(bin, count) end
+      if index == NO_COLOR then index = nearest(bin) end
       r, g, b = r - pal_r[index], g - pal_g[index], b - pal_b[index]
     else
       r, g, b = 0, 0, 0
@@ -527,6 +565,7 @@ function Encoder.prepare(pixels, stride, x, y, width, height, max_colors, still)
   local count = index_exact(pixels, stride, x, y, width, height, limit)
   if count then return count end
   count = choose_colors(count_colors(pixels, stride, x, y, width, height), limit)
+  sort_palette(count)
   if still then
     index_diffused(pixels, stride, x, y, width, height, count)
   else
