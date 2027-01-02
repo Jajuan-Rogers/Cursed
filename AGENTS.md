@@ -45,6 +45,7 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - Core: `cursed/core/{buffer,cell,renderer,console}.lua`
 - Input / Layout: `cursed/input/parser.lua`, `cursed/layout/layout.lua`
 - Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video}.lua`
+- Charts: `cursed/widgets/chart.lua` (API, render order), `cursed/widgets/chart/{raster,braille,ascii}.lua` (renderers), one file per chart type in `cursed/widgets/chart/kinds/`. To add a type, follow the top of `cursed/widgets/chart/kinds.lua`. Gate: `tests/test_chart_kinds.lua`.
 - C Shim: `csrc/media_shim.c`
 - LÖVE-style API: `cursed/{graphics,gui,keyboard,mouse,timer,window,event}.lua`, state in `cursed/core/draw_state.lua`
 - LuaLS types: `cursed/types/`. Every public function needs hover docs (`tests/test_hover_docs.lua`).
