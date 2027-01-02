@@ -1101,7 +1101,13 @@ function Graphics.draw(widget, x, y, width, height)
   end
   x, y, width, height = read_area("draw", x, y, width, height)
   target.x, target.y, target.width, target.height = x, y, width, height
-  if type(widget) == "table" then
+  local kind = type(widget)
+  if kind ~= "function" and (kind ~= "table" or (type(widget.render) ~= "function"
+    and type(widget.render_stateful) ~= "function")) then
+    fail("draw", "expected a widget, such as one made by tui.list, got "
+      .. (kind == "table" and "another table" or kind))
+  end
+  if kind == "table" then
     -- Programs in a terminal widget are read here.
     if widget.poll ~= nil then widget:poll() end
     if S.gui ~= nil then S.gui:add(widget, x, y, width, height) end

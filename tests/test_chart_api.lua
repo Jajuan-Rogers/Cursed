@@ -57,7 +57,7 @@ tests["defaults, order and drawing"] = function()
   check(chart:set("zeta", { 0, 5, 10 }, { 0, 1, 0 }) == chart, "set chains")
   chart:set("alpha", { 0.5, 0.2, 0.1 })
   chart:set("mid", { 1, 2 }, { 0, 0 })
-  for _, backend in ipairs({ "auto", "kgp", "pixel", "sextant", "halfblock", "braille", "ascii" }) do
+  for _, backend in ipairs({ "auto", "kgp", "pixel", "octant", "sextant", "halfblock", "braille", "ascii" }) do
     chart:set_backend(backend)
     local text = table.concat(draw_ok(function(g) g.draw(chart, g.area) end, 60, 20), "\n")
     check(text:find("Telemetry", 1, true) and text:find("time", 1, true)
@@ -164,7 +164,7 @@ tests["NaN and infinite samples leave gaps"] = function()
   for _, kind in ipairs({ "line", "area", "scatter", "step", "histogram" }) do
     local chart = line_chart({ series = { { name = "a", kind = kind } } })
     chart:set("a", { 1, NAN, 3, INF, 5, 6 }, { 1, 2, -INF, 4, NAN, 3 })
-    for _, backend in ipairs({ "sextant", "halfblock", "braille", "ascii" }) do
+    for _, backend in ipairs({ "octant", "sextant", "halfblock", "braille", "ascii" }) do
       chart:set_backend(backend)
       draw_ok(function(g) g.draw(chart, g.area) end, 40, 12)
       local raw = chart:raw()
@@ -247,7 +247,7 @@ tests["heatmaps stay under series declared before them"] = function()
     for c = 1, 128 do cells[r][c] = (r + c) % 2 end
   end
   chart:set_cells("heat", cells)
-  for _, backend in ipairs({ "pixel", "sextant", "halfblock", "braille", "ascii" }) do
+  for _, backend in ipairs({ "pixel", "octant", "sextant", "halfblock", "braille", "ascii" }) do
     chart:set_backend(backend)
     local found = 0
     draw_ok(function(g)

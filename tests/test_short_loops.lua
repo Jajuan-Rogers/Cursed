@@ -144,7 +144,7 @@ case("canvas short lines", function()
 end)
 
 -- Few samples make long segments, many make segments shorter than a pixel.
-for _, backend in ipairs({ "pixel", "sextant", "halfblock", "braille", "ascii" }) do
+for _, backend in ipairs({ "pixel", "octant", "sextant", "halfblock", "braille", "ascii" }) do
   for _, kind in ipairs({ "line", "area", "step", "scatter", "histogram" }) do
     for _, count in ipairs({ 8, 400 }) do
       case(("chart %s %s %d"):format(backend, kind, count), function()
@@ -228,8 +228,8 @@ graphics_case("circle fill 1", function(i) tui.circle("fill", i, 5, 1) end)
 graphics_case("circle line 1", function(i) tui.circle("line", i, 5, 1) end)
 graphics_case("polygon tiny", function(i) tui.polygon("fill", i, 5, i + 1, 5, i, 6) end)
 
--- fn() returns a widget, drawn CALLS times in rects of the size.
-local function widget_case(name, width, height, make)
+-- make() returns a widget, drawn CALLS times in rects of the size. If it `stays`, at one place.
+local function widget_case(name, width, height, make, stays)
   case(name, function()
     local frame = tui.Frame.new({ buffer = tui.Buffer.new(80, 24), area = tui.Rect.new(1, 1, 80, 24),
       cell_px = { w = 8, h = 16 }, blitter = "sextant" })
@@ -237,7 +237,7 @@ local function widget_case(name, width, height, make)
     local rect = tui.Rect.new(1, 1, width, height)
     return function()
       for i = 0, CALLS - 1 do
-        rect.x = i + 1
+        if not stays then rect.x = i + 1 end
         widget:render(frame, rect)
       end
     end
@@ -245,6 +245,20 @@ local function widget_case(name, width, height, make)
 end
 
 for height = 1, 4 do
+  for _, pixels in ipairs({ 1, 3, 8 }) do
+    case(("picture octant %d %d"):format(height, pixels), function()
+      local buffer, rect = tui.Buffer.new(80, 24), tui.Rect.new(1, 1, height, height)
+      local data = ffi.new("uint8_t[?]", pixels * pixels * 4)
+      for i = 0, pixels * pixels * 4 - 1 do data[i] = i * 77 % 256 end
+      local options, Blitter = { fit = "stretch" }, require("cursed.media.blitter")
+      return function()
+        for i = 0, CALLS - 1 do
+          rect.x = i + 1
+          Blitter.octant(buffer, rect, data, pixels, pixels, options)
+        end
+      end
+    end)
+  end
   widget_case("block 3x" .. height, 3, height, function() return tui.Block.new({ title = "a" }) end)
 end
 widget_case("paragraph one letter", 3, 1, function() return tui.Paragraph.new({ text = "a", wrap = true }) end)
@@ -294,6 +308,22 @@ widget_case("barchart 3x2", 3, 2, function()
   return tui.BarChart.new({ bars = { { label = "a", value = 2 } }, max = 3, bar_width = 1 })
 end)
 widget_case("list one item", 8, 1, function() return tui.List.new({ items = { { text = "a" } } }) end)
+for height = 1, 3 do
+  widget_case("marked list " .. height, 8, height, function()
+    return tui.list({ items = { "a", "b", "c" }, multi_select = true, marked = { 2 } })
+  end)
+  for _, selection in ipairs({ "row", "cell", "column" }) do
+    widget_case("table " .. selection .. " " .. height, 4, height, function()
+      return tui.table({ rows = { { "a", "b" }, { "c" } }, selection = selection,
+        selected_column = selection ~= "row" and 1 or nil })
+    end, true)
+  end
+end
+for size = 1, 8 do
+  widget_case("calendar " .. size, size, size, function()
+    return tui.calendar({ selected = "2027-02-01", week_numbers = size % 2 == 0 })
+  end)
+end
 widget_case("tabs one letter", 8, 1, function() return tui.Tabs.new({ titles = { "a", "b" }, selected = 1 }) end)
 
 if is_main and arg[1] == "--case" then

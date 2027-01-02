@@ -77,7 +77,7 @@ function DrawContext.new()
   local scratch = Rect.new(0, 0, 0, 0)
 
   local function check_live()
-    if S.frame == nil then app_error("g can only be used inside draw(g)") end
+    if S.frame == nil then app_error("g can only be used while draw(g) is running") end
   end
 
   local function take_rect(x, y, w, h)
@@ -134,7 +134,7 @@ function DrawContext.new()
   local function apply_size(slot, size)
     if type(size) == "number" then
       if not is_finite(size) or size < 0 then
-        app_error("split sizes must be finite and not negative")
+        app_error("a size must be a finite number of cells from 0, got " .. tostring(size))
       end
       slot.kind = "length"
       slot.value = to_coord(size)
@@ -152,8 +152,8 @@ function DrawContext.new()
       end
     end
     if parsed == nil then
-      app_error("invalid split size: " .. tostring(size)
-        .. " (expected a cell count, \"*\", \"2*\" or \"30%\")")
+      app_error("invalid size: " .. tostring(size)
+        .. " (expected a number of cells, \"*\", \"2*\" or \"30%\")")
     end
     slot.kind = parsed.kind
     slot.value = parsed.value
@@ -161,14 +161,14 @@ function DrawContext.new()
   end
 
   local function split(direction, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
-    if S.frame == nil then app_error("g can only be used inside draw(g)") end
+    if S.frame == nil then app_error("g can only be used while draw(g) is running") end
     local rect = g.area
     if type(a1) == "table" then
       rect = a1
       a1, a2, a3, a4, a5, a6, a7, a8, a9 = a2, a3, a4, a5, a6, a7, a8, a9, a10
     end
     local n
-    if a1 == nil then app_error("split needs at least one size")
+    if a1 == nil then app_error("expected at least one size")
     elseif a2 == nil then n = 1
     elseif a3 == nil then n = 2
     elseif a4 == nil then n = 3
@@ -177,7 +177,7 @@ function DrawContext.new()
     elseif a7 == nil then n = 6
     elseif a8 == nil then n = 7
     elseif a9 == nil then n = 8
-    else app_error("split supports at most 8 parts") end
+    else app_error("expected at most 8 sizes") end
 
     local x, y, w, h = read_rect(rect)
     sizes[1], sizes[2], sizes[3], sizes[4] = a1, a2 or 0, a3 or 0, a4 or 0
@@ -242,7 +242,7 @@ function DrawContext.new()
     check_live()
     local x, y, w, h = read_rect(rect)
     if not is_finite(n) or n < 0 then
-      app_error("g.inset expects a finite margin that is not negative")
+      app_error("the margin must be a finite number from 0")
     end
     n = to_coord(n)
     w, h = w - 2 * n, h - 2 * n
@@ -423,7 +423,8 @@ function DrawContext.new()
     local kind = type(widget)
     if kind ~= "function" and (kind ~= "table" or (type(widget.render) ~= "function"
       and type(widget.render_stateful) ~= "function")) then
-      app_error("g.draw expects a widget")
+      app_error("g.draw expects a widget, such as one made by tui.list, got "
+        .. (kind == "table" and "another table" or kind))
     end
     local x, y, w, h = read_rect(rect)
     local right, bottom = x + w, y + h

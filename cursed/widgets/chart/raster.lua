@@ -1,4 +1,4 @@
--- Draws charts as pixels, for the pixel, sextant and halfblock backends.
+-- Draws charts as pixels, for the pixel, octant, sextant and halfblock backends.
 local ffi = require("ffi")
 local bit = require("bit")
 local bxor, rol, tobit = bit.bxor, bit.rol, bit.tobit
@@ -284,10 +284,8 @@ function Raster.render(self, frame, backend, xmin, xmax, ymin, ymax, pw, ph)
   local rw, rh
   if backend == "pixel" then
     rw, rh = RasterCanvas.native_size(pw, ph, "kgp", cell_px)
-  elseif backend == "sextant" then
-    rw, rh = RasterCanvas.native_size(pw, ph, "sextant", cell_px)
   else
-    rw, rh = RasterCanvas.native_size(pw, ph, "halfblock", cell_px)
+    rw, rh = RasterCanvas.native_size(pw, ph, backend, cell_px)
   end
   if raster.width ~= rw or raster.height ~= rh then
     raster:resize(rw, rh)

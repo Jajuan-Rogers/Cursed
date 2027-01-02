@@ -22,7 +22,7 @@ for name, kind in pairs(Kinds.all) do
 end
 local MARKERS = Series.MARKERS
 local BACKENDS = {
-  auto = "auto", kgp = "pixel", pixel = "pixel", sextant = "sextant",
+  auto = "auto", kgp = "pixel", pixel = "pixel", octant = "octant", sextant = "sextant",
   halfblock = "halfblock", braille = "braille", ascii = "ascii",
 }
 

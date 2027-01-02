@@ -219,6 +219,14 @@
 ---```
 ---@field checkbox fun(options?: Cursed.CheckboxOptions|string|number): Cursed.Checkbox
 ---
+---Creates a calendar from a selected day or options.
+---
+---```lua
+---local due = tui.calendar({ selected = tui.date.today(), border = true })
+---function due.changed(self, date) status = date end
+---```
+---@field calendar fun(options?: Cursed.CalendarOptions|string): Cursed.Calendar
+---
 ---Creates large block-font text from a string or options.
 ---
 ---```lua
@@ -306,3 +314,31 @@
 ---```
 ---@field video fun(path: string, options?: Cursed.VideoOptions): Cursed.Video
 ---@field video fun(options: Cursed.VideoOptions): Cursed.Video
+
+---@class Cursed
+---Makes a class: a kind of object with methods.
+---
+---Calling the class makes an object and passes the arguments to `init`. A class that is based
+---on another one has all of its methods, and `super` is the other class.
+---
+---```lua
+---local Enemy = tui.class("Enemy")
+---function Enemy:init(x) self.x, self.health = x, 3 end
+---function Enemy:draw() tui.print("e", self.x, 5) end
+---
+---local Boss = tui.class("Boss", Enemy)
+---function Boss:init(x)
+---  Boss.super.init(self, x)
+---  self.health = 50
+---end
+---
+---local boss = Boss(20)
+---boss:draw()
+---boss:is(Enemy)  --> true
+---```
+---
+---Functions such as `__tostring` and `__eq` work if they are defined in the class. Those of
+---`parent` are taken over if they were there before this call.
+---
+---`name` is what `tostring` shows.
+---@field class fun(name?: string, parent?: Cursed.Class): Cursed.Class

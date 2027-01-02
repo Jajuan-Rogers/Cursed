@@ -29,7 +29,7 @@ local Rect = tui.Rect
 
 local INF = math.huge
 local NAN = 0 / 0
-local BACKENDS = { "pixel", "sextant", "halfblock", "braille", "ascii" }
+local BACKENDS = { "pixel", "octant", "sextant", "halfblock", "braille", "ascii" }
 
 local function check(condition, message)
   if not condition then error(message or "assertion failed", 2) end

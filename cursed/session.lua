@@ -9,6 +9,7 @@ local Parser = require("cursed.input.parser")
 local Renderer = require("cursed.core.renderer")
 local Palette = require("cursed.core.palette")
 local RunSupport = require("cursed.core.run_support")
+local Schedule = require("cursed.core.schedule")
 local Sanitize = require("cursed.core.sanitize")
 local Terminal = require("cursed.ffi.terminal")
 local posix = require("cursed.ffi.posix")
@@ -71,7 +72,8 @@ local LAYER1_ONLY = { auto_redraw = true, ctrl_c_quits = true, exit = true, inli
   inline_clear = true }
 for name in pairs(CALLBACKS) do LAYER1_ONLY[name] = name ~= "draw" end
 
-local BLITTERS = { auto = true, kgp = true, sixel = true, sextant = true, halfblock = true }
+local BLITTERS = { auto = true, kgp = true, sixel = true, octant = true,
+  sextant = true, halfblock = true }
 
 -- With Shift held, Kitty reports the unshifted key for repeats and releases but
 -- plain text for the press.
@@ -120,7 +122,7 @@ local function validate(app)
     error("tui.run: inline must be true or a number of rows", 0)
   end
   if app.blitter ~= nil and not BLITTERS[app.blitter] then
-    error("tui.run: blitter must be auto, kgp, sixel, sextant or halfblock", 0)
+    error("tui.run: blitter must be auto, kgp, sixel, octant, sextant or halfblock", 0)
   end
 end
 
@@ -646,6 +648,7 @@ function Session:_frame(now)
     self.dirty = true
     if app.resize then app.resize(size.cols, size.rows) end
   end
+  if self.running and Schedule.count > 0 and Schedule:run(now) then self.dirty = true end
   if self.running and app.update then app.update(dt) end
   if not self.running or not (self.auto_redraw or self.dirty) then return end
 
@@ -670,6 +673,9 @@ function Session:_timeout_ms(now)
   local timeout = nil
   if self.auto_redraw or self.dirty or self.app.update then
     timeout = (self.next_frame - now) * 1000
+  end
+  if Schedule.count > 0 and timeout == nil then
+    timeout = (math.max(Schedule.next_due, self.next_frame) - now) * 1000
   end
   if self.esc_since then
     local esc = self.esc_timeout_ms - (now - self.esc_since) * 1000
@@ -721,7 +727,7 @@ function Session:step(now)
 
   self:_dispatch_events()
   if self.running and now >= self.next_frame
-    and (self.auto_redraw or self.dirty or self.app.update) then
+    and (self.auto_redraw or self.dirty or self.app.update or now >= Schedule.next_due) then
     self:_frame(now)
   end
   return self.running
@@ -758,6 +764,7 @@ function Session:close()
     if not ok then self:_stop("error", 1, err) end
   end
   self:_close_resources()
+  Schedule:clear()
   self.closed = true
   if self.print and rawget(_G, "print") == self.inline_print then rawset(_G, "print", self.print) end
 

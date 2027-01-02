@@ -10,7 +10,7 @@
 -- tests/test_chart_kinds.lua fails if one of the first three is missing.
 --
 -- A chart type is a table with one function per renderer. Each draws one series:
---   raster(chart, raster, series, n)     pixel, sextant and halfblock. The samples are in
+--   raster(chart, raster, series, n)     pixel, octant, sextant, halfblock. The samples are in
 --     chart._map_x and _map_y as pixels, NaN for a gap. The color is in chart._raster_cr,
 --     _cg, _cb and _ca, and already set for raster:aa_line_state.
 --   braille(chart, ctx, series, xarr, yarr, data, n, color)     Draws in chart coordinates.

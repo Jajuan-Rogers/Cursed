@@ -194,7 +194,7 @@ end
 
 Chart.Plot = Chart
 
--- Forces pixel, sextant and halfblock charts to be rasterized (and re-uploaded)
+-- Forces pixel, octant, sextant and halfblock charts to be rasterized (and re-uploaded)
 -- on the next render. Sample edits, including in-place ones, are detected
 -- automatically; call this after mutating anything else a series refers to,
 -- such as the bytes of a custom colormap.
@@ -270,7 +270,7 @@ function Chart:histogram(values_or_bins, opts)
   local values = values_or_bins
   if type(values) ~= "table" and type(values) ~= "cdata" then values = {} end
   local bins = tonumber(opts.bins)
-  if bins ~= nil then
+  if bins ~= nil and bins == bins then
     bins = math.floor(bins)
     if bins < 1 then bins = 1 end
     if bins > 1024 then bins = 1024 end
@@ -639,6 +639,9 @@ Chart.grid = Chart.set_grid
 Chart.legend = Chart.set_legend
 Chart.axes = Chart.set_axes
 
+-- Drawn as pixels, see chart/raster.lua.
+local RASTER = { pixel = true, octant = true, sextant = true, halfblock = true }
+
 local function resolve_backend(self, frame)
   local backend = self.backend or "auto"
   if backend == "auto" then
@@ -648,6 +651,8 @@ local function resolve_backend(self, frame)
     if blit == nil then blit = "kgp" end
     if blit == "kgp" then
       backend = "pixel"
+    elseif blit == "octant" then
+      backend = "octant"
     elseif blit == "sextant" then
       backend = "sextant"
     elseif blit == "halfblock" then
@@ -663,7 +668,7 @@ local function resolve_backend(self, frame)
   if backend == "pixel" and not frame.image_manager then
     backend = "braille"
   end
-  if backend ~= "pixel" and backend ~= "sextant" and backend ~= "halfblock"
+  if backend ~= "pixel" and backend ~= "octant" and backend ~= "sextant" and backend ~= "halfblock"
     and backend ~= "braille" and backend ~= "ascii" then
     backend = "braille"
   end
@@ -752,7 +757,7 @@ function Chart:render(frame, rect, state)
 
   self._active_backend = backend
   local ok, err
-  if backend == "pixel" or backend == "sextant" or backend == "halfblock" then
+  if RASTER[backend] then
     ok, err = Raster.render(self, frame, backend, xmin, xmax, ymin, ymax, pw, ph)
   else
     if self._raster and self._raster._kgp_image_id then
@@ -765,7 +770,7 @@ function Chart:render(frame, rect, state)
     end
   end
   if not ok then
-    if backend == "pixel" or backend == "sextant" or backend == "halfblock" then
+    if RASTER[backend] then
       -- A failed raster blit should not leave the chart blank or break a frame.
       ok = Braille.render(self, frame, xmin, xmax, ymin, ymax, pw, ph)
       self._active_backend = "braille"

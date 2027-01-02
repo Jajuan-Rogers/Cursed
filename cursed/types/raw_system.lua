@@ -436,8 +436,20 @@ function Blitter.halfblock(buffer, rect, pixels, width, height, options) end
 ---@return integer? rows
 function Blitter.sextant(buffer, rect, pixels, width, height, options) end
 
+---Draws 2 x 4 pixels per cell, in two colors, with characters that few fonts have.
+---@param buffer Cursed.CellBuffer
+---@param rect Cursed.RectLike
+---@param pixels ffi.cdata*
+---@param width integer
+---@param height integer
+---@param options? table
+---@return boolean drawn
+---@return integer? cols
+---@return integer? rows
+function Blitter.octant(buffer, rect, pixels, width, height, options) end
+
 ---Draws with the blitter of this name.
----@param mode "halfblock"|"sextant"
+---@param mode "halfblock"|"octant"|"sextant"
 ---@param buffer Cursed.CellBuffer
 ---@param rect Cursed.RectLike
 ---@param pixels ffi.cdata*

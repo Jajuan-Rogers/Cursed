@@ -154,7 +154,10 @@ end
 -- Images that the terminal draws cannot be clipped or blended.
 local function use_cell_blitter(self, frame)
   local blitter = self.blitter
-  if blitter ~= "sextant" and blitter ~= "halfblock" then frame.blitter = "halfblock" end
+  if blitter ~= "octant" and blitter ~= "sextant" and blitter ~= "halfblock" then
+    local caps = frame.caps
+    frame.blitter = caps ~= nil and caps.octant and "octant" or "halfblock"
+  end
 end
 
 -- Limits drawing to a rect of the current buffer, with unchanged coordinates. The
