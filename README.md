@@ -242,7 +242,10 @@ luajit tests/bench_audit.lua
 
 `tests/run.lua` runs all Lua unit suites (including `tests/test_sec_*.lua`
 when present) plus the PTY terminal/raw-mode test.
-`tests/bench_audit.lua` runs 5,000-frame workloads across the full stack,
-reports steady-state frame times and GC deltas, and checks LuaJIT trace aborts
-for NYI hot paths.
+`tests/bench_audit.lua` runs workloads across the full stack, each in a process
+of its own. It fails when a frame takes longer than the workload's limit, when
+memory grows, or when LuaJIT cannot compile a hot path. At the end, it draws
+all kinds of things in one process, and fails when one of them is more than
+2.5 times slower than alone. `luajit tests/bench_audit.lua chart` runs only the
+workloads with "chart" in their name.
 
