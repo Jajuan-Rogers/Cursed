@@ -1,11 +1,19 @@
 local ChartApi = require("cursed.chart_api")
+local Class = require("cursed.lib.class")
 local Console = require("cursed.core.console")
+local Date = require("cursed.lib.date")
 local Event = require("cursed.event")
+local Fs = require("cursed.lib.fs")
 local Graphics = require("cursed.graphics")
 local GuiApi = require("cursed.gui_api")
+local Json = require("cursed.lib.json")
 local Keyboard = require("cursed.keyboard")
+local Math = require("cursed.lib.math")
 local MediaApi = require("cursed.media_api")
 local Mouse = require("cursed.mouse")
+local Process = require("cursed.lib.process")
+local Str = require("cursed.lib.str")
+local Tbl = require("cursed.lib.tbl")
 local Timer = require("cursed.timer")
 local WidgetsApi = require("cursed.widgets_api")
 local Window = require("cursed.window")
@@ -26,6 +34,16 @@ TUI.timer = Timer
 TUI.event = Event
 TUI.window = Window
 TUI.gui = GuiApi
+
+-- What Lua has no functions for. These also work without an app.
+TUI.str = Str
+TUI.tbl = Tbl
+TUI.math = Math
+TUI.date = Date
+TUI.fs = Fs
+TUI.json = Json
+TUI.process = Process
+TUI.class = Class
 
 -- Shorthands. There is none for tui.graphics.draw, because tui.draw is the callback.
 TUI.print = Graphics.print
@@ -76,6 +94,7 @@ TUI.canvas = WidgetsApi.canvas
 TUI.progress = WidgetsApi.progress
 -- Interactive widgets. Types are in cursed/types/cursed.lua.
 TUI.checkbox = WidgetsApi.checkbox
+TUI.calendar = WidgetsApi.calendar
 TUI.textbox = WidgetsApi.textbox
 TUI.big_text = WidgetsApi.big_text
 TUI.scrollbar = WidgetsApi.scrollbar
