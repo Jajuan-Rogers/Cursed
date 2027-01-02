@@ -242,6 +242,16 @@ function Menu:handle_hover(col, row) end
 
 ---A centered dialog. Created by `tui.modal`, drawn by `draw_ctx.modal`.
 ---@class Cursed.Modal: Cursed.WidgetBase
+---
+---Set this to get the keys that no widget in the dialog uses while it is open. They do not
+---reach `tui.keypressed`.
+---
+---```lua
+---function confirm.keypressed(self, key)
+---  if key == "y" then delete_file() self:close() end
+---end
+---```
+---@field keypressed? fun(self: Cursed.Modal, key: Cursed.KeyConstant, mods: Cursed.KeyMods)
 local Modal = {}
 
 ---Shows the modal and returns `self`.

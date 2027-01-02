@@ -1,6 +1,8 @@
 -- tui.gui: brings input to the widgets that tui.graphics.draw drew in the last frame.
 -- A widget takes part by having the methods: handle_key, handle_mouse, handle_wheel,
 -- handle_drag, handle_release and handle_hover. Those that use the input return true.
+local to_love = require("cursed.core.keys").to_love
+
 local Gui = {}
 Gui.__index = Gui
 
@@ -153,8 +155,10 @@ function Gui:key(key, mods)
       return true
     end
   end
-  if self.modal then
-    self.modal:handle_key(key)
+  local modal = self.modal
+  if modal then
+    modal:handle_key(key)
+    if modal.keypressed and modal:is_open() then modal.keypressed(modal, to_love(key), mods) end
     return true
   end
   return false

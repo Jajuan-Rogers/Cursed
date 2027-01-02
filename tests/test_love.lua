@@ -500,6 +500,21 @@ tests["modal_takes_all_input"] = function()
   check_eq(#keys, 0)
 end
 
+tests["modal_keypressed"] = function()
+  local keys, keypressed = key_log()
+  local got = {}
+  local modal = tui.modal({ title = "M", width = 12, height = 4 })
+  function modal.keypressed(self, key)
+    got[#got + 1] = key
+    if key == "y" then self:close() end
+  end
+  play({ load = function() modal:open() end, keypressed = keypressed, draw = function()
+    tui.graphics.modal(modal, function() end)
+  end }, { false, "\r", "y", "z" }, 30, 10)
+  check_eq(table.concat(got, " "), "return y")
+  check_eq(table.concat(keys, " "), "z")
+end
+
 tests["modal_closes_with_escape"] = function()
   local keys, keypressed = key_log()
   local modal = tui.modal({ title = "M", width = 12, height = 4 })

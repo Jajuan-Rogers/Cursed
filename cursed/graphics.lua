@@ -1021,7 +1021,8 @@ end
 ---Draws an open dialog in the middle of the screen and calls `body` for its content.
 ---
 ---Does nothing while the dialog is closed. Call it last, so that it covers the rest. While
----it is open, only widgets inside of it get input, and Escape closes it.
+---it is open, only widgets inside of it get input, and Escape closes it. Set
+---`modal.keypressed` to get other keys.
 ---
 ---```lua
 ---tui.graphics.modal(confirm, function(area)

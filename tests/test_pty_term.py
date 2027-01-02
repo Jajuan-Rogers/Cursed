@@ -607,6 +607,18 @@ def run_showcase_test():
 
 def run_example_tests():
     run_example("bouncing_box", "╔".encode())
+    run_example("pong", b"\x1b[?1049h", keys=((b"w", None), (b"\x1b[B", None)))
+    todo = (
+        (b"\r", None),
+        (b"n", b"New:"),
+        (b"Milk", b"Milk"),
+        (b"\r", None),
+        (b"d", b"Delete"),
+        (b"y", None),
+        (b"\t", None),
+        (b" ", None),
+    )
+    run_example("todo", b"Hide what is done", keys=todo)
     run_example(
         "raw_echo",
         b"Inspector",
