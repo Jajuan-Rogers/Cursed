@@ -136,7 +136,7 @@ local function resolve_blitter(frame, widget, manager)
       mode = widget.blitter
     end
   end
-  if mode ~= "kgp" and mode ~= "sextant" and mode ~= "halfblock" then
+  if mode ~= "kgp" and mode ~= "octant" and mode ~= "sextant" and mode ~= "halfblock" then
     mode = "kgp"
   end
   return mode

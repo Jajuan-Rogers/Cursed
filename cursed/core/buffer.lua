@@ -73,6 +73,10 @@ local function allocate_cells(self)
 end
 
 local CELL_WORDS = CELL_SIZE / 4
+
+-- As the background of a glyph: leaves the one that the cell already has.
+local KEEP_BG = -1
+Buffer.KEEP_BG = KEEP_BG
 local LEN_OFFSET = 8
 local WIDTH_OFFSET = 9
 
@@ -83,6 +87,7 @@ function Buffer.new(width, height)
     width = w,
     height = h,
     count = w * h,
+    see_through = false,
   }, Buffer)
 
   allocate_cells(self)
@@ -110,6 +115,30 @@ end
 local function fill_cells(u32, first, last, word, ch_len, fg, bg, attrs)
   for idx = first, last do
     set_empty(u32, idx, word, ch_len, 1, fg, bg, attrs)
+  end
+end
+
+local function fill_glyph(u32, idx, word, tail, fg)
+  local base = idx * CELL_WORDS
+  u32[base] = word
+  u32[base + 1] = 0
+  u32[base + 2] = tail
+  u32[base + 3] = fg
+end
+
+-- The same, but leaves the backgrounds.
+local function fill_glyphs(u32, first, last, word, tail, fg)
+  if last - first < 2 then
+    -- Short runs stay out of the loop, see has_control_or_c1.
+    fill_glyph(u32, first, word, tail, fg)
+    if last > first then fill_glyph(u32, last, word, tail, fg) end
+    return
+  end
+  for base = first * CELL_WORDS, last * CELL_WORDS, CELL_WORDS do
+    u32[base] = word
+    u32[base + 1] = 0
+    u32[base + 2] = tail
+    u32[base + 3] = fg
   end
 end
 
@@ -142,6 +171,7 @@ function Buffer:resize(new_w, new_h)
 end
 
 function Buffer:_blank_at(x, y, fg, bg, attrs)
+  if bg == KEEP_BG then bg = self._u32[index_of(self, x, y) * CELL_WORDS + 4] end
   set_empty(self._u32, index_of(self, x, y), 32, 1, 1,
     fg or 0, bg or 0, band(attrs or 0, 0xFFFF))
 end
@@ -163,26 +193,31 @@ local function clamp_utf8_len(source, start_i, byte_len)
   return clamped
 end
 
+-- Whether the codepoint at `i` is a control character, and where the next one starts.
+local function check_codepoint(str, i)
+  local b = str:byte(i)
+  if b < 0x80 then return b < 0x20 or b == 0x7F, i + 1 end
+  local cp, next_i = cell.decode_utf8(str, i)
+  return cp < 0xA0 or (cp == 0xFFFD and b <= 0x9F), next_i
+end
+
+-- The glyph of a cell is nearly always one codepoint, and seldom more than two. The loop
+-- would run only once for it, and LuaJIT would blacklist it with everything that calls
+-- set_cell: see aa_line_loop in raster_canvas.lua. So it is left to longer strings.
 local function has_control_or_c1(str)
   local len = #str
   if len == 1 then
     local b = str:byte(1)
-    if b >= 0x20 and b < 0x7F then return false end
-    return true
+    return b < 0x20 or b >= 0x7F
   end
-  local i = 1
+  local control, i = check_codepoint(str, 1)
+  if control or i > len then return control end
+  control, i = check_codepoint(str, i)
+  if control or i > len then return control end
+  i = 1
   while i <= len do
-    local b = str:byte(i)
-    if b < 0x20 or b == 0x7F then return true end
-    if b < 0x80 then
-      i = i + 1
-    else
-      local cp, next_i = cell.decode_utf8(str, i)
-      if not cp then break end
-      if cp < 0x20 or (cp >= 0x7F and cp < 0xA0) then return true end
-      if cp == 0xFFFD and b >= 0x80 and b <= 0x9F then return true end
-      i = (next_i and next_i > i) and next_i or (i + 1)
-    end
+    control, i = check_codepoint(str, i)
+    if control then return true end
   end
   return false
 end
@@ -196,6 +231,7 @@ function Buffer:_place_cell(xi, yi, fg, bg, attrs, width)
   local width_at = idx * CELL_SIZE + WIDTH_OFFSET
   local fg_value = fg or 0
   local bg_value = bg or 0
+  if bg_value == KEEP_BG then bg_value = u32[idx * CELL_WORDS + 4] end
   local attrs_value = band(attrs or 0, 0xFFFF)
 
   local old_width = u8[width_at]
@@ -294,6 +330,16 @@ function Buffer:set_string(x, y, str, fg, bg, attrs, max_width)
   end
 
   local length = #str
+  local first, after_first = cell.decode_utf8(str, 1)
+  if after_first > length then
+    -- A single glyph stays out of the loop, see has_control_or_c1.
+    local b1 = str:byte(1)
+    local width = (first == 0xFFFD and b1 >= 0x80 and b1 <= 0x9F) and 0 or cell.char_width(first)
+    if width == 0 or xi < 1 or xi + width - 1 > limit_x then return 0 end
+    self:_set_cell_source(xi, yi, str, 1, length, fg, bg, attrs, width)
+    return width
+  end
+
   local i = 1
   local last_idx = -1
   local written_cols = 0
@@ -373,6 +419,15 @@ function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width, offset)
   end
 
   local u8 = self._u8
+  local first, after_first = decode_ptr(ptr, i, length)
+  if after_first >= length then
+    -- A single glyph stays out of the loop, see has_control_or_c1.
+    local width = cell.char_width(first)
+    if width == 0 or xi < 1 or xi + width - 1 > limit_x then return 0 end
+    put_codepoint(u8, self:_place_cell(xi, yi, fg, bg, attrs, width), 0, ptr, i, length - i)
+    return width
+  end
+
   local last_idx = -1
   local written_cols = 0
 
@@ -416,6 +471,29 @@ function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width, offset)
   return written_cols
 end
 
+-- Writes a glyph of one column, given as its UTF-8 bytes in a little-endian word. Cells
+-- outside of the buffer are skipped. `word` is not checked.
+function Buffer:put_word(x, y, word, ch_len, fg, bg, attrs)
+  if x < 1 or y < 1 or x > self.width or y > self.height then return false end
+  local idx = self:_place_cell(x, y, fg, bg, attrs, 1)
+  self._u32[idx * CELL_WORDS] = word
+  self._u8[idx * CELL_SIZE + LEN_OFFSET] = ch_len
+  return true
+end
+
+-- The glyph of a cell as such a word. The cell must be inside of the buffer.
+function Buffer:get_word(x, y)
+  return self._u32[index_of(self, x, y) * CELL_WORDS]
+end
+
+-- Gives every cell with the default background this color instead.
+function Buffer:set_default_bg(bg)
+  local u32 = self._u32
+  for at = 4, self.count * CELL_WORDS - 1, CELL_WORDS do
+    if u32[at] == 0 then u32[at] = bg end
+  end
+end
+
 -- One row of Buffer:fill.
 local function fill_row(self, y, x1, x2, fg, bg, attrs, word, ch_len)
   local u8 = self._u8
@@ -429,13 +507,28 @@ local function fill_row(self, y, x1, x2, fg, bg, attrs, word, ch_len)
   if x2 < self.width and u8[last_width] == 2 and u8[last_width + CELL_SIZE] == 0 then
     self:_blank_at(x2 + 1, y, fg, bg, attrs)
   end
-  fill_cells(self._u32, first, last, word, ch_len, fg, bg, attrs)
+  if bg == KEEP_BG then
+    fill_glyphs(self._u32, first, last, word, bor(ch_len, 256, lshift(attrs, 16)), fg)
+  else
+    fill_cells(self._u32, first, last, word, ch_len, fg, bg, attrs)
+  end
 end
 
 -- Fills the cells of an inclusive range, clipped to the buffer, with spaces or with
 -- `glyph`: one printable codepoint of width 1, which is not checked. Wide glyphs
 -- cut by the left or right edge are repaired.
 function Buffer:fill(x1, y1, x2, y2, fg, bg, attrs, glyph)
+  local word, ch_len = 32, 1
+  if glyph then
+    local b1, b2, b3, b4 = glyph:byte(1, 4)
+    word = bor(b1, lshift(b2 or 0, 8), lshift(b3 or 0, 16), lshift(b4 or 0, 24))
+    ch_len = #glyph
+  end
+  return self:fill_word(x1, y1, x2, y2, fg, bg, attrs, word, ch_len)
+end
+
+-- Buffer:fill with the glyph given as in Buffer:put_word.
+function Buffer:fill_word(x1, y1, x2, y2, fg, bg, attrs, word, ch_len)
   x1, y1, x2, y2 = to_int(x1, 1), to_int(y1, 1), to_int(x2, 0), to_int(y2, 0)
   if x1 < 1 then x1 = 1 end
   if y1 < 1 then y1 = 1 end
@@ -444,11 +537,11 @@ function Buffer:fill(x1, y1, x2, y2, fg, bg, attrs, glyph)
   if x2 < x1 or y2 < y1 then return end
 
   fg, bg, attrs = fg or 0, bg or 0, band(attrs or 0, 0xFFFF)
-  local word, ch_len = 32, 1
-  if glyph then
-    local b1, b2, b3, b4 = glyph:byte(1, 4)
-    word = bor(b1, lshift(b2 or 0, 8), lshift(b3 or 0, 16), lshift(b4 or 0, 24))
-    ch_len = #glyph
+  if y2 - y1 < 2 then
+    -- Most fills are one row high. They stay out of the loop, see has_control_or_c1.
+    fill_row(self, y1, x1, x2, fg, bg, attrs, word, ch_len)
+    if y2 > y1 then fill_row(self, y2, x1, x2, fg, bg, attrs, word, ch_len) end
+    return
   end
   for y = y1, y2 do fill_row(self, y, x1, x2, fg, bg, attrs, word, ch_len) end
 end

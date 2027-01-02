@@ -1,0 +1,212 @@
+---@meta _
+-- `draw_ctx`, the table passed to `draw`. Methods are declared as fields so that
+-- hover shows these docs; the code is in cursed/core/draw_context.lua.
+
+---Anything that `tui.graphics.draw` and `draw_ctx.draw` accept.
+---@alias Cursed.Widget Cursed.List|Cursed.Table|Cursed.Tabs|Cursed.Paragraph|Cursed.Gauge|Cursed.Sparkline|Cursed.BarChart|Cursed.Canvas|Cursed.Progress|Cursed.LogPane|Cursed.Checkbox|Cursed.BigText|Cursed.Scrollbar|Cursed.ScrollArea|Cursed.Tree|Cursed.Menu|Cursed.Modal|Cursed.Pie|Cursed.Terminal|Cursed.Repl|Cursed.Chart|Cursed.Image|Cursed.Video|Cursed.RawWidget|fun(frame: Cursed.Raw.Frame, rect: Cursed.Rect)
+
+---What every widget has.
+---@class Cursed.WidgetBase
+---
+---`false` keeps the keyboard and mouse away from a widget drawn by `tui.graphics.draw`.
+---Default `true`.
+---@field interactive? boolean
+---
+---Draws into a frame of `tui.raw.run`. Elsewhere, use `tui.graphics.draw`.
+---@field render fun(self: Cursed.WidgetBase, frame: Cursed.Raw.Frame, rect: Cursed.RectLike): boolean?
+
+---A widget built from a `cursed.raw` class.
+---@class Cursed.RawWidget
+---@field render? fun(self: Cursed.RawWidget, frame: Cursed.Raw.Frame, rect: Cursed.Rect)
+---@field render_stateful? fun(self: Cursed.RawWidget, frame: Cursed.Raw.Frame, rect: Cursed.Rect, state: any)
+
+---The drawing context passed to `draw`, usually named `draw_ctx`.
+---
+---- Call with a dot, not a colon: `draw_ctx.fill(rect)`.
+---- Coordinates are 1-based cells: column `1`, row `1` is the top-left.
+---- Only usable inside `draw`. Colors and attributes reset every frame.
+---@class Cursed.DrawContext
+---Current drawing width in columns (frame, modal content or scroll content).
+---@field width integer
+---
+---Current drawing height in rows.
+---@field height integer
+---
+---The whole drawing region as a rect. Inside `modal` it is the modal's content.
+---@field area Cursed.Rect
+
+---@class Cursed.DrawContext
+---Sets the foreground and background for later drawing calls.
+---
+---An omitted or `nil` color resets that one to the terminal default.
+---
+---```lua
+---draw_ctx.color("black", "cyan")
+---draw_ctx.color() -- back to terminal defaults
+---```
+---@field color fun(fg_color?: Cursed.Color, bg_color?: Cursed.Color)
+---
+---Adds a text attribute for later drawing calls.
+---
+---Attributes accumulate. Call with no argument or `"none"` to clear them all.
+---
+---```lua
+---draw_ctx.attr("bold")
+---draw_ctx.attr("underline") -- bold and underline
+---draw_ctx.attr()            -- plain
+---```
+---@field attr fun(name?: Cursed.Attr|"none")
+---
+---Sets the digits after the point for non-integer numbers in `text`, `print` and
+---`box` titles. `digits` is an integer `0..6`; each frame starts at `2`.
+---@field decimals fun(digits: integer)
+
+---@class Cursed.DrawContext
+---Splits into rows, top to bottom, and returns one rect per size.
+---
+---- `rect`: region to split. Default: `draw_ctx.area`.
+---- `size_1 .. size_8`: see `Cursed.Size`; 1 to 8 parts, no gaps.
+---- Returned rects are only valid until the next frame.
+---
+---```lua
+---local header, body, footer = draw_ctx.split_v(1, "*", 1)
+---```
+---@field split_v fun(size_1: Cursed.Size): Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size): Cursed.Rect, Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size, size_8: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size): Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size): Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_v fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size, size_8: Cursed.Size, ...: nil): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+
+---@class Cursed.DrawContext
+---Splits into columns, left to right, and returns one rect per size.
+---
+---- `rect`: region to split. Default: `draw_ctx.area`.
+---- `size_1 .. size_8`: see `Cursed.Size`; 1 to 8 parts, no gaps.
+---- Returned rects are only valid until the next frame.
+---
+---```lua
+---local sidebar, main = draw_ctx.split_h(body, "30%", "*")
+---```
+---@field split_h fun(size_1: Cursed.Size): Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size): Cursed.Rect, Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size, size_8: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size): Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size): Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+---@field split_h fun(rect: Cursed.RectLike, size_1: Cursed.Size, size_2: Cursed.Size, size_3: Cursed.Size, size_4: Cursed.Size, size_5: Cursed.Size, size_6: Cursed.Size, size_7: Cursed.Size, size_8: Cursed.Size, ...: nil): Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect, Cursed.Rect
+
+---@class Cursed.DrawContext
+---Returns a new rect shrunk by `margin` cells on every side (`0` or more).
+---
+---```lua
+---local padded = draw_ctx.inset(draw_ctx.area, 1)
+---```
+---@field inset fun(rect: Cursed.RectLike, margin: number): Cursed.Rect
+---
+---Fills `rect` with the current colors, then writes the values joined into it.
+---
+---- Takes up to 16 values after `rect` and stops at the first `nil`.
+---- `"\n"` starts a new row. Text outside `rect` is clipped.
+---
+---```lua
+---draw_ctx.text(footer, "FPS: ", frames_per_second)
+---```
+---@field text fun(rect: Cursed.RectLike, ...: Cursed.Value)
+---
+---Writes the values joined, starting at cell `col`, `row` (1-based).
+---
+---- Takes up to 16 values and stops at the first `nil`.
+---- Unlike `text`, clears nothing. `"\n"` continues on the next row at `col`.
+---
+---```lua
+---draw_ctx.print(2, 1, "Score: ", score)
+---```
+---@field print fun(col: number, row: number, ...: Cursed.Value)
+---
+---Fills `rect` with spaces in the current colors.
+---@field fill fun(rect: Cursed.RectLike)
+---
+---Draws a single-line border around `rect` in the current colors.
+---
+---- `title`: written over the top edge, clipped to the box. Default: none.
+---- Returns the rect inside the border (one cell smaller on each side).
+---
+---```lua
+---local inner = draw_ctx.box(draw_ctx.area, "Status")
+---draw_ctx.text(inner, "ready")
+---```
+---@field box fun(rect: Cursed.RectLike, title?: Cursed.Value): Cursed.Rect
+---
+---Draws a widget, chart, image, video or log pane into `rect`, clipped to the
+---screen. A function is called as `render_fn(frame, rect)`.
+---
+---`state` depends on the widget:
+---
+---- list, table: `Cursed.SelectState`, keeps selection and scroll between frames.
+---- log pane: `Cursed.LogState`. progress: `Cursed.ProgressState` or seconds.
+---- scroll area, modal: the single child widget to draw inside.
+---
+---```lua
+---draw_ctx.draw(menu_list, sidebar, list_state)
+---```
+---@field draw fun(widget: Cursed.Widget, rect: Cursed.RectLike, state?: Cursed.SelectState|Cursed.LogState|Cursed.ProgressState|Cursed.Widget|number)
+
+---@class Cursed.DrawContext
+---Draws an open modal over `draw_ctx.area` and calls `render_fn` for its content.
+---
+---- Inside `render_fn`, `area` is the box interior in screen cells; drawing is
+---  clipped to it and colors start at their defaults.
+---- Returns `false`, without calling `render_fn`, while the modal is closed or
+---  has no room. Call it last so it covers other content.
+---
+---```lua
+---draw_ctx.modal(dialog, function(modal_ctx, area)
+---  modal_ctx.text(area, "Really quit?")
+---end)
+---```
+---@field modal fun(modal: Cursed.Modal, render_fn: fun(draw_ctx: Cursed.DrawContext, area: Cursed.Rect)): boolean
+---
+---Draws on a layer in front of what is drawn so far, with `1, 1` as its top-left cell.
+---
+---Without `render_fn` it shows again what was drawn last. Returns `false` if nothing is
+---visible.
+---
+---```lua
+---draw_ctx.layer(hud, function(layer_ctx, area)
+---  layer_ctx.text(area, "Score ", score)
+---end)
+---```
+---@field layer fun(layer: Cursed.Layer, render_fn?: fun(draw_ctx: Cursed.DrawContext, area: Cursed.Rect)): boolean
+---
+---Draws a scroll area into `rect` and calls `render_fn` for its content.
+---
+---- Inside `render_fn`, the content starts at column `1`, row `1`, whatever the
+---  scroll offset is, and colors start at their defaults.
+---- Returns `false`, without calling `render_fn`, if there is no room.
+---
+---```lua
+---draw_ctx.scroll_area(log_area, body, function(content_ctx, area)
+---  content_ctx.text(area, long_text)
+---end)
+---```
+---@field scroll_area fun(scroll_area: Cursed.ScrollArea, rect: Cursed.RectLike, render_fn: fun(draw_ctx: Cursed.DrawContext, area: Cursed.Rect)): boolean

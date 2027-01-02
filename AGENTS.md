@@ -15,7 +15,7 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **Immediate-mode rendering:** Double-buffered cell grid (`prev` and `curr` buffers) backed by contiguous C structs (`ffi.new("Cell[?]", w * h)`). Emit ANSI escape sequences **only for changed cells**.
 - **Indexing boundary:** Public Lua APIs (widgets, rects, layout) are **1-indexed** (`x=1, y=1` is top-left); internal FFI C arrays (`Cell*`, byte buffers) are **0-indexed** (`(y - 1) * width + (x - 1)`). Never mix conventions inside the same function without an explicit conversion helper.
 - **Notcurses control + LÖVE2D/Ratatui ergonomics:**
-  - *Low-level:* Direct control over cell buffers, z-indexed layers/planes, pixel-accurate cell geometry (`TIOCGWINSZ`), KGP in-place streaming (`a=f` / `t=s` with `t=d` fallback), and pure-LuaJIT blitters (`sextant`, `halfblock`, `braille`, `ascii`).
+  - *Low-level:* Direct control over cell buffers, z-indexed layers/planes, pixel-accurate cell geometry (`TIOCGWINSZ`), KGP in-place streaming (`a=f` / `t=s` with `t=d` fallback), and pure-LuaJIT blitters (`octant`, `sextant`, `halfblock`, `braille`, `ascii`).
   - *High-level:* Zero setup boilerplate, progressive disclosure, plain Lua tables/strings on the public surface (keep all FFI, scratch buffers, and zero-alloc plumbing hidden), immediate-mode `Frame` API, deterministic constraint-based auto-layout (`Layout`, `Constraint`, `Rect`), and built-in widgets (`Block`, `Paragraph`, `List`, `Table`, `Tabs`, `Gauge`, `Sparkline`, `BarChart`, `Canvas`, `Chart`, `Progress`, `Image`, `Video`, `Console`).
 
 ## 4. Performance & LuaJIT 2.1 Discipline (Non-Negotiable)
@@ -23,7 +23,9 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **Forbidden inside hot loops:** `pairs()`, `next()`, `string.format()`, `string.gsub()`, string concatenation in loops (`s = s .. x`), `table.concat()` on freshly allocated tables, `pcall()`, closures (`FNEW`), and `ffi.new()`. Prefer numeric `for` loops, integer arithmetic, `ffi.C` / `ffi.copy` / `ffi.fill`, and pre-allocated reusable C/Lua buffers (`uint8_t*`).
 - **Buffer reuse:** Reuse framebuffers, ANSI output buffers, RGBA pixel buffers, and layout result tables across frames; grow geometrically only when needed.
 - **Zero-copy media:** Stream KGP frames directly from reusable C-backed RGBA buffers (`t=s` when probed readable, `t=d` fallback). Never copy raw pixel data through Lua strings on the video hot path.
-- **Benchmark gate:** `CI=true TERM=xterm-256color luajit tests/bench_audit.lua` must exit `0` with **0 NYI aborts** and **≤ 128 KB GC delta**. Never loosen thresholds.
+- **Benchmark gate:** `CI=true TERM=xterm-256color luajit tests/bench_audit.lua` must exit `0` with **0 NYI aborts**, **≤ 128 KB GC delta**, every workload within its `MAX_US` frame time, and no drawing more than 2.5x slower after other drawing than alone (`mixed`). Never loosen thresholds.
+- **Short loops:** A loop called from another loop must not usually run only once or twice. LuaJIT blacklists it for the rest of the process, with every loop around it (10x slower). Draw one or two items without the loop, like `aa_line_loop` in `raster_canvas.lua`. Gate: `tests/test_short_loops.lua`.
+- **Switching the JIT off:** Inside `cursed/`, use `Guard.off` (`cursed/core/jit_guard.lua`), never `jit.off`. The guard lifts blacklisting every 500 frames and would otherwise switch the function on again.
 
 ## 5. Robustness, Resource Safety & Adversarial Testing
 - **Terminal safety:** Every interactive path/demo must wrap execution in `xpcall` and guarantee full restoration (cooked `termios`, exit alt-screen, show cursor, disable mouse/Kitty keyboard modes, delete KGP images `d=A`) even on Lua errors, `SIGINT`, or `SIGTERM`.
@@ -40,10 +42,17 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **GitHub Actions:** Top-level `permissions: contents: read`, 40-char SHA-pinned actions, and zero `${{ }}` interpolations inside `run:` blocks.
 
 ## 7. Repo Map (Investigate Once)
-- Core: `cursed/core/{buffer,cell,renderer,console}.lua`
+- Core: `cursed/core/{buffer,cell,renderer,console}.lua`; see-through colors in `cursed/core/blend.lua`
+- Inline mode: `enter_inline`, `print_above` and `leave_inline` in `cursed/core/renderer.lua`, set up by `cursed/session.lua`. Gate: `tests/test_inline.lua`.
+- Images: `cursed/kgp/` (Kitty), `cursed/sixel/{manager,encoder,scale}.lua`. `tests/sixel_screen.lua` is a small sixel terminal that `tests/test_sixel.lua` compares pixels with.
 - Input / Layout: `cursed/input/parser.lua`, `cursed/layout/layout.lua`
-- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video}.lua`
+- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video,textbox,layer,calendar}.lua`; marked rows of lists in `marks.lua`. Gate: `tests/test_cells_and_calendar.lua`.
+- Lua helpers (`tui.str`, `tbl`, `math`, `date`, `fs`, `json`, `process`, `class`): `cursed/lib/`; timers in `cursed/core/schedule.lua`. Gate: `tests/test_lib.lua`.
+- Characters for pixels: `cursed/media/blitter.lua`. Octants are chosen by terminal version in `cursed/core/capabilities.lua`. Gate: `tests/test_octant.lua`.
+- Charts: `cursed/widgets/chart.lua` (API, render order), `cursed/widgets/chart/{raster,braille,ascii}.lua` (renderers), one file per chart type in `cursed/widgets/chart/kinds/`. To add a type, follow the top of `cursed/widgets/chart/kinds.lua`. Gate: `tests/test_chart_kinds.lua`.
 - C Shim: `csrc/media_shim.c`
+- LÖVE-style API: `cursed/{graphics,gui,keyboard,mouse,timer,window,event}.lua`, state in `cursed/core/draw_state.lua`
+- LuaLS types: `cursed/types/`. Every public function needs hover docs (`tests/test_hover_docs.lua`).
 - Gates: `luajit tests/run.lua` | `CI=true TERM=xterm-256color luajit tests/bench_audit.lua`
 
 ## 8. Token & Compute Discipline

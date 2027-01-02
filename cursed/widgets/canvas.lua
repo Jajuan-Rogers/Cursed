@@ -120,9 +120,14 @@ local function draw_segments(segs, seg_colors, count, bits, colors, cols)
     bits[idx] = bor(bits[idx], DOT_BITS[band(x, 1) * 4 + band(y, 3) + 1])
     if colored ~= 0 then colors[idx] = fg end
 
-    -- Dense series are mostly single dots, which must not enter the loop: a
-    -- loop that usually runs once never compiles and keeps aborting.
-    if bor(dx, dy) ~= 0 then
+    -- Dense series are mostly one or two dots, which must not enter the loop: a loop that
+    -- usually runs once never compiles, see aa_line_loop in raster_canvas.lua.
+    if dx >= -1 and dx <= 1 and dy >= -1 and dy <= 1 then
+      local x2, y2 = x + dx, y + dy
+      idx = rshift(y2, 2) * cols + rshift(x2, 1)
+      bits[idx] = bor(bits[idx], DOT_BITS[band(x2, 1) * 4 + band(y2, 3) + 1])
+      if colored ~= 0 then colors[idx] = fg end
+    else
       local sx = bor(arshift(dx, 31), 1)
       local sy = bor(arshift(dy, 31), 1)
       -- `0 - dy` and not `-dy`, which leaves the trace when an integer dy is 0.

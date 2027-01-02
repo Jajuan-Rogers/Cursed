@@ -73,6 +73,9 @@ local ProgressBar = Progress.ProgressBar
 local IndeterminateBar = Progress.IndeterminateBar
 local MultiProgress = Progress.MultiProgress
 
+-- After this many seconds without input, a paste that has not ended is taken as it is.
+local PASTE_TIMEOUT = 2
+
 local function pack(...)
   return { n = select("#", ...), ... }
 end
@@ -226,7 +229,7 @@ local function TUI_run(opts, app)
 
       local image_manager = opts.image_manager
       if not image_manager then
-        image_manager = ImageManager.new(opts.image_manager_opts or {})
+        image_manager = RunSupport.new_image_manager(opts, caps, opts.image_manager_opts or {})
       end
 
       local renderer = opts.renderer
@@ -320,6 +323,9 @@ local function TUI_run(opts, app)
         if opts.mouse ~= false and type(renderer.enable_mouse) == "function" then
           renderer:enable_mouse()
         end
+        if opts.paste and type(renderer.enable_paste) == "function" then
+          renderer:enable_paste()
+        end
         if type(renderer.hide_cursor) == "function" then
           renderer:hide_cursor()
         end
@@ -335,7 +341,7 @@ local function TUI_run(opts, app)
           tick_interval = 1.0 / target_fps
         end
         local next_tick = nil
-        local esc_since = nil
+        local esc_since, paste_since = nil, nil
         local anim_last = nil
         local now = posix.monotonic_sec() or 0
         ctx.now = now
@@ -409,6 +415,9 @@ local function TUI_run(opts, app)
             esc_to = math.ceil(esc_timeout_ms - (now - esc_since) * 1000)
             if esc_to < 0 then esc_to = 0 end
           end
+          if paste_since then
+            esc_to = min_defined(esc_to, math.max(0, (paste_since + PASTE_TIMEOUT - now) * 1000))
+          end
           local video_to = nil
           if player and type(player.next_timeout_ms) == "function" then
             video_to = timeout_number(player:next_timeout_ms(now))
@@ -462,6 +471,7 @@ local function TUI_run(opts, app)
           elseif event == "input" then
             parser:feed(event_a, nil, parser_events)
             esc_since = parser:has_pending_esc() and now or nil
+            paste_since = parser:has_pending_paste() and now or nil
           elseif event ~= nil then
             error("poll_events: unknown event " .. tostring(event), 0)
           elseif event_a ~= nil then
@@ -470,6 +480,10 @@ local function TUI_run(opts, app)
           if esc_since and (now - esc_since) * 1000 >= esc_timeout_ms then
             parser:flush_pending_esc(parser_events)
             esc_since = nil
+          end
+          if paste_since and now - paste_since >= PASTE_TIMEOUT then
+            parser:flush_paste(parser_events)
+            paste_since = nil
           end
 
           if #parser_events > 0 then

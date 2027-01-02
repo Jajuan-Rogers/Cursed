@@ -17,6 +17,7 @@ function TableState.new(opts)
   if count == nil then count = opts.items_count end
   return setmetatable({
     selected = opts.selected,
+    column = opts.column,
     offset = Common.non_negative(opts.offset),
     item_count = Common.non_negative(count),
     highlight_style = opts.highlight_style,
@@ -124,6 +125,110 @@ local function compute_col_count(header, rows)
   return count
 end
 
+-- One or two columns stay out of the loops below, which LuaJIT would blacklist: see "Short loops"
+-- in AGENTS.md. So these three are called for each column.
+
+-- Whether the width of column `i` is still the one that _col_rects was made for.
+local function same_width(self, widths, i)
+  local c = widths[i]
+  if self._col_cache_refs[i] ~= c then return false end
+  return type(c) ~= "table"
+    or self._col_cache_vals[i] == (c.value or c.n or c.p or c.weight or c.num)
+    and self._col_cache_dens[i] == c.den
+end
+
+-- Draws a cell. `style` is for all of its width, unlike the styles of text.
+local function draw_cell(buffer, col, y, content, style, fg, bg, attrs)
+  local cw = Common.non_negative(col.width)
+  if cw <= 0 then return end
+  fg, bg, attrs = Common.resolve_style(cell_style(content), fg, bg, attrs)
+  if style ~= nil then
+    fg, bg, attrs = Common.resolve_style(style, fg, bg, attrs)
+    buffer:fill(col.x, y, col.x + cw - 1, y, fg, bg, attrs)
+  end
+  if content ~= nil then buffer:set_string(col.x, y, cell_text(content), fg, bg, attrs, cw) end
+end
+
+-- The body of a table that highlights whole rows.
+local function draw_rows(buffer, rows, offset, selected, col_rects, top, visible_rows,
+  highlight_style, base_fg, base_bg, base_attrs)
+  local col_count = #col_rects
+  for row_offset = 0, visible_rows - 1 do
+    local y, row = top + row_offset, rows[offset + row_offset + 1]
+    if row == nil then break end
+    if type(row) == "table" and y >= 1 and y <= buffer.height then
+      local fg, bg, attrs = base_fg, base_bg, base_attrs
+      if selected == offset + row_offset + 1 then
+        fg, bg, attrs = Common.resolve_style(highlight_style, fg, bg, attrs)
+      end
+      local count = math.min(#row, col_count)
+      if count > 2 then
+        for c = 1, count do draw_cell(buffer, col_rects[c], y, row[c], nil, fg, bg, attrs) end
+      else
+        if count > 0 then draw_cell(buffer, col_rects[1], y, row[1], nil, fg, bg, attrs) end
+        if count > 1 then draw_cell(buffer, col_rects[2], y, row[2], nil, fg, bg, attrs) end
+      end
+    end
+  end
+end
+
+-- draw_cell for column `c` of a row in a table that highlights cells or columns.
+local function draw_selectable(self, buffer, col_rects, c, y, row, in_row, active, highlight_style,
+  fg, bg, attrs)
+  local by_cell, style = self.selection == "cell", nil
+  if c == active then
+    if in_row or not by_cell then style = highlight_style else style = self.column_highlight_style end
+  elseif in_row then
+    style = self.row_highlight_style
+  end
+  local content = type(row) == "table" and row[c] or nil
+  draw_cell(buffer, col_rects[c], y, content, style, fg, bg, attrs)
+end
+
+-- The body of such a table. Unlike with rows, the whole width of a cell is highlighted, so that
+-- empty ones are visible.
+local function draw_cells(self, buffer, state, col_rects, top, visible_rows, highlight_style,
+  fg, bg, attrs)
+  local rows, offset = self.rows, state.offset
+  local active, selected = state.column, self.selection == "cell" and state.selected or nil
+  local col_count = #col_rects
+  for row_offset = 0, visible_rows - 1 do
+    local y, row = top + row_offset, rows[offset + row_offset + 1]
+    if row == nil then break end
+    if y >= 1 and y <= buffer.height then
+      local in_row = selected == offset + row_offset + 1
+      if col_count > 2 then
+        for c = 1, col_count do
+          draw_selectable(self, buffer, col_rects, c, y, row, in_row, active, highlight_style,
+            fg, bg, attrs)
+        end
+      else
+        if col_count > 0 then
+          draw_selectable(self, buffer, col_rects, 1, y, row, in_row, active, highlight_style,
+            fg, bg, attrs)
+        end
+        if col_count > 1 then
+          draw_selectable(self, buffer, col_rects, 2, y, row, in_row, active, highlight_style,
+            fg, bg, attrs)
+        end
+      end
+    end
+  end
+end
+
+-- The column at a place on the screen, as drawn last. The space after a column counts as part
+-- of it.
+function TABLE:column_at(x)
+  local rects = self._col_rects
+  for c = 1, #rects do
+    local rect = rects[c]
+    if rect.width > 0 and x >= rect.x and x < rect.x + rect.width + self.column_spacing then
+      return c
+    end
+  end
+  return nil
+end
+
 function TABLE.new(opts)
   if type(opts) ~= "table" then opts = {} end
   local header = opts.header
@@ -149,6 +254,11 @@ function TABLE.new(opts)
     ),
     block = as_block(opts.block),
     highlight_style = opts.highlight_style,
+    -- "row", "column" or "cell": what the highlight style is for. With "cell", the rest of the
+    -- row and the column can have styles of their own.
+    selection = opts.selection or "row",
+    row_highlight_style = opts.row_highlight_style,
+    column_highlight_style = opts.column_highlight_style,
     header_style = opts.header_style,
     style = opts.style,
     _state = TableState.new(opts.state),
@@ -213,22 +323,16 @@ function TABLE:render_stateful(frame, rect, state)
     and self._col_cache_widths == widths
     and self._col_cache_len == wlen
   if cache_ok then
-    local refs = self._col_cache_refs
-    local vals = self._col_cache_vals
-    local dens = self._col_cache_dens
-    for i = 1, wlen do
-      local c = widths[i]
-      if refs[i] ~= c then
-        cache_ok = false
-        break
-      end
-      if type(c) == "table" then
-        local v = c.value or c.n or c.p or c.weight or c.num
-        if vals[i] ~= v or dens[i] ~= c.den then
+    if wlen > 2 then
+      for i = 1, wlen do
+        if not same_width(self, widths, i) then
           cache_ok = false
           break
         end
       end
+    else
+      cache_ok = (wlen < 1 or same_width(self, widths, 1))
+        and (wlen < 2 or same_width(self, widths, 2))
     end
   end
   local col_rects
@@ -274,27 +378,44 @@ function TABLE:render_stateful(frame, rect, state)
     header_fg, header_bg, header_attrs = base_fg, base_bg, base_attrs
   end
 
+  -- The selected column, or 0 to highlight whole rows.
+  local selection, active_column = self.selection, 0
+  if selection == "cell" or selection == "column" then
+    local column = state.column
+    if column ~= nil then
+      if column < 1 then column = 1 end
+      if column > col_count then column = col_count end
+      if column < 1 then column = nil end
+      state.column = column
+      active_column = column or 0
+    end
+  end
+
   local has_header = self.header ~= nil and #self.header > 0 and ih >= 1
   local header_height = has_header and 1 or 0
   state._header_height = header_height
   state._outer_y = Common.to_int(rect.y, 1)
   state._inner_y = iy
+  state._inner_x, state._inner_width = ix, iw
 
   if has_header and iy >= 1 and iy <= buffer.height then
     local header = self.header
-    local count = #header
-    for c = 1, col_count do
-      if c > count then break end
-      local col = col_rects[c]
-      local cw = Common.non_negative(col.width)
-      if cw > 0 then
-        local cell = header[c]
-        local text = cell_text(cell)
-        local fg, bg, attrs = Common.resolve_style(
-          cell_style(cell), header_fg, header_bg, header_attrs
-        )
-        buffer:set_string(col.x, iy, text, fg, bg, attrs, cw)
+    local count = math.min(#header, col_count)
+    if count > 2 then
+      for c = 1, count do
+        draw_cell(buffer, col_rects[c], iy, header[c], nil, header_fg, header_bg, header_attrs)
       end
+    else
+      if count > 0 then
+        draw_cell(buffer, col_rects[1], iy, header[1], nil, header_fg, header_bg, header_attrs)
+      end
+      if count > 1 then
+        draw_cell(buffer, col_rects[2], iy, header[2], nil, header_fg, header_bg, header_attrs)
+      end
+    end
+    if selection == "column" and active_column > 0 then
+      draw_cell(buffer, col_rects[active_column], iy, header[active_column], self.highlight_style,
+        header_fg, header_bg, header_attrs)
     end
   end
 
@@ -336,39 +457,14 @@ function TABLE:render_stateful(frame, rect, state)
   local highlight_style = state.highlight_style
   if highlight_style == nil then highlight_style = self.highlight_style end
 
-  local data_y = iy + header_height
-  for row_offset = 0, visible_rows - 1 do
-    local y = data_y + row_offset
-    if y >= 1 and y <= buffer.height then
-      local row_index = offset + row_offset
-      if row_index >= row_count then break end
-      local row = rows[row_index + 1]
-      local selected_row = selected ~= nil and (selected - 1) == row_index
-      local row_fg, row_bg, row_attrs = base_fg, base_bg, base_attrs
-      if selected_row then
-        row_fg, row_bg, row_attrs = Common.resolve_style(
-          highlight_style, row_fg, row_bg, row_attrs
-        )
-      end
-      if type(row) == "table" then
-        local cell_count = #row
-        for c = 1, col_count do
-          if c > cell_count then break end
-          local col = col_rects[c]
-          local cw = Common.non_negative(col.width)
-          if cw > 0 then
-            local cell = row[c]
-            local text = cell_text(cell)
-            local fg, bg, attrs = Common.resolve_style(
-              cell_style(cell), row_fg, row_bg, row_attrs
-            )
-            buffer:set_string(col.x, y, text, fg, bg, attrs, cw)
-          end
-        end
-      end
-    end
+  if selection ~= "row" then
+    draw_cells(self, buffer, state, col_rects, iy + header_height, visible_rows, highlight_style,
+      base_fg, base_bg, base_attrs)
+    return true
   end
 
+  draw_rows(buffer, rows, offset, selected, col_rects, iy + header_height, visible_rows,
+    highlight_style, base_fg, base_bg, base_attrs)
   return true
 end
 

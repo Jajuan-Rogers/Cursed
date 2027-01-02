@@ -99,7 +99,7 @@ local function resolve_blitter(frame, widget, player)
       mode = widget.blitter
     end
   end
-  if mode ~= "kgp" and mode ~= "sextant" and mode ~= "halfblock" then
+  if mode ~= "kgp" and mode ~= "octant" and mode ~= "sextant" and mode ~= "halfblock" then
     mode = "kgp"
   end
   return mode
@@ -212,7 +212,7 @@ function VIDEO:render_stateful(frame, rect, player)
       px_h = blit_rows * 2
     else
       px_w = blit_cols * 2
-      px_h = blit_rows * 3
+      px_h = blit_rows * (mode == "octant" and 4 or 3)
     end
     if px_w < 1 then px_w = 1 end
     if px_h < 1 then px_h = 1 end

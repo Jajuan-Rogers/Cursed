@@ -4,6 +4,7 @@ local check, check_eq, check_error = support.check, support.check_eq, support.ch
 local Buffer = require("cursed.core.buffer")
 local Frame = require("cursed.core.frame")
 local BigText = require("cursed.widgets.big_text")
+local Blitter = require("cursed.media.blitter")
 
 local function cell_text(buffer, x, y)
   local c = buffer:get_cell(x, y)
@@ -63,13 +64,14 @@ function tests.exact_cells()
 end
 
 function tests.all_modes()
-  local modes = { "halfblock", "sextant", "braille", "block", "ascii" }
+  local modes = { "halfblock", "sextant", "braille", "block", "ascii", "octant" }
   for i = 1, #modes do
     local frame = Frame.new({ buffer = Buffer.new(20, 10) })
     local bt = BigText.new({ text = "H", mode = modes[i] })
     bt:render(frame, { x = 1, y = 1, width = 20, height = 10 })
     check(count_non_space(frame.buffer) > 0, modes[i] .. " non-empty")
-    local first = { "█", "▌", "⣇", "█", "#" }
+    local first = { "█", "▌", "⣇", "█", "#",
+      ffi.string(Blitter.OCTANT_GLYPHS[213], Blitter.OCTANT_LENGTHS[213]) }
     check_eq(cell_text(frame.buffer, 1, 1), first[i], modes[i] .. " top left of H")
     assert_clean(frame.buffer, modes[i] .. " clean")
   end
@@ -183,7 +185,7 @@ function tests.validation()
 end
 
 function tests.clipping()
-  local modes = { "halfblock", "sextant", "braille", "block", "ascii" }
+  local modes = { "halfblock", "sextant", "braille", "block", "ascii", "octant" }
   local rects = {
     { x = 3, y = 3, width = 0, height = 0 }, { x = 3, y = 3, width = 1, height = 1 },
     { x = 3, y = 3, width = 4, height = 3 }, { x = -7, y = -2, width = 12, height = 5 },
@@ -221,14 +223,9 @@ function tests.zero_alloc()
   local frame = Frame.new({ buffer = Buffer.new(40, 20) })
   local bt = BigText.new({ text = "hello world" })
   local rect = { x = 1, y = 1, width = 40, height = 20 }
-  for i = 1, 200 do bt:render(frame, rect) end
-  collectgarbage("collect")
-  collectgarbage("stop")
-  local before = collectgarbage("count")
-  for i = 1, 200 do bt:render(frame, rect) end
-  local after = collectgarbage("count")
-  local delta = (after - before) * 1024
-  collectgarbage("restart")
+  local delta = 1024 * support.allocated_kb(function()
+    for _ = 1, 200 do bt:render(frame, rect) end
+  end)
   check(delta < 32768, "render allocates " .. delta .. " bytes")
 end
 

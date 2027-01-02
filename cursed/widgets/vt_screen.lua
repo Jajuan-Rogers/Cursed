@@ -17,6 +17,9 @@ local PALETTE, RGB = 0x01000000, 0x02000000
 local BOLD, DIM, ITALIC, UNDERLINE, BLINK, REVERSE, STRIKE =
   0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 
+-- "unsigned char", or just "char" where that is unsigned, as on ARM Linux.
+local BYTE_NAME = tostring(ffi.typeof("uint8_t[1]")):match("^ctype<(.-) ?%[")
+
 local GROUND, ESC, CSI, CHARSET, STRING, STRING_ESC, ESC_INTER = 0, 1, 2, 3, 4, 5, 6
 
 -- DEC special graphics for bytes 0x5F..0x7E.
@@ -1067,7 +1070,8 @@ function VtScreen:feed(data, len)
     return self:_feed_bytes(self._in, n)
   elseif kind == "cdata" then
     -- The size of what a pointer points to is unknown.
-    if not tostring(ffi.typeof(data)):find("^ctype<[const ]*unsigned char %[") then
+    local name = tostring(ffi.typeof(data)):match("^ctype<(.-) ?%[")
+    if name == nil or name:gsub("const ", "") ~= BYTE_NAME then
       error("VtScreen:feed expects a string or a uint8_t array", 2)
     end
     local size = ffi.sizeof(data)

@@ -133,7 +133,7 @@ tests["split supports every arity and size kind"] = function()
     for i = 1, 600 do g.split_h((i / 10) .. "%") end
     for _, bad in ipairs({ "", "x", "-1", "10", "101%", "0*", "1e3%", "*2", ("9"):rep(400) .. "*",
       0 / 0, 1 / 0, -1, true }) do
-      check_error("split size", g.split_v, bad)
+      check_error("size", g.split_v, bad)
     end
     check_error("at least one", g.split_v)
     check_error("at most 8", g.split_v, 1, 1, 1, 1, 1, 1, 1, 1, 1)
@@ -186,7 +186,7 @@ tests["g is only valid inside draw"] = function()
     function() saved.split_v("*") end, function() saved.color("red") end,
     function() saved.inset(saved.area, 1) end, function() saved.draw(print, saved.area) end,
   }) do
-    check_error("inside draw", call)
+    check_error("while draw(g) is running", call)
   end
 end
 
@@ -197,6 +197,11 @@ tests["unsupported values are rejected"] = function()
     check_error("table value", g.box, g.area, {})
     check_error("expects a widget", g.draw, {}, g.area)
     check_error("expects a widget", g.draw, nil, g.area)
+    -- The message names the function that was called.
+    check_error("g.draw expects a widget, such as one made by tui.list, got number", g.draw, 5, g.area)
+    check_error("tui.graphics.draw: expected a widget, such as one made by tui.list, got nil",
+      tui.graphics.draw, nil, 1, 1)
+    check_error("got another table", tui.graphics.draw, {}, 1, 1)
   end)
 end
 
@@ -356,7 +361,8 @@ tests["dispatch"] = function()
   tui.raw.run = real_run
   if not ok then error(err, 0) end
 
-  check_error("expects a table", tui.run)
+  check_error("expects a table", tui.run, 1)
+  check_error("define tui.draw first", tui.run)
   check_error("draw is required", tui.run, { update = print })
   check_error("unknown key: colour", tui.run, { draw = print, colour = 1 })
   check_error("unknown key: 1", tui.run, { draw = print, "x" })

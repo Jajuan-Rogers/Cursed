@@ -5,10 +5,15 @@ local bit = require("bit")
 
 local Common = require("cursed.widgets.common")
 local Options = require("cursed.core.options")
+local Guard = require("cursed.core.jit_guard")
 local Sanitize = require("cursed.core.sanitize")
 local Scrollbar = require("cursed.widgets.scrollbar")
 local cell = require("cursed.core.cell")
 local monotonic_sec = require("cursed.ffi.posix").monotonic_sec
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 -- Everything that runs near untrusted code is bound here.
 local bxor = bit.bxor
@@ -18,6 +23,7 @@ local tonumber, tostring, type = tonumber, tostring, type
 local floor, max = math.floor, math.max
 local concat, insert, unpack = table.concat, table.insert, unpack
 local gethook, sethook, getinfo = debug.gethook, debug.sethook, debug.getinfo
+local debug_getmetatable, rawget = debug.getmetatable, rawget
 local byte, find, format, gmatch = string.byte, string.find, string.format, string.gmatch
 local gsub, match, rep, sub = string.gsub, string.match, string.rep, string.sub
 local decode_utf8, char_width, is_combining = cell.decode_utf8, cell.char_width, cell.is_combining
@@ -71,7 +77,7 @@ local function hook()
   sethook(hook, "", 1)
   error(abort, 0)
 end
-jit.off(hook)
+Guard.off(hook)
 
 local function rethrow(ok, ...)
   if abort ~= nil then error(abort, 0) end
@@ -306,12 +312,12 @@ local SAFE_BIT = pick(bit, "tobit tohex bnot band bor bxor lshift rshift arshift
 local SOURCE = getinfo(1, "S").source
 for _, library in pairs({ SAFE_STRING, SAFE_TABLE }) do
   for _, fn in pairs(library) do
-    if getinfo(fn, "S").source == SOURCE then jit.off(fn, true) end
+    if getinfo(fn, "S").source == SOURCE then Guard.off(fn, true) end
   end
 end
 for _, fn in pairs({ rethrow, safe_pcall, handle_error, safe_xpcall, check_pattern,
   check_match, limit_replacement, check_format }) do
-  jit.off(fn, true)
+  Guard.off(fn, true)
 end
 
 local function read_only(library)
@@ -371,8 +377,8 @@ local function run_limited(chunk, max_instructions)
   memory_limit, abort = old_memory, old_abort
   return results, stopped
 end
-jit.off(capture)
-jit.off(run_limited)
+Guard.off(capture)
+Guard.off(run_limited)
 HOST[capture], HOST[run_limited] = true, true
 
 -- Output --------------------------------------------------------------------------
@@ -592,12 +598,123 @@ end)
 
 -- Evaluation ------------------------------------------------------------------------
 
+-- One `a .. b .. c` is a single instruction. The hook can't interrupt it, and it can build
+-- hundreds of times the text that exists so far. Therefore, sandboxed code is compiled as
+-- `a ..K.. b ..K.. c`, where K is this value. It looks at each operand, from the right.
+local CONCAT = "__cursed_concat"
+local SMALL = 4096
+
+local function check_type(value)
+  local kind = type(value)
+  if kind == "string" or kind == "number" then return end
+  local mt = debug_getmetatable(value)
+  if type(mt) ~= "table" or rawget(mt, "__concat") == nil then
+    error("attempt to concatenate a " .. kind .. " value", 3)
+  end
+end
+
+local long_operand = {}
+function long_operand.__concat(left, operand)
+  local right, text = operand[1], to_text(left)
+  if text == nil then check_type(left) end
+  if text and #text + #right > MAX_STRING then
+    abort = MEMORY
+    error(abort, 0)
+  end
+  return left .. right
+end
+
+local function check_operand(_, right)
+  local text = to_text(right)
+  if text == nil then check_type(right) end
+  if text == nil or #text <= SMALL then return right end
+  return setmetatable({ text }, long_operand)
+end
+Guard.off(check_operand)
+Guard.off(check_type)
+Guard.off(long_operand.__concat)
+
+local concat_check = setmetatable({}, {
+  __concat = check_operand,
+  __metatable = false,
+})
+
+-- Returns the position after the string, comment or other token at `i`, and whether the
+-- token is `..`. `source` is known to be valid Lua.
+local function next_token(source, i)
+  local b = byte(source, i)
+  if b == 34 or b == 39 then -- quoted string
+    i = i + 1
+    local c = byte(source, i)
+    while c and c ~= b do
+      i = i + (c == 92 and 2 or 1)
+      c = byte(source, i)
+    end
+    return i + 1
+  end
+  local comment = b == 45 and byte(source, i + 1) == 45
+  if comment or b == 91 then
+    local level = match(source, "^%[(=*)%[", comment and i + 2 or i)
+    if level then
+      local _, last = find(source, "]" .. level .. "]", i + 2, true)
+      return (last or #source) + 1
+    end
+    if comment then return (find(source, "[\r\n]", i) or #source) + 1 end
+    return i + 1
+  end
+  if find(source, "^%.?%d", i) then -- number
+    local c = byte(source, i)
+    while c do
+      local sign = find(source, "^[eEpP][+-]", i)
+      if not sign and not find(source, "^[%w_.]", i) then break end
+      i = i + (sign and 2 or 1)
+      c = byte(source, i)
+    end
+    return i
+  end
+  if find(source, "^[%a_\128-\255]", i) then return (select(2, find(source, "^[%w_\128-\255]+", i))) + 1 end
+  if find(source, "^%.%.%.", i) then return i + 3 end
+  if find(source, "^%.%.", i) then return i + 2, true end
+  return i + 1
+end
+
+local function guard_concat(source)
+  if not find(source, "..", 1, true) then return source end
+  local parts, from, i, size = {}, 1, 1, #source
+  while i <= size do
+    local next_i, is_concat = next_token(source, i)
+    if is_concat then
+      parts[#parts + 1] = sub(source, from, next_i - 1)
+      parts[#parts + 1] = CONCAT .. ".. "
+      from = next_i
+    end
+    i = next_i
+  end
+  parts[#parts + 1] = sub(source, from)
+  return concat(parts)
+end
+
+local function compile_sandboxed(source)
+  local chunk, err = loadstring(source, "=repl", "t")
+  if not chunk then return nil, err end
+  chunk, err = loadstring("local " .. CONCAT .. " = ... return function(...) "
+    .. guard_concat(source) .. "\nend", "=repl", "t")
+  if not chunk then return nil, err end
+  return chunk(concat_check)
+end
+
+local function load_text(source) return loadstring(source, "=repl", "t") end
+
 local function compile(self, line)
   if #line > MAX_SOURCE then return nil, "the line is too long" end
   if self._sandbox and find(line, "[%z\27]") then return nil, "bytecode is not allowed" end
-  local chunk = loadstring("return " .. line, "=repl", "t")
+  if self._sandbox and find(line, CONCAT, 1, true) then
+    return nil, CONCAT .. " is reserved"
+  end
+  local load = self._sandbox and compile_sandboxed or load_text
+  local chunk = load("return " .. line)
   if chunk then return chunk end
-  return loadstring(line, "=repl", "t")
+  return load(line)
 end
 
 local function eval_lua(self, line)
@@ -709,6 +826,7 @@ local PLAIN_KEYS = {
 
 -- Takes the arguments of keypressed. Returns false for keys that aren't used.
 function Repl:handle_key(key, mods)
+  key = from_love(key)
   if type(key) ~= "string" or key == "" then return false end
   if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then
     local action = CTRL_KEYS[key]
@@ -724,12 +842,24 @@ function Repl:handle_key(key, mods)
   return insert_text(self, key)
 end
 
+-- The input has one line, so line breaks become spaces.
+function Repl:handle_paste(text)
+  if type(text) ~= "string" then return false end
+  text = Sanitize.text((text:gsub("[\r\n\t]+", " ")))
+  local room = MAX_INPUT - #self._text
+  if #text > room then text = Sanitize.text(sub(text, 1, room)) end
+  local pos = self._pos
+  set_text(self, sub(self._text, 1, pos) .. text .. sub(self._text, pos + 1), pos + #text)
+  return true
+end
+
 function Repl:handle_wheel(_, dy)
   if not Options.is_finite(dy) then return false end
   return scroll_by(self, floor(dy * WHEEL_LINES))
 end
 
 function Repl:handle_mouse(x, y, button)
+  button = button_name(button)
   local bar = self._bar
   if not self._bar_shown or not bar:handle_mouse(x, y, button) then return false end
   self._scroll = bar:max_offset() - bar:offset()

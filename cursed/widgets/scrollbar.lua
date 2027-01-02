@@ -3,6 +3,10 @@
 -- every frame and hit tested in handle_mouse / handle_drag.
 local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
+local Keys = require("cursed.core.keys")
+
+local button_name = Keys.button_name
+local ceil, floor, max, min = math.ceil, math.floor, math.max, math.min
 
 local WHERE = "tui.scrollbar"
 local MAX_SIZE = 2147483648
@@ -116,6 +120,8 @@ function Scrollbar:is_dragging()
   return self._dragging
 end
 
+function Scrollbar:_value() return self:offset() end
+
 function Scrollbar:handle_release()
   local was = self._dragging
   self._dragging = false
@@ -123,31 +129,44 @@ function Scrollbar:handle_release()
   return was
 end
 
+local VERTICAL = { track = "│", thumb = "█", first = "▲", last = "▼" }
+local HORIZONTAL = { track = "─", thumb = "█", first = "◀", last = "▶" }
+
 function Scrollbar:_reset_hit()
   self._bar_len = 0
   self._dragging = false
   self._drag_grab = 0
 end
 
+-- These use min and max because LuaJIT compiles them without branches. With an `if` for each
+-- limit, a dragged bar kept leaving the compiled code.
 local function compute_thumb(L, content, viewport)
   if content <= viewport then return L end
-  local thumb = math.floor(L * viewport / content + 0.5)
-  if thumb < 1 then thumb = 1 end
-  if thumb > L then thumb = L end
-  return thumb
+  return min(max(floor(L * viewport / content + 0.5), 1), L)
 end
 
 local function compute_pos(L, thumb, offset, max_offset)
   local span = L - thumb
   if span <= 0 or max_offset <= 0 then return 0 end
-  local pos = math.floor(span * offset / max_offset + 0.5)
+  local pos = floor(span * offset / max_offset + 0.5)
   if span >= 2 then
-    if offset > 0 and pos < 1 then pos = 1 end
-    if offset < max_offset and pos > span - 1 then pos = span - 1 end
+    -- At the ends only if the content is: `offset` counts whole steps or parts of them.
+    local at_least = min(ceil(offset), 1)
+    local at_most = span - min(ceil(max_offset - offset), 1)
+    pos = min(max(pos, at_least), at_most)
   end
-  if pos < 0 then pos = 0 end
-  if pos > span then pos = span end
-  return pos
+  return min(max(pos, 0), span)
+end
+
+-- Fills `len` cells of the bar, `offset` cells after its start.
+function Scrollbar:_fill_part(buffer, offset, len, style, glyph)
+  local fg, bg, attrs = Common.style_parts(style)
+  local from, cross = self._start + offset, self._cross
+  if self._orientation == "vertical" then
+    buffer:fill(cross, from, cross, from + len - 1, fg, bg, attrs, glyph)
+  else
+    buffer:fill(from, cross, from + len - 1, cross, fg, bg, attrs, glyph)
+  end
 end
 
 function Scrollbar:render(frame, rect)
@@ -201,16 +220,11 @@ function Scrollbar:render(frame, rect)
   local arrows = self._show_arrows and bar_len >= 3
   local L = arrows and (bar_len - 2) or bar_len
 
-  local content = self._content
-  local viewport = self._viewport
-  if content < 0 then content = 0 end
-  if viewport < 0 then viewport = 0 end
+  local content, viewport = max(self._content, 0), max(self._viewport, 0)
   local thumb = compute_thumb(L, content, viewport)
 
-  local max_offset = content - viewport
-  if max_offset < 0 then max_offset = 0 end
-  local offset = self._offset
-  if offset < 0 then offset = 0 elseif offset > max_offset then offset = max_offset end
+  local max_offset = max(content - viewport, 0)
+  local offset = min(max(self._offset, 0), max_offset)
   self._offset = offset
 
   local pos = compute_pos(L, thumb, offset, max_offset)
@@ -224,49 +238,21 @@ function Scrollbar:render(frame, rect)
   self._thumb_pos = pos
   self._thumb_len = thumb
 
-  local track_g, thumb_g, a1, a2
-  if vertical then
-    track_g, thumb_g, a1, a2 = "│", "█", "▲", "▼"
-  else
-    track_g, thumb_g, a1, a2 = "─", "█", "◀", "▶"
-  end
-
-  local tf, tb, ta = Common.style_parts(self._track_style)
-  local hf, hb, ha = Common.style_parts(self._thumb_style)
-
+  -- The track goes first and the thumb over it. Only what the next call needs is kept in
+  -- locals: with more, compiled code runs out of registers and is thrown away.
+  local glyphs = vertical and VERTICAL or HORIZONTAL
+  self:_fill_part(buffer, 0, bar_len, self._track_style, glyphs.track)
+  self:_fill_part(buffer, self._track_start - start + pos, thumb, self._thumb_style,
+    glyphs.thumb)
   if arrows then
-    if vertical then
-      buffer:set_cell(cross, start, a1, tf, tb, ta, 1)
-      buffer:set_cell(cross, start + bar_len - 1, a2, tf, tb, ta, 1)
-    else
-      buffer:set_cell(start, cross, a1, tf, tb, ta, 1)
-      buffer:set_cell(start + bar_len - 1, cross, a2, tf, tb, ta, 1)
-    end
+    self:_fill_part(buffer, 0, 1, self._track_style, glyphs.first)
+    self:_fill_part(buffer, bar_len - 1, 1, self._track_style, glyphs.last)
   end
-
-  local tstart = self._track_start
-  for i = 0, L - 1 do
-    local is_thumb = i >= pos and i < pos + thumb
-    local c = tstart + i
-    if vertical then
-      if is_thumb then
-        buffer:set_cell(cross, c, thumb_g, hf, hb, ha, 1)
-      else
-        buffer:set_cell(cross, c, track_g, tf, tb, ta, 1)
-      end
-    else
-      if is_thumb then
-        buffer:set_cell(c, cross, thumb_g, hf, hb, ha, 1)
-      else
-        buffer:set_cell(c, cross, track_g, tf, tb, ta, 1)
-      end
-    end
-  end
-
   return true
 end
 
 function Scrollbar:handle_mouse(x, y, button)
+  button = button_name(button)
   if button ~= nil and button ~= "left" then return false end
   if self._bar_len <= 0 then return false end
   local xi = Common.to_int(x, 0)

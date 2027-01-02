@@ -300,13 +300,7 @@ function tests.zero_allocation()
       modal:handle_mouse(10, 5, "left")
     end
   end
-  spin()
-  collectgarbage("collect")
-  collectgarbage("stop")
-  local before = collectgarbage("count")
-  spin()
-  local delta = collectgarbage("count") - before
-  collectgarbage("restart")
+  local delta = support.allocated_kb(spin)
   check(delta < 32, "allocated " .. delta .. " KB")
 end
 

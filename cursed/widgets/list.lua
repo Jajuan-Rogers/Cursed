@@ -97,6 +97,11 @@ function LIST.new(opts)
     highlight_style = opts.highlight_style,
     highlight_symbol = opts.highlight_symbol,
     style = opts.style,
+    marked_symbol = opts.marked_symbol,
+    unmarked_symbol = opts.unmarked_symbol,
+    marked_style = opts.marked_style,
+    -- Which rows are marked, for lists with multi_select. See cursed/widgets/marks.lua.
+    _marks = nil,
     _state = ListState.new(opts.state),
     _inner_rect = { x = 0, y = 0, width = 0, height = 0 },
   }, LIST)
@@ -142,6 +147,7 @@ function LIST:render_stateful(frame, rect, state)
   state.item_count = count
   state._outer_y = Common.to_int(rect.y, 1)
   state._inner_y = iy
+  state._inner_x, state._inner_width = ix, iw
   state._visible_rows = ih
 
   local selected = state.selected
@@ -181,6 +187,17 @@ function LIST:render_stateful(frame, rect, state)
   local highlight_style = state.highlight_style
   if highlight_style == nil then highlight_style = self.highlight_style end
 
+  local marks, mark_width = self._marks, 0
+  local marked_symbol, unmarked_symbol = self.marked_symbol, self.unmarked_symbol
+  local marked_style = self.marked_style
+  if marks ~= nil then
+    mark_width = Common.text_width(marked_symbol)
+    local other_width = Common.text_width(unmarked_symbol)
+    if other_width > mark_width then mark_width = other_width end
+    state._mark_x, state._mark_width = ix + symbol_width, mark_width
+  end
+  local text_offset = symbol_width + mark_width
+
   local max_x = ix + iw - 1
   local max_y = iy + ih - 1
   if max_y > buffer.height then max_y = buffer.height end
@@ -214,6 +231,10 @@ function LIST:render_stateful(frame, rect, state)
     local fg, bg, attrs = Common.resolve_style(
       item_style, base_fg, base_bg, base_attrs
     )
+    local is_marked = marks ~= nil and marks[item_index + 1] == true
+    if is_marked and marked_style ~= nil then
+      fg, bg, attrs = Common.resolve_style(marked_style, fg, bg, attrs)
+    end
     if is_selected then
       fg, bg, attrs = Common.resolve_style(highlight_style, fg, bg, attrs)
     end
@@ -222,8 +243,13 @@ function LIST:render_stateful(frame, rect, state)
       buffer:set_string(ix, y, symbol, fg, bg, attrs, iw)
     end
 
-    local item_x = ix + symbol_width
-    local item_width = iw - symbol_width
+    if mark_width > 0 and symbol_width < iw then
+      buffer:set_string(ix + symbol_width, y, is_marked and marked_symbol or unmarked_symbol,
+        fg, bg, attrs, iw - symbol_width)
+    end
+
+    local item_x = ix + text_offset
+    local item_width = iw - text_offset
     if item_x <= max_x and item_width > 0 then
       buffer:set_string(item_x, y, text, fg, bg, attrs, item_width)
     end

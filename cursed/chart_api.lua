@@ -2,6 +2,8 @@
 local ffi = require("ffi")
 
 local Chart = require("cursed.widgets.chart")
+local Kinds = require("cursed.widgets.chart.kinds")
+local Series = require("cursed.widgets.chart.series")
 local Options = require("cursed.core.options")
 local Sanitize = require("cursed.core.sanitize")
 local Session = require("cursed.session")
@@ -14,18 +16,13 @@ local GAP = 0 / 0
 
 local CHART_KEYS = Options.set_of("title x y series grid legend backend colormap")
 local AXIS_KEYS = Options.set_of("label min max")
-local SERIES_KEYS = {
-  line = Options.set_of("name kind color alpha"),
-  step = Options.set_of("name kind color alpha"),
-  area = Options.set_of("name kind color alpha baseline"),
-  scatter = Options.set_of("name kind color alpha marker size"),
-  histogram = Options.set_of("name kind color alpha baseline bar_width"),
-  heatmap = Options.set_of("name kind colormap min max"),
-}
--- The marker kinds of cursed.widgets.chart.
-local MARKERS = { dot = 1, cross = 2, x = 3, diamond = 4, circle = 5, square = 6 }
+local SERIES_KEYS = {}
+for name, kind in pairs(Kinds.all) do
+  SERIES_KEYS[name] = Options.set_of("name kind " .. kind.options)
+end
+local MARKERS = Series.MARKERS
 local BACKENDS = {
-  auto = "auto", kgp = "pixel", pixel = "pixel", sextant = "sextant",
+  auto = "auto", kgp = "pixel", pixel = "pixel", octant = "octant", sextant = "sextant",
   halfblock = "halfblock", braille = "braille", ascii = "ascii",
 }
 
@@ -272,6 +269,8 @@ function ChartApi:set_cells(name, rows)
   series.cols, series.rows, series.count = width, height, cells
   return self
 end
+
+function ChartApi:handle_hover(x, y) self:hover(x, y) end
 
 -- Points the crosshair at screen cell x, y, as passed to mousemoved. It is hidden
 -- without arguments and outside of the plot area.

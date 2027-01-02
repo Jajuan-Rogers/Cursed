@@ -560,13 +560,25 @@ local function plot_wu_pixel(self, px, py, coverage)
   buf[off + 3] = out_a
 end
 
+local function plot_wu_column(self, x, fy)
+  local iy = math.floor(fy)
+  local frac = fy - iy
+  plot_wu_pixel(self, x, iy, 1 - frac)
+  plot_wu_pixel(self, x, iy + 1, frac)
+end
+
+-- Dense series draw thousands of segments of one or two columns. LuaJIT cannot compile a
+-- loop that ends while it is being recorded: after a few attempts it blacklists the loop
+-- for good, and with it every loop around it. So such short runs must not reach the loop.
+-- The same goes for every other drawing loop that is called in a loop.
 local function aa_line_loop(self, ax, ay, slope, x_start, x_end)
+  if x_end - x_start < 2 then
+    plot_wu_column(self, x_start, ay + slope * (x_start - ax))
+    if x_end > x_start then plot_wu_column(self, x_end, ay + slope * (x_end - ax)) end
+    return
+  end
   for x = x_start, x_end do
-    local fy = ay + slope * (x - ax)
-    local iy = math.floor(fy)
-    local frac = fy - iy
-    plot_wu_pixel(self, x, iy, 1 - frac)
-    plot_wu_pixel(self, x, iy + 1, frac)
+    plot_wu_column(self, x, ay + slope * (x - ax))
   end
 end
 
@@ -1058,6 +1070,8 @@ local function native_size(rect_w, rect_h, backend, cell_px)
     if cw < 1 then cw = 1 end
     if ch < 1 then ch = 1 end
     return rect_w * cw, rect_h * ch
+  elseif backend == "octant" then
+    return rect_w * 2, rect_h * 4
   elseif backend == "sextant" then
     return rect_w * 2, rect_h * 3
   elseif backend == "halfblock" then
@@ -1076,7 +1090,8 @@ local function resolve_backend(frame, opts)
   end
   if backend == "auto" or backend == nil then backend = "kgp" end
   if backend == "pixel" then backend = "kgp" end
-  if backend ~= "kgp" and backend ~= "sextant" and backend ~= "halfblock" then
+  if backend ~= "kgp" and backend ~= "octant" and backend ~= "sextant"
+    and backend ~= "halfblock" then
     backend = "kgp"
   end
   return backend

@@ -3,11 +3,15 @@
 local BarChart = require("cursed.widgets.barchart")
 local BigText = require("cursed.widgets.big_text")
 local Block = require("cursed.widgets.block")
+local Calendar = require("cursed.widgets.calendar")
 local Canvas = require("cursed.widgets.canvas")
 local Checkbox = require("cursed.widgets.checkbox")
 local Common = require("cursed.widgets.common")
 local Gauge = require("cursed.widgets.gauge")
+local Keys = require("cursed.core.keys")
 local List = require("cursed.widgets.list")
+local Layer = require("cursed.widgets.layer")
+local Marks = require("cursed.widgets.marks")
 local Menu = require("cursed.widgets.menu")
 local Modal = require("cursed.widgets.modal")
 local Options = require("cursed.core.options")
@@ -24,6 +28,7 @@ local Spinner = require("cursed.widgets.spinner")
 local Table = require("cursed.widgets.table")
 local Tabs = require("cursed.widgets.tabs")
 local Terminal = require("cursed.widgets.terminal")
+local Textbox = require("cursed.widgets.textbox")
 local Tree = require("cursed.widgets.tree")
 local palette = require("cursed.core.palette")
 
@@ -104,10 +109,90 @@ local function styled_texts(where, name, values)
   return out
 end
 
+-- Selection, shared by lists and tables ------------------------------------------------
+
+-- The methods work on the widget's own state, which g.draw(widget, rect) and
+-- tui.graphics.draw use.
+local Selectable = {}
+
+function Selectable:selected()
+  local index = self._state.selected
+  return index, index and self[self._rows_name][index]
+end
+
+function Selectable:select(index)
+  if index ~= nil and (not Options.is_finite(index) or index < 1) then
+    error("select expects a row number from 1, or nil", 2)
+  end
+  local count = #self[self._rows_name]
+  index = index and math.floor(index)
+  if index and index > count then index = count end
+  self._state.selected = index ~= 0 and index or nil
+  return self
+end
+
+function Selectable:_value() return self._state.selected end
+
+function Selectable:handle_key(key, mods)
+  key = Keys.from_love(key)
+  if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then return false end
+  local state = self._state
+  local count = #self[self._rows_name]
+  local index = state.selected
+  if key == "enter" then return index ~= nil, index end
+  if key == "up" then index = (index or count + 1) - 1
+  elseif key == "down" then index = (index or 0) + 1
+  elseif key == "home" then index = 1
+  elseif key == "end" then index = count
+  elseif key == "pageup" then index = (index or 1) - math.max(1, state._visible_rows or 1)
+  elseif key == "pagedown" then index = (index or 1) + math.max(1, state._visible_rows or 1)
+  else return false end
+  if count < 1 then return true end
+  state.selected = index < 1 and 1 or index > count and count or index
+  return true
+end
+
+function Selectable:handle_mouse(x, y, button)
+  button = Keys.button_name(button)
+  local state = self._state
+  if button ~= nil and button ~= "left" then return false end
+  if not Options.is_finite(x) or not state._inner_x then return false end
+  if x < state._inner_x or x >= state._inner_x + state._inner_width then return false end
+  local before = state.selected
+  state._hit.y = state._outer_y
+  local index = state:select_at_click(state._hit, y)
+  if index == nil then return false end
+  return true, index == before and index
+end
+
+function Selectable:handle_wheel(_, dy)
+  if not Options.is_finite(dy) or dy == 0 then return false end
+  return self:handle_key(dy > 0 and "up" or "down")
+end
+
+local function make_selectable(self, rows_name)
+  self._rows_name = rows_name
+  self._state._hit = { x = 1, y = 1, width = 0, height = 0 }
+  self.selected, self.select, self._value = Selectable.selected, Selectable.select, Selectable._value
+  self.handle_key, self.handle_mouse = Selectable.handle_key, Selectable.handle_mouse
+  self.handle_wheel = Selectable.handle_wheel
+  return self
+end
+
 -- List --------------------------------------------------------------------------
 
 local LIST_KEYS = Options.set_of(
-  "items selected style highlight_style highlight_symbol" .. BLOCK_KEYS)
+  "items selected style highlight_style highlight_symbol multi_select marked marked_symbol "
+  .. "unmarked_symbol marked_style" .. BLOCK_KEYS)
+
+local MARK_OPTIONS = Options.set_of("marked marked_symbol unmarked_symbol marked_style")
+local MARK_METHODS = {
+  mark = Marks.mark, mark_all = Marks.mark_all, marked = Marks.marked,
+  is_marked = Marks.is_marked, marked_count = Marks.marked_count, _notify = Marks._notify,
+  _mark_count = 0,
+}
+local mark_key = Marks.with_keys(Selectable.handle_key)
+local mark_mouse = Marks.with_mouse(Selectable.handle_mouse)
 
 --- Replaces the items of a list.
 ---@param self Cursed.List
@@ -115,6 +200,7 @@ local LIST_KEYS = Options.set_of(
 ---@return Cursed.List self
 local set_items = Options.guard(function(self, items)
   self.items = styled_texts("list", "item", array("list", "items", items))
+  Marks.reset(self)
   return self
 end)
 
@@ -138,13 +224,134 @@ WidgetsApi.list = Options.guard(function(opts)
     state = { selected = integer(where, "selected", opts.selected, 1) },
   })
   self.set_items = set_items
+  make_selectable(self, "items")
+  for name, method in pairs(MARK_METHODS) do self[name] = method end
+  if not Options.boolean(where, "multi_select", opts.multi_select, false) then
+    for name in pairs(MARK_OPTIONS) do
+      if opts[name] ~= nil then error(where .. ": " .. name .. " needs multi_select = true", 0) end
+    end
+    return self
+  end
+  Marks.attach(self)
+  self.marked_symbol = Options.text(where, "marked_symbol", opts.marked_symbol) or "[x] "
+  self.unmarked_symbol = Options.text(where, "unmarked_symbol", opts.unmarked_symbol) or "[ ] "
+  self.marked_style = Options.style(where, "marked_style", opts.marked_style)
+  self.handle_key, self.handle_mouse = mark_key, mark_mouse
+  for _, row in ipairs(array(where, "marked", opts.marked)) do
+    if type(row) ~= "number" or self.items[row] == nil then
+      error(where .. ": marked: there is no row " .. Sanitize.text(row), 0)
+    end
+    self:mark(row)
+  end
   return self
 end)
 
 -- Table -------------------------------------------------------------------------
 
 local TABLE_KEYS = Options.set_of(
-  "header rows widths spacing selected style header_style highlight_style" .. BLOCK_KEYS)
+  "header rows widths spacing selected style header_style highlight_style selection "
+  .. "selected_column row_highlight_style column_highlight_style" .. BLOCK_KEYS)
+local SELECTIONS = Options.set_of("row column cell")
+
+-- Selecting cells and columns. The row is in state.selected as in other tables.
+local Cells = {}
+
+function Cells:selected_cell()
+  local state = self._state
+  local row, column = state.selected, state.column
+  if self.selection == "row" then column = nil end
+  if self.selection == "column" then row = nil end
+  return row, column, row and column and self.rows[row] and self.rows[row][column]
+end
+
+local function column_count(self)
+  return math.max(#self.widths, self.header and #self.header or 0)
+end
+
+function Cells:select_cell(row, column)
+  if self.selection == "row" then
+    error('select_cell needs a table with selection = "cell" or "column"', 2)
+  end
+  if row ~= nil and (not Options.is_finite(row) or row < 1)
+    or column ~= nil and (not Options.is_finite(column) or column < 1) then
+    error("select_cell expects a row and a column from 1, or nil", 2)
+  end
+  local state = self._state
+  row = row and math.min(math.floor(row), #self.rows)
+  column = column and math.min(math.floor(column), column_count(self))
+  state.selected = row ~= 0 and row or nil
+  state.column = column ~= 0 and column or nil
+  return self
+end
+
+-- One number for both, which costs nothing to compare.
+function Cells:_value()
+  local state = self._state
+  return (state.selected or 0) * 4096 + (state.column or 0)
+end
+
+function Cells:_changed_value() return self._state.selected, self._state.column end
+
+function Cells:handle_key(key, mods)
+  key = Keys.from_love(key)
+  local state, by_cell = self._state, self.selection == "cell"
+  local ctrl = type(mods) == "table" and mods.ctrl
+  if type(mods) == "table" and (mods.alt or mods.super) then return false end
+  if ctrl and not (key == "home" or key == "end") then return false end
+  local columns, column = column_count(self), state.column
+  if key == "left" or key == "right" or (key == "home" or key == "end") and not ctrl then
+    if columns < 1 then return true end
+    if key == "left" then column = (column or 2) - 1
+    elseif key == "right" then column = (column or 0) + 1
+    elseif key == "home" then column = 1
+    else column = columns end
+    state.column = column < 1 and 1 or column > columns and columns or column
+    if by_cell and state.selected == nil and #self.rows > 0 then
+      state.selected = math.min((state.offset or 0) + 1, #self.rows)
+    end
+    return true
+  end
+  if key == "enter" then
+    local row = by_cell and state.selected or nil
+    return column ~= nil and (row ~= nil or not by_cell), row, column
+  end
+  if by_cell then
+    local used = Selectable.handle_key(self, key)
+    if used and column == nil and columns > 0 then state.column = 1 end
+    return used
+  end
+  -- Without a selected row, the other keys scroll. Drawing limits the offset.
+  local page = math.max(1, state._visible_rows or 1)
+  local step = key == "up" and -1 or key == "down" and 1 or key == "pageup" and -page
+    or key == "pagedown" and page or key == "home" and -math.huge or key == "end" and math.huge
+  if not step then return false end
+  local most = math.max(0, #self.rows - page)
+  state.offset = math.max(0, math.min(most, (state.offset or 0) + step))
+  return true
+end
+
+function Cells:handle_mouse(x, y, button)
+  button = Keys.button_name(button)
+  local state = self._state
+  if button ~= nil and button ~= "left" then return false end
+  if not Options.is_finite(x) or not Options.is_finite(y) or not state._inner_x then return false end
+  if x < state._inner_x or x >= state._inner_x + state._inner_width then return false end
+  local column = self:column_at(x)
+  if column == nil then return false end
+  local old_row, old_column = state.selected, state.column
+  if self.selection == "column" then
+    local top = state._inner_y
+    if y < top or y >= top + state._header_height + state._visible_rows then return false end
+    state.column = column
+    return true, nil, column == old_column and column or nil
+  end
+  state._hit.y = state._outer_y
+  local row = state:select_at_click(state._hit, y)
+  if row == nil then return false end
+  state.column = column
+  if row == old_row and column == old_column then return true, row, column end
+  return true
+end
 
 local function table_rows(where, rows)
   local out = {}
@@ -170,6 +377,18 @@ end)
 WidgetsApi.table = Options.guard(function(opts)
   local where = "tui.table"
   opts = Options.table(where, opts == nil and {} or opts, TABLE_KEYS)
+  local selection = opts.selection or "row"
+  Options.choice(where, "selection", selection, SELECTIONS)
+  if selection == "row" and opts.selected_column ~= nil then
+    error(where .. ': selected_column needs selection = "cell" or "column"', 0)
+  end
+  if selection ~= "cell"
+    and (opts.row_highlight_style ~= nil or opts.column_highlight_style ~= nil) then
+    error(where .. ': row_highlight_style and column_highlight_style need selection = "cell"', 0)
+  end
+  if selection == "column" and opts.selected ~= nil then
+    error(where .. ': a table with selection = "column" has no selected row', 0)
+  end
   local widths = nil
   if opts.widths ~= nil then
     widths = {}
@@ -197,10 +416,23 @@ WidgetsApi.table = Options.guard(function(opts)
     header_style = Options.style(where, "header_style", opts.header_style or { attrs = "bold" }),
     highlight_style = Options.style(where, "highlight_style",
       opts.highlight_style or { attrs = "reverse" }),
+    selection = selection,
+    row_highlight_style = Options.style(where, "row_highlight_style", opts.row_highlight_style),
+    column_highlight_style = Options.style(where, "column_highlight_style",
+      opts.column_highlight_style),
     block = WidgetsApi.block(where, opts),
-    state = { selected = integer(where, "selected", opts.selected, 1) },
+    state = {
+      selected = selection ~= "column" and integer(where, "selected", opts.selected, 1) or nil,
+      column = integer(where, "selected_column", opts.selected_column, 1),
+    },
   })
   self.set_rows = set_rows
+  make_selectable(self, "rows")
+  self.selected_cell, self.select_cell = Cells.selected_cell, Cells.select_cell
+  if selection ~= "row" then
+    self._value, self._changed_value = Cells._value, Cells._changed_value
+    self.handle_key, self.handle_mouse = Cells.handle_key, Cells.handle_mouse
+  end
   return self
 end)
 
@@ -223,6 +455,27 @@ local set_titles = Options.guard(function(self, titles)
   return Tabs.set_titles(self, tab_titles("tabs", array("tabs", "titles", titles)))
 end)
 
+local function tabs_value(self) return self.selected end
+
+local function tabs_key(self, key, mods)
+  if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then return false end
+  local step = key == "left" and -1 or key == "right" and 1 or 0
+  if step == 0 or #self.titles == 0 then return false end
+  local index = (self.selected or 1) + step
+  self.selected = index < 1 and 1 or index > #self.titles and #self.titles or index
+  return true
+end
+
+local function tabs_mouse(self, x, y, button)
+  button = Keys.button_name(button)
+  local rect = self._drawn
+  if rect == nil or (button ~= nil and button ~= "left") then return false end
+  if not Options.is_finite(x) or not Options.is_finite(y) then return false end
+  local inner = self.block and self.block:inner(rect, self._inner_rect) or rect
+  if math.floor(y) ~= inner.y then return false end
+  return self:tab_at_click(rect, x) ~= nil
+end
+
 -- tui.tabs({ "One", "Two" }) or with options. Assign tabs.selected to switch.
 ---@param opts? Cursed.TabsOpts|(string|number)[]
 ---@return Cursed.Tabs
@@ -241,6 +494,7 @@ WidgetsApi.tabs = Options.guard(function(opts)
     block = WidgetsApi.block(where, opts),
   })
   self.set_titles = set_titles
+  self._value, self.handle_key, self.handle_mouse = tabs_value, tabs_key, tabs_mouse
   return self
 end)
 
@@ -564,14 +818,30 @@ function LogPane:print(...)
     self.last = self.last % self.max_lines + 1
     self.lines[self.last] = line
     if self.count < self.max_lines then self.count = self.count + 1 end
+    if self._scroll > 0 then self._scroll = self._scroll + 1 end
   end
   return self
 end
 
 ---@return Cursed.LogPane self
 function LogPane:clear()
-  self.lines, self.last, self.count = {}, 0, 0
+  self.lines, self.last, self.count, self._scroll = {}, 0, 0, 0
   return self
+end
+
+-- Scrolls through older lines. New ones do not move what is shown.
+function LogPane:handle_wheel(_, dy)
+  if not Options.is_finite(dy) or dy == 0 then return false end
+  return self:scroll(dy > 0 and 3 or -3)
+end
+
+function LogPane:scroll(lines)
+  local hidden = self.count - self._visible
+  if hidden < 0 then hidden = 0 end
+  local before = self._scroll
+  local now = before + math.floor(Options.is_finite(lines) and lines or 0)
+  self._scroll = now < 0 and 0 or now > hidden and hidden or now
+  return self._scroll ~= before
 end
 
 -- g.draw(console, rect, { scroll = n }) shows the lines from n lines further up.
@@ -587,7 +857,9 @@ function LogPane:render(frame, rect, state)
   local fg, bg, attrs = Common.style_parts(self.style)
 
   local rows = height < self.count and height or self.count
-  local scroll = type(state) == "table" and Common.non_negative(state.scroll) or 0
+  self._visible = height
+  local scroll = self._scroll
+  if type(state) == "table" then scroll = Common.non_negative(state.scroll) end
   if scroll > self.count - rows then scroll = self.count - rows end
   local max_lines = self.max_lines
   for row = 0, rows - 1 do
@@ -611,6 +883,8 @@ WidgetsApi.console = Options.guard(function(opts)
     lines = {},
     last = 0,
     count = 0,
+    _scroll = 0,
+    _visible = 0,
     max_lines = max_lines,
     style = Options.style(where, "style", opts.style),
     block = WidgetsApi.block(where, opts),
@@ -627,6 +901,17 @@ end)
 ---@type fun(opts?: Cursed.CheckboxOpts|string|number): Cursed.Checkbox
 WidgetsApi.checkbox = Checkbox.new
 
+-- tui.textbox("text") or with options.
+---@param opts? Cursed.CalendarOptions|string
+---@return Cursed.Calendar
+WidgetsApi.calendar = Options.guard(function(opts) return Calendar.new(opts, WidgetsApi.block) end)
+
+---@param opts? Cursed.TextboxOptions|string
+---@return Cursed.Textbox
+function WidgetsApi.textbox(opts)
+  return Textbox.new(opts, WidgetsApi.block)
+end
+
 -- tui.big_text("12:34") or with options.
 ---@type fun(opts?: Cursed.BigTextOpts|string|number): Cursed.BigText
 WidgetsApi.big_text = BigText.new
@@ -635,6 +920,10 @@ WidgetsApi.big_text = BigText.new
 WidgetsApi.scrollbar = Scrollbar.new
 ---@type fun(opts?: Cursed.MenuOpts): Cursed.Menu
 WidgetsApi.menu = Menu.new
+
+-- Drawn by tui.graphics.layer(layer, function(area) ... end).
+---@type fun(opts?: Cursed.LayerOptions): Cursed.Layer
+WidgetsApi.layer = Layer.new
 
 -- Drawn by g.modal(modal, function(g, area) ... end).
 ---@type fun(opts?: Cursed.ModalOpts): Cursed.Modal
@@ -658,6 +947,8 @@ end
 -- A pie that the running session closes. Like a chart it is adopted when it is drawn.
 local SessionPie = setmetatable({}, { __index = Pie })
 SessionPie.__index = SessionPie
+
+function SessionPie:handle_hover(x, y) self:hover(x, y) end
 
 function SessionPie:render(frame, rect)
   local session = Session.current()

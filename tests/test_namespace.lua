@@ -35,6 +35,8 @@ for _, name in ipairs(names) do
   local f = assert(io.open(root .. "/" .. name:gsub("%.", "/") .. ".lua", "r"))
   local source = f:read("*a")
   f:close()
+  -- Examples in comments require("cursed"). Code may not.
+  source = ("\n" .. source):gsub("\n%s*%-%-[^%[][^\n]*", "\n")
   for _, pattern in ipairs({
     "require%s*%(?%s*[\"']([^\"']+)[\"']",
     "require%s*,%s*[\"']([^\"']+)[\"']",

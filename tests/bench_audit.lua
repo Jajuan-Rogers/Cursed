@@ -23,6 +23,7 @@ local tui = require("cursed")
 
 local function check(condition, message)
   if not condition then error(message or "audit assertion failed", 2) end
+  return condition
 end
 
 local trace_starts = 0
@@ -30,6 +31,11 @@ local trace_stops = 0
 local total_aborts = 0
 local nyi_seen = {}
 local nyi_list = {}
+-- "Register coalescing too complex" is not about the code: the trace that LuaJIT happened to
+-- pick has too many values for the registers. It picks another one later. That is fine while
+-- it warms up, but not when frames are measured.
+local COALESCING = "register coalescing too complex"
+local measuring = false
 local abort_seen = {}
 local abort_list = {}
 
@@ -74,7 +80,7 @@ local function on_trace(what, tr, func, pc, otr, oex)
     local key = reason .. " @ " .. loc
     if reason:find("NYI", 1, true) ~= nil
       or reason:find("not yet implemented", 1, true) ~= nil then
-      if not nyi_seen[key] then
+      if not nyi_seen[key] and (measuring or not reason:find(COALESCING, 1, true)) then
         nyi_seen[key] = true
         nyi_list[#nyi_list + 1] = key
       end
@@ -99,14 +105,59 @@ local function reset_events()
   abort_list = {}
 end
 
--- `max_alloc_kb` limits everything allocated by the measured frames with the
--- collector stopped, which gc_delta cannot see because it is taken after a collect.
-local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
-  reset_events()
-  if type(jit.flush) == "function" then pcall(jit.flush) end
-  for _ = 1, warmup do fn() end
-  post_warmup = tonumber(post_warmup) or 0
-  for _ = 1, post_warmup do fn() end
+-- The most microseconds that a frame may take: 2.5 times the slowest of the CI machines (x64
+-- and ARM Linux, macOS) in January 2027. Loops that LuaJIT gives up on cost ten times more.
+-- Make the code faster instead of raising a limit.
+local MAX_US = {
+  full_stack_render = 170,
+  layout_and_canvas = 150,
+  blitter_halfblock = 77,
+  blitter_sextant = 930,
+  blitter_octant = 1350,
+  parser_feed = 3.5,
+  markup_parse = 3,
+  raster_canvas_sextant = 460,
+  raster_canvas_kgp = 1400,
+  chart_pixel = 570,
+  chart_braille = 730,
+  chart_sextant = 590,
+  chart_ascii = 350,
+  chart_heatmap = 150,
+  color_lerp_rgb = 0.1,
+  color_lerp_oklab = 0.4,
+  gradient_sample = 0.1,
+  spring_step = 0.1,
+  kgp_shm_diff = 2.7,
+  kgp_shm_diff_tmux = 6,
+  buffer_set_string_ascii = 0.8,
+  buffer_set_string_cjk = 28,
+  buffer_set_bytes_ascii = 0.8,
+  buffer_set_bytes_cjk = 56,
+  outbuf_numbers = 9.2,
+  chart_pixel_640_area = 4400,
+  layer1_text_layout = 110,
+  layer1_selection = 1000,
+  layer1_events = 76,
+  layer1_chart = 3600,
+  layer1_widgets = 120,
+  layer1_new_widgets = 460,
+  layer1_terminal_repl = 160,
+  love_graphics = 310,
+  love_gui = 220,
+  love_layers = 480,
+  love_textbox = 750,
+  love_inline = 60,
+  sixel_still = 90,
+  sixel_graphic = 450,
+  sixel_photo = 30000,
+}
+
+local MAX_GC_KB = 128
+-- A trace that LuaJIT compiles late is memory too, and some take 100 KB. Frames during which
+-- that happened are measured again. Code that leaks or allocates is over the limit each time.
+local MAX_WINDOWS = 4
+
+local function measure(frames, fn)
   collectgarbage("collect")
   collectgarbage("collect")
   local gc_before = collectgarbage("count")
@@ -120,14 +171,35 @@ local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
   local alloc_after = collectgarbage("count")
   collectgarbage("restart")
   if not loop_ok then error(loop_err, 0) end
-  local alloc_delta_kb = alloc_after - alloc_before
-  if alloc_delta_kb < 0 then alloc_delta_kb = 0 end
+  collectgarbage("collect")
+  collectgarbage("collect")
+  return elapsed, math.max(0, alloc_after - alloc_before),
+    math.max(0, collectgarbage("count") - gc_before)
+end
+
+-- `max_alloc_kb` limits everything allocated by the measured frames with the
+-- collector stopped, which gc_delta cannot see because it is taken after a collect.
+local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
+  reset_events()
+  if type(jit.flush) == "function" then pcall(jit.flush) end
+  for _ = 1, warmup do fn() end
+  post_warmup = tonumber(post_warmup) or 0
+  for _ = 1, post_warmup do fn() end
+  local max_us = check(MAX_US[name], name .. ": has no limit in MAX_US")
+  local elapsed, alloc_delta_kb, gc_delta = math.huge, nil, nil
+  measuring = true
+  for _ = 1, MAX_WINDOWS do
+    local stops_before = trace_stops
+    local window
+    window, alloc_delta_kb, gc_delta = measure(frames, fn)
+    -- Other processes can only make it slower, so the fastest measurement counts.
+    elapsed = math.min(elapsed, window)
+    local too_slow = elapsed * 1000000 / frames > max_us
+    local too_large = gc_delta >= MAX_GC_KB or alloc_delta_kb > (max_alloc_kb or math.huge)
+    if not too_slow and (not too_large or trace_stops == stops_before) then break end
+  end
+  measuring = false
   local alloc_b_per_frame = alloc_delta_kb * 1024 / frames
-  collectgarbage("collect")
-  collectgarbage("collect")
-  local gc_after = collectgarbage("count")
-  local gc_delta = gc_after - gc_before
-  if gc_delta < 0 then gc_delta = 0 end
   local avg_us = elapsed * 1000000 / frames
   local fps = frames / elapsed
   print(string.format(
@@ -146,13 +218,16 @@ local function run_workload(name, warmup, frames, fn, post_warmup, max_alloc_kb)
     end
   end
   check(#nyi_list == 0, name .. ": hot path has NYI trace aborts")
-  check(gc_delta < 128, name .. ": GC delta too large: " .. tostring(gc_delta) .. "KB")
+  check(gc_delta < MAX_GC_KB, name .. ": GC delta too large: " .. tostring(gc_delta) .. "KB")
+  check(avg_us <= max_us, string.format("%s: too slow: %.2fus/frame, limit %gus",
+    name, avg_us, max_us))
   if max_alloc_kb then
     print(string.format("[AUDIT] %s: gc_stopped_alloc=%.1fKB limit=%dKB",
       name, alloc_delta_kb, max_alloc_kb))
     check(alloc_delta_kb <= max_alloc_kb, name .. ": GC-stopped allocation too large: "
       .. tostring(alloc_delta_kb) .. "KB")
   end
+  return avg_us
 end
 
 local function discard_write(ptr, len)
@@ -621,104 +696,110 @@ workloads[#workloads + 1] = {
   name = "full_stack_render",
   warmup = 1200,
   frames = 5000,
-  fn = make_full_stack_workload(),
+  make = make_full_stack_workload,
 }
 workloads[#workloads + 1] = {
   name = "layout_and_canvas",
   warmup = 1000,
   frames = 5000,
-  fn = make_canvas_workload(),
+  make = make_canvas_workload,
 }
 workloads[#workloads + 1] = {
   name = "blitter_halfblock",
   warmup = 200,
   frames = 5000,
-  fn = make_blitter_workload("halfblock"),
+  make = function() return make_blitter_workload("halfblock") end,
 }
 workloads[#workloads + 1] = {
   name = "blitter_sextant",
   warmup = 200,
   frames = 5000,
-  fn = make_blitter_workload("sextant"),
+  make = function() return make_blitter_workload("sextant") end,
+}
+workloads[#workloads + 1] = {
+  name = "blitter_octant",
+  warmup = 200,
+  frames = 5000,
+  make = function() return make_blitter_workload("octant") end,
 }
 workloads[#workloads + 1] = {
   name = "parser_feed",
   warmup = 1000,
   frames = 5000,
-  fn = make_parser_workload(),
+  make = make_parser_workload,
 }
 
 workloads[#workloads + 1] = {
   name = "markup_parse",
   warmup = 500,
   frames = 5000,
-  fn = make_markup_workload(),
+  make = make_markup_workload,
 }
 workloads[#workloads + 1] = {
   name = "raster_canvas_sextant",
   warmup = 2000,
   frames = 500,
-  fn = make_raster_workload("sextant"),
+  make = function() return make_raster_workload("sextant") end,
 }
 workloads[#workloads + 1] = {
   name = "raster_canvas_kgp",
   warmup = 2000,
   frames = 200,
-  fn = make_raster_workload("kgp"),
+  make = function() return make_raster_workload("kgp") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel",
   warmup = 3000,
   frames = 2000,
-  fn = make_chart_workload("pixel"),
+  make = function() return make_chart_workload("pixel") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_braille",
   warmup = 200,
   frames = 2000,
-  fn = make_chart_workload("braille"),
+  make = function() return make_chart_workload("braille") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_sextant",
   warmup = 3000,
   frames = 2000,
-  fn = make_chart_workload("sextant"),
+  make = function() return make_chart_workload("sextant") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_ascii",
   warmup = 10000,
   frames = 2000,
-  fn = make_chart_workload("ascii"),
+  make = function() return make_chart_workload("ascii") end,
 }
 workloads[#workloads + 1] = {
   name = "chart_heatmap",
   warmup = 3000,
   frames = 2000,
-  fn = make_heatmap_workload(),
+  make = make_heatmap_workload,
 }
 workloads[#workloads + 1] = {
   name = "color_lerp_rgb",
   warmup = 1000,
   frames = 100000,
-  fn = make_lerp_rgb_workload(),
+  make = make_lerp_rgb_workload,
 }
 workloads[#workloads + 1] = {
   name = "color_lerp_oklab",
   warmup = 1000,
   frames = 100000,
-  fn = make_lerp_oklab_workload(),
+  make = make_lerp_oklab_workload,
 }
 workloads[#workloads + 1] = {
   name = "gradient_sample",
   warmup = 1000,
   frames = 100000,
-  fn = make_gradient_sample_workload(),
+  make = make_gradient_sample_workload,
 }
 workloads[#workloads + 1] = {
   name = "spring_step",
   warmup = 1000,
   frames = 100000,
-  fn = make_spring_step_workload(),
+  make = make_spring_step_workload,
 }
 
 local function make_buffer_string_workload(sample)
@@ -835,43 +916,44 @@ workloads[#workloads + 1] = {
   name = "buffer_set_string_ascii",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_string_workload(string.rep("HelloWorld", 8)),
+  make = function() return make_buffer_string_workload(string.rep("HelloWorld", 8)) end,
 }
 workloads[#workloads + 1] = {
   name = "buffer_set_string_cjk",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_string_workload(string.rep("中文测试", 10)),
+  make = function() return make_buffer_string_workload(string.rep("中文测试", 10)) end,
 }
 workloads[#workloads + 1] = {
   name = "buffer_set_bytes_ascii",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_bytes_workload(string.rep("HelloWorld", 8)),
+  make = function() return make_buffer_bytes_workload(string.rep("HelloWorld", 8)) end,
 }
 workloads[#workloads + 1] = {
   name = "buffer_set_bytes_cjk",
   warmup = 500,
   frames = 5000,
-  fn = make_buffer_bytes_workload(string.rep("中文测试", 10)),
+  make = function() return make_buffer_bytes_workload(string.rep("中文测试", 10)) end,
 }
 workloads[#workloads + 1] = {
   name = "outbuf_numbers",
   warmup = 10000,
   frames = 5000,
-  fn = make_outbuf_numbers_workload(),
+  make = make_outbuf_numbers_workload,
 }
 workloads[#workloads + 1] = {
   name = "chart_pixel_640_area",
   warmup = 200,
   frames = 200,
-  fn = make_chart_640_workload(),
+  make = make_chart_640_workload,
 }
 
 -- Drives a real Layer 1 session; only the terminal is fake. Every step is due.
-local function make_layer1_workload(app, input)
+local function make_layer1_workload(app, input, cols, rows)
+  cols, rows = cols or 80, rows or 24
   app.terminal = {
-    get_size = function() return 24, 80, 640, 384 end,
+    get_size = function() return rows, cols, cols * 8, rows * 16 end,
     poll_events = function()
       if input then return "input", input end
       return nil
@@ -972,6 +1054,203 @@ local function make_layer1_chart_workload(blitter)
       g.text(status, "frame ", ticks, "  phase ", phase)
     end,
   })
+end
+
+-- A game-like scene with the calls of tui.graphics.
+local function make_love_graphics_workload()
+  local ticks = 0
+  local title = { "orange", "Score ", "white", 0, "#8888ff", " \228\184\173\230\150\135" }
+  local zigzag = { 60, 20, 65, 15, 70, 20, 75, 15, 80, 20 }
+  local sky = { 0.1, 0.1, 0.2 }
+  tui.setBackgroundColor()
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function() ticks = ticks + 1 end,
+    draw = function()
+      title[4] = ticks % 1000
+      tui.setColor(sky)
+      tui.rectangle("fill", 1, 1, 120, 10)
+      tui.setColor("white")
+      tui.print(title, 2, 1)
+      tui.print(ticks % 100 / 7, 40, 1)
+      tui.setColor("yellow")
+      tui.circle("fill", 20 + ticks % 50, 10, 6)
+      tui.circle("line", 90, 15, 8 + ticks % 3)
+      tui.setColor("#ff8800")
+      tui.ellipse("line", 30, 25, 10, 4)
+      tui.polygon("fill", 40, 20, 52 + ticks % 4, 28, 36, 30)
+      tui.polygon("line", 100, 20, 110, 28, 92, 28)
+      tui.line(zigzag)
+      tui.line(1, 12, 118, 12 + ticks % 9)
+      tui.push("all")
+      tui.translate(ticks % 10, 2)
+      tui.setLineStyle("rounded")
+      tui.setStyle("bold", "underline")
+      tui.rectangle("line", 3, 20, 12, 5)
+      tui.print("@", 5, 22)
+      tui.pop()
+      tui.setScissor(60, 24, 30, 8)
+      tui.printf("The quick brown fox jumps over the lazy dog, again and again.", 60, 24, 28, "center")
+      tui.setScissor()
+      tui.points(ticks % 117 + 1, 35.5)
+    end,
+  }, nil, 120, 36)
+end
+
+-- See-through shapes and text on a full screen, and three layers: one is drawn anew, one
+-- keeps its content, and one is half see-through and in front.
+local function make_love_layers_workload()
+  local ticks = 0
+  local world = tui.layer()
+  local hud = tui.layer({ x = 80, y = 2, width = 36, height = 10, opacity = 0.75 })
+  local toast = tui.layer({ x = 20, y = 15, width = 40, height = 3, z = 5 })
+  local drawn = false
+  local function draw_world()
+    for y = 1, 36 do
+      tui.setColor("sea_green")
+      tui.print("~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~", 1, y)
+    end
+  end
+  local function draw_hud(area)
+    tui.clear("#000000c0")
+    tui.setColor("white")
+    tui.rectangle("line", area)
+    for i = 1, 8 do tui.print("Score and other numbers", 3, i + 1) end
+  end
+  local function draw_toast(area)
+    tui.setColor("black", "gold")
+    tui.rectangle("fill", area)
+    tui.printf("Saved \228\184\173\230\150\135", area, "center")
+  end
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function() ticks = ticks + 1 end,
+    draw = function()
+      if drawn then tui.graphics.layer(world) else tui.graphics.layer(world, draw_world) end
+      drawn = true
+      tui.setColor(0, 0, 0, 0.4)
+      tui.rectangle("fill", 1 + ticks % 20, 1, 60, 30)
+      tui.setColor(1, 0.5, 0, 0.6)
+      tui.circle("fill", 60, 18, 12 + ticks % 3)
+      tui.print("fading text", 5, 5)
+      toast:set_opacity(0.3 + ticks % 50 / 100)
+      tui.graphics.layer(toast, draw_toast)
+      tui.graphics.layer(hud, draw_hud)
+    end,
+  }, nil, 120, 36)
+end
+
+-- Two text boxes while someone types, selects and scrolls.
+local function make_love_textbox_workload()
+  local ticks = 0
+  local name = tui.textbox({ title = "Name", text = "J\195\169r\195\180me" })
+  local notes = tui.textbox({ multiline = true, title = "Notes",
+    text = ("The quick brown fox jumps over the lazy dog, \228\184\173\230\150\135. "):rep(4000)
+      .. ("\nshort"):rep(200) })
+  notes:set_cursor(1, 200)
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      notes:handle_wheel(0, ticks % 40 < 20 and -1 or 1)
+    end,
+    draw = function()
+      tui.graphics.draw(name, 1, 1, 40, 3)
+      tui.graphics.draw(notes, 1, 4, 120, 33)
+    end,
+  }, "\27[D\27[1;2D\27[1;2D", 120, 36)
+end
+
+-- A progress display below the prompt, with lines printed above it.
+local function make_love_inline_workload()
+  local ticks, old_print, print_above = 0, print, nil
+  local step = make_layer1_workload({
+    inline = 8,
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      if ticks % 10 == 0 then print_above("compiled another file") end
+    end,
+    draw = function()
+      tui.rectangle("line", 1, 1, 120, 8)
+      for i = 1, 6 do
+        tui.print("task", 3, i + 1)
+        tui.print(ticks * i % 1000, 12, i + 1)
+        tui.setColor("green")
+        tui.rectangle("fill", 20, i + 1, ticks * i % 90, 1)
+        tui.setColor()
+      end
+    end,
+  }, nil, 120, 36)
+  -- The one of the app, while the results of the benchmarks go to the old one.
+  print_above, print = print, old_print
+  return step
+end
+
+-- Sixel images of 320x240 pixels. `kind` is "still" with text that changes next to it,
+-- "graphic" for a few colors with a part that moves, or "photo" for new pixels in each frame.
+local function make_sixel_workload(kind)
+  local SixelManager = require("cursed.sixel.manager")
+  local manager = SixelManager.new({})
+  local renderer = tui.Renderer.new({ width = 80, height = 24, write_fn = discard_write,
+    image_manager = manager, blitter = "sixel", caps = { truecolor = true, blitter = "sixel" } })
+  local width, height, pictures = 320, 240, {}
+  for i = 0, 3 do
+    local data = ffi.new("uint32_t[?]", width * height)
+    for y = 0, height - 1 do
+      for x = 0, width - 1 do
+        local r, g, b = math.floor(x / 40) * 30, math.floor(y / 30) * 30, 90
+        if kind == "photo" then
+          r = math.floor(128 + 100 * math.sin(x / 50 + i))
+          g, b = math.floor(y * 255 / height), (x * 3 + y + i * 9) % 256
+        elseif math.abs(x - 40 - i * 60) < 12 and math.abs(y - 100) < 12 then
+          r, g, b = 255, 255, 0
+        end
+        data[y * width + x] = 0xFF000000 + b * 65536 + g * 256 + r
+      end
+    end
+    pictures[i] = data
+  end
+  local id = manager:upload_rgba(pictures[0], width, height)
+  local size = { cols = 80, rows = 24, xpixel = 640, ypixel = 384 }
+  local ticks, options = 0, {}
+  local function draw(frame)
+    frame.buffer:set_string(50 + ticks % 20, 3, "moving", 0, 0, 0)
+    manager:place(id, 2, 2, 40, 15, options)
+  end
+  return function()
+    ticks = ticks + 1
+    if kind ~= "still" then manager:update_rgba(id, pictures[ticks % 4], width, height) end
+    renderer:draw(size, draw)
+  end
+end
+
+-- Widgets that take input, with the lookups for the focus.
+local function make_love_gui_workload()
+  local ticks = 0
+  local list = tui.list({ items = { "one", "two", "three" }, title = "List" })
+  local boxes = {}
+  for i = 1, 8 do boxes[i] = tui.checkbox("box") end
+  local area = tui.scroll_area({ content_height = 40 })
+  local modal = tui.modal({ title = "Sure?", width = 30, height = 6 })
+  local function content()
+    for i = 1, 20 do tui.print(i, 1, i) end
+    tui.graphics.draw(boxes[8], 5, 3, 10, 1)
+  end
+  local function question(body) tui.printf("Really?", body, "center") end
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function() ticks = ticks + 1 end,
+    draw = function()
+      local top, rest = tui.rows(8, "*")
+      local left, right = tui.columns(rest, 30, "*")
+      tui.graphics.draw(list, tui.panel(left, "Files"))
+      for i = 1, 7 do tui.graphics.draw(boxes[i], top.x, i, 10, 1) end
+      tui.graphics.scrollArea(area, right, content)
+      if ticks % 100 == 0 then modal:close() elseif ticks % 50 == 0 then modal:open() end
+      tui.graphics.modal(modal, question)
+    end,
+  }, nil, 120, 36)
 end
 
 local function make_layer1_widgets_workload()
@@ -1103,6 +1382,42 @@ local function make_layer1_new_widgets_workload()
   })
 end
 
+-- Widgets with something selected in them: marked rows, cells, days.
+local function make_layer1_selection_workload()
+  local items, rows = {}, {}
+  for i = 1, 100 do
+    items[i] = "file " .. i .. ".lua"
+    rows[i] = { "row " .. i, tostring(i * 7), i % 3 == 0 and "" or "ok" }
+  end
+  local list = tui.list({ items = items, multi_select = true, title = "Files", selected = 1 })
+  for i = 1, 100, 3 do list:mark(i) end
+  local cells = tui.table({ header = { "name", "size", "state" }, rows = rows, selection = "cell",
+    row_highlight_style = { bg = "#202040" }, column_highlight_style = { bg = "#202040" } })
+  local columns = tui.table({ header = { "a", "b" }, rows = rows, widths = { "*", 8 },
+    selection = "column", selected_column = 2 })
+  local calendar = tui.calendar({ selected = "2027-02-10", week_numbers = true, border = true,
+    marks = { "2027-02-03", "2027-02-17" } })
+  local ticks = 0
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      list:handle_key(ticks % 80 < 40 and "down" or "up")
+      cells:handle_key(ticks % 4 < 2 and "right" or "left")
+      cells:handle_key(ticks % 80 < 40 and "down" or "up")
+      columns:handle_wheel(0, ticks % 80 < 40 and -1 or 1)
+      calendar:handle_key(ticks % 10 < 5 and "right" or "left")
+    end,
+    draw = function(g)
+      local a, b, c, d = g.split_h("*", "*", "*", 25)
+      g.draw(list, a)
+      g.draw(cells, b)
+      g.draw(columns, c)
+      g.draw(calendar, d)
+    end,
+  })
+end
+
 -- What a full-screen program and a scrolling one write, fed to the screens directly: a
 -- child process would only add noise. The REPLs show output, history and a long input.
 local function make_layer1_terminal_repl_workload()
@@ -1143,17 +1458,24 @@ local function make_layer1_terminal_repl_workload()
 end
 
 workloads[#workloads + 1] = {
+  name = "layer1_selection",
+  warmup = 3000,
+  frames = 5000,
+  make = make_layer1_selection_workload,
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
   name = "layer1_text_layout",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_text_layout_workload(),
+  make = make_layer1_text_layout_workload,
   max_alloc_kb = 128,
 }
 workloads[#workloads + 1] = {
   name = "layer1_events",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_events_workload(),
+  make = make_layer1_events_workload,
   max_alloc_kb = 128,
 }
 
@@ -1161,7 +1483,7 @@ workloads[#workloads + 1] = {
   name = "layer1_chart",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_chart_workload("kgp"),
+  make = function() return make_layer1_chart_workload("kgp") end,
   max_alloc_kb = 128,
 }
 
@@ -1169,7 +1491,7 @@ workloads[#workloads + 1] = {
   name = "layer1_widgets",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_widgets_workload(),
+  make = make_layer1_widgets_workload,
   max_alloc_kb = 128,
 }
 
@@ -1179,7 +1501,7 @@ workloads[#workloads + 1] = {
   frames = 5000,
   -- So many branches take a while to be compiled, and the traces count as memory.
   post_warmup = 6000,
-  fn = make_layer1_new_widgets_workload(),
+  make = make_layer1_new_widgets_workload,
   max_alloc_kb = 128,
 }
 
@@ -1187,15 +1509,149 @@ workloads[#workloads + 1] = {
   name = "layer1_terminal_repl",
   warmup = 3000,
   frames = 5000,
-  fn = make_layer1_terminal_repl_workload(),
+  make = make_layer1_terminal_repl_workload,
   max_alloc_kb = 128,
 }
 
-local audit_ok, audit_err = xpcall(function()
+workloads[#workloads + 1] = {
+  name = "love_graphics",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_graphics_workload,
+  max_alloc_kb = 128,
+}
+
+workloads[#workloads + 1] = {
+  name = "love_gui",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_gui_workload,
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
+  name = "love_layers",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_layers_workload,
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
+  name = "love_textbox",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_textbox_workload,
+  max_alloc_kb = 128,
+}
+
+workloads[#workloads + 1] = {
+  name = "love_inline",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_inline_workload,
+  max_alloc_kb = 1024,
+}
+for _, kind in ipairs({ "still", "graphic", "photo" }) do
+  workloads[#workloads + 1] = {
+    name = "sixel_" .. kind,
+    warmup = kind == "still" and 3000 or 200,
+    frames = kind == "still" and 5000 or 200,
+    make = function() return make_sixel_workload(kind) end,
+    max_alloc_kb = 128,
+  }
+end
+
+-- An app that draws all kinds of things, one after the other, must draw each as fast as an
+-- app that draws nothing else. LuaJIT never forgives code that it has given up on, so this
+-- is where loops that it cannot always compile are found out.
+local MIXED = {
+  "raster_canvas_sextant", "raster_canvas_kgp", "chart_pixel", "chart_sextant", "chart_ascii",
+  "chart_braille", "full_stack_render", "layer1_text_layout", "love_graphics",
+}
+local MAX_MIXED_RATIO = 2.5
+
+local function find_workload(name)
   for i = 1, #workloads do
-    local w = workloads[i]
-    run_workload(w.name, w.warmup, w.frames, w.fn or w.make(), w.post_warmup, w.max_alloc_kb)
-    run_cleanups(shm_cleanups)
+    if workloads[i].name == name then return workloads[i] end
+  end
+  error("no such workload: " .. tostring(name), 0)
+end
+
+-- `alone` has the time of each workload in a process of its own, on this machine.
+local function run_mixed(alone)
+  local guard = require("cursed.core.jit_guard")
+  local slow = {}
+  for i = 1, #MIXED do
+    local name = MIXED[i]
+    local draw = find_workload(name).make()
+    -- Some workloads draw without a renderer, which would do this.
+    local function fn()
+      guard.frame()
+      draw()
+    end
+    for _ = 1, 1500 do fn() end
+    local best = math.huge
+    for _ = 1, MAX_WINDOWS do
+      best = math.min(best, (measure(300, fn)) * 1000000 / 300)
+      if best <= alone[name] * MAX_MIXED_RATIO then break end
+    end
+    local ratio = best / alone[name]
+    print(string.format("[AUDIT] mixed %s: avg=%.2fus/frame alone=%.2fus ratio=%.2f limit=%.1f",
+      name, best, alone[name], ratio, MAX_MIXED_RATIO))
+    if ratio > MAX_MIXED_RATIO then slow[#slow + 1] = name end
+  end
+  check(#slow == 0, "slower after other drawing: " .. table.concat(slow, " "))
+end
+
+-- Each workload gets a process of its own, so that the earlier ones do not decide how well,
+-- and when, the later ones are compiled. `mixed` then runs some of them in one process.
+--   luajit tests/bench_audit.lua [name]   runs only the workloads whose name contains `name`
+--   luajit tests/bench_audit.lua --one name [file]   runs one workload in this process, and
+--     adds its time to the file
+if arg[1] ~= "--one" then
+  local function quote(text) return "'" .. text:gsub("'", "'\\''") .. "'" end
+  local luajit = quote(arg[-1] or "luajit") .. " " .. quote(arg[0]) .. " --one "
+  local only = arg[1]
+  local mixed = not only or ("mixed"):find(only, 1, true) ~= nil
+  local needed = {}
+  for i = 1, mixed and #MIXED or 0 do needed[MIXED[i]] = true end
+  local times = os.tmpname()
+  local ran, failed = 0, {}
+  local function run(name)
+    ran = ran + 1
+    io.stdout:flush()
+    local status = os.execute(luajit .. quote(name) .. " " .. quote(times))
+    if status ~= 0 and status ~= true then failed[#failed + 1] = name end
+  end
+  for i = 1, #workloads do
+    local name = workloads[i].name
+    if not only or name:find(only, 1, true) or needed[name] then run(name) end
+  end
+  if mixed then
+    if #failed == 0 then run("mixed") else print("[AUDIT] mixed: skipped after the failures") end
+  end
+  os.remove(times)
+  check(ran > 0, "no such workload: " .. tostring(only))
+  check(#failed == 0, "failed workloads: " .. table.concat(failed, " "))
+  print("[PASS] tests/bench_audit.lua")
+  return true
+end
+
+local audit_ok, audit_err = xpcall(function()
+  if arg[2] == "mixed" then
+    local alone = {}
+    for line in io.lines(check(arg[3], "mixed needs the file with the times")) do
+      local name, time = line:match("^(%S+) (%S+)$")
+      alone[name] = tonumber(time)
+    end
+    run_mixed(alone)
+    return
+  end
+  local w = find_workload(arg[2])
+  local avg_us = run_workload(w.name, w.warmup, w.frames, w.make(), w.post_warmup, w.max_alloc_kb)
+  if arg[3] then
+    local file = assert(io.open(arg[3], "a"))
+    file:write(w.name, " ", avg_us, "\n")
+    file:close()
   end
 end, debug.traceback)
 
@@ -1210,5 +1666,4 @@ if not audit_ok then
   error(audit_err, 0)
 end
 check(#leaked == 0, "leaked shared memory: " .. table.concat(leaked, " "))
-print("[PASS] tests/bench_audit.lua")
 return true

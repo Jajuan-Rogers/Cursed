@@ -207,6 +207,40 @@ function tests.endless_loops_time_out()
   hostile(r, "1", "^1$")
 end
 
+-- One concatenation is one instruction, which the hook can't interrupt.
+function tests.concatenation_bombs()
+  local r = Repl.new()
+  local before = collectgarbage("count")
+  collectgarbage("stop")
+  for _, line in ipairs({
+    "local s = ('x'):rep(16e6) return #(s" .. (" .. s"):rep(90) .. ")",
+    "local s = ('x'):rep(16e6) return #(s" .. ("..s"):rep(60) .. ")",
+    "local s = ('x'):rep(1e6) --[[ ' ]] local q = '\\'' .. [==[ ]] ]==] return #(s"
+      .. (" .. s"):rep(90) .. ")",
+  }) do
+    hostile(r, line, "^error: memory limit exceeded$")
+  end
+  local grown = collectgarbage("count") - before
+  collectgarbage("restart")
+  collectgarbage()
+  check(grown < 3 * 131072, "a concatenation allocated " .. grown .. " KB")
+
+  for line, expected in pairs({
+    ["'a'..1 ..2 .. 'b'"] = "^a12b$",
+    ["1 ..2"] = "^12$",
+    ["'x..y' .. \"\\\"..\" .. [[..]] .. [=[]..]=]"] = '^x%.%.y"%.%.%.%.%]%.%.$',
+    ["#(('x'):rep(9000) .. ('y'):rep(9000) .. 'z')"] = "^18001$",
+    ["(function(...) return select('#', ...) .. '' end)(1, 2)"] = "^2$",
+    ["'a' .. nil"] = "attempt to concatenate a nil value",
+    ["'a' .. 'b' -- .. 'c'"] = "^ab$",
+    ["0x1p4 .. 'a' .. 1e+2 .. .5"] = "^16a1000%.5$",
+    ["__cursed_concat"] = "reserved",
+    ["local a = {'b'} return a[1]..a[1]"] = "^bb$",
+  }) do
+    hostile(r, line, expected)
+  end
+end
+
 function tests.memory_and_cpu_bombs()
   local r = Repl.new()
   hostile(r, "local s = 'x' while true do s = s .. s end", "^error: memory limit exceeded$")

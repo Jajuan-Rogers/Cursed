@@ -88,6 +88,12 @@ function Common.text_width(str)
   local width = 0
   local i = 1
   local len = #str
+  -- One or two characters stay out of the loop, which LuaJIT would blacklist: see
+  -- aa_line_loop in raster_canvas.lua.
+  local cp1, second = cell.decode_utf8(str, 1)
+  if second > len then return cell.char_width(cp1) end
+  local cp2, third = cell.decode_utf8(str, second)
+  if third > len then return cell.char_width(cp1) + cell.char_width(cp2) end
   while i <= len do
     local cp, next_i = cell.decode_utf8(str, i)
     if not cp then break end

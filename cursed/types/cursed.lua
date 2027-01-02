@@ -1,0 +1,344 @@
+---@meta _
+-- LuaCATS types for Cursed's public API: `local tui = require("cursed")`.
+-- Editor tooling only, never required at runtime. Where a class is also annotated in
+-- cursed/, members are declared here as fields so that these docs win on hover.
+
+---Cursed, a terminal UI library.
+---
+---Define callbacks such as `tui.draw`, then call `tui.run()`:
+---
+---```lua
+---local tui = require("cursed")
+---
+---function tui.draw()
+---  tui.print("Hello", 2, 2)
+---end
+---
+---function tui.keypressed(key)
+---  if key == "escape" then tui.event.quit() end
+---end
+---
+---tui.run()
+---```
+---
+---Create widgets once, outside of `tui.draw`, and draw them with `tui.graphics.draw`.
+---@class Cursed: Cursed.RawExports
+---@field raw Cursed.Raw Layer 2: low-level loop, buffers and classes.
+---@field version string Library version.
+
+-- Callbacks. Apps define them, so they are optional.
+---@class Cursed
+---Called once, before the first frame. Load images and create things here.
+---
+---`arg` holds the command line arguments.
+---@field load? fun(arg: string[])
+---
+---Called before every frame. `dt` is the time since the last one in seconds, at most `0.25`.
+---
+---```lua
+---function tui.update(dt) x = x + 10 * dt end
+---```
+---@field update? fun(dt: number)
+---
+---Draws a frame. The screen is empty at the start. Required.
+---
+---```lua
+---function tui.draw()
+---  tui.setColor("yellow")
+---  tui.print("Hello", 2, 2)
+---end
+---```
+---@field draw? fun()
+---
+---A key was pressed, or repeats because it is held (`mods.is_repeat`).
+---
+---Keys have the names of LÖVE: `"a"`, `"return"`, `"escape"`, `"space"`, `"up"`. Letters are
+---lower case. For text, use `tui.textinput`.
+---@field keypressed? fun(key: Cursed.KeyConstant, mods: Cursed.KeyMods)
+---
+---A key was released. Only in terminals with the Kitty keyboard protocol.
+---@field keyreleased? fun(key: Cursed.KeyConstant, mods: Cursed.KeyMods)
+---
+---Text was typed: one character, with Shift and the keyboard layout applied.
+---@field textinput? fun(text: string)
+---
+---Called with text that was pasted, if no widget takes it. See `tui.textbox`.
+---
+---Lines end with `"\n"`, and control characters are gone. Without this callback, a paste
+---arrives as keys.
+---
+---```lua
+---function tui.pasted(text) input = input .. text end
+---```
+---@field pasted? fun(text: string)
+---
+---A mouse button was pressed on a cell. `1` is left, `2` right, `3` middle.
+---@field mousepressed? fun(x: integer, y: integer, button: integer, mods: Cursed.KeyMods)
+---
+---A mouse button was released.
+---@field mousereleased? fun(x: integer, y: integer, button: integer, mods: Cursed.KeyMods)
+---
+---The mouse moved to another cell. `dx`, `dy` is how far.
+---@field mousemoved? fun(x: integer, y: integer, dx: integer, dy: integer, mods: Cursed.KeyMods)
+---
+---The mouse wheel turned. `y` is `1` for up and `-1` for down, `x` is `1` for right.
+---@field wheelmoved? fun(x: integer, y: integer, mods: Cursed.KeyMods)
+---
+---The size of the terminal changed.
+---@field resize? fun(width: integer, height: integer)
+---
+---The terminal window got or lost the keyboard focus.
+---@field focus? fun(focused: boolean)
+
+---@class Cursed
+---Runs the app until it quits, then restores the terminal.
+---
+---- Without arguments, or with options only, it calls `tui.draw` and the other callbacks.
+---- With a table that has `draw`, it calls the functions in that table instead.
+---- It ends the process. With `exit = false` it returns `code, err`.
+---- Passing `(options, raw_app)` runs `cursed.raw.run` instead.
+---
+---```lua
+---function tui.draw() tui.print("Hello", 2, 2) end
+---tui.run({ target_fps = 30 })
+---```
+---@field run fun(options?: Cursed.RunOptions): (integer?, string?)
+---@field run fun(app: Cursed.App): (integer?, string?)
+---@field run fun(options: Cursed.Raw.RunOptions, raw_app: Cursed.Raw.App): boolean?, any, integer?
+---
+---Ends the app, the same as `tui.event.quit`. `code` is the exit code, `0` to `255`.
+---
+---You can also define it, as in LÖVE. It is then called before the app ends, and returning
+---`true` keeps the app running.
+---
+---```lua
+---function tui.quit() return unsaved and not asked_twice end
+---```
+---@field quit fun(code?: integer|Cursed.QuitReason): boolean?
+---
+---Requests a draw when `auto_redraw = false`. Only valid while running.
+---@field redraw fun()
+---
+---Returns monotonic time in seconds. Only differences are meaningful.
+---@field time fun(): number
+---
+---Blocks for `seconds` (`0` or more). Returns early if a signal ends the app.
+---@field sleep fun(seconds: number)
+
+---@class Cursed
+---Creates a chart of named series.
+---
+---```lua
+---local load_chart = tui.chart({ series = { { name = "cpu" } } })
+---load_chart:set("cpu", { 1, 4, 2 })
+---```
+---@field chart fun(options?: Cursed.ChartOptions): Cursed.Chart
+---
+---Creates a selectable list from items or options.
+---
+---```lua
+---local file_list = tui.list({ "a.lua", "b.lua" })
+---```
+---@field list fun(options?: Cursed.ListOptions|Cursed.Text[]): Cursed.List
+---
+---Creates a table.
+---
+---```lua
+---local process_table = tui.table({
+---  header = { "PID", "Name" },
+---  rows = { { "1", "init" } },
+---})
+---```
+---@field table fun(options?: Cursed.TableOptions): Cursed.Table
+---
+---Creates a tab bar from titles or options.
+---
+---```lua
+---local page_tabs = tui.tabs({ "Home", "Logs" })
+---```
+---@field tabs fun(options?: Cursed.TabsOptions|(string|number)[]): Cursed.Tabs
+---
+---Creates a text block from a string or options.
+---
+---```lua
+---local help_text = tui.paragraph({ text = "Read me", wrap = true })
+---```
+---@field paragraph fun(options?: Cursed.ParagraphOptions|string|number): Cursed.Paragraph
+---
+---Creates a fill bar from a ratio (`0..1`) or options.
+---
+---```lua
+---local disk_gauge = tui.gauge(0.5)
+---```
+---@field gauge fun(options?: Cursed.GaugeOptions|number): Cursed.Gauge
+---
+---Creates a sparkline from a values array or options.
+---
+---```lua
+---local trend_line = tui.sparkline({ 1, 3, 2, 5 })
+---```
+---@field sparkline fun(options?: Cursed.SparklineOptions|number[]): Cursed.Sparkline
+---
+---Creates a bar chart from bars or options.
+---
+---```lua
+---local load_bars = tui.barchart({ 3, { label = "io", value = 5 } })
+---```
+---@field barchart fun(options?: Cursed.BarChartOptions|(number|Cursed.Bar)[]): Cursed.BarChart
+---
+---Creates a free-form canvas from a paint function or options. Axes are `0..1`
+---by default, with `y` pointing up.
+---
+---```lua
+---local plot_canvas = tui.canvas(function(painter)
+---  painter:line(0, 0, 1, 1)
+---end)
+---```
+---@field canvas fun(options: Cursed.CanvasOptions|fun(painter: Cursed.Painter)): Cursed.Canvas
+---
+---Creates a progress bar. Without `total` it is indeterminate.
+---
+---```lua
+---local copy_bar = tui.progress({ total = 100, label = "copy" })
+---```
+---@field progress fun(options?: Cursed.ProgressOptions): Cursed.Progress
+
+---@class Cursed
+---Creates a box for typing text, with one line or many.
+---
+---```lua
+---local name = tui.textbox({ placeholder = "Your name" })
+---local notes = tui.textbox({ multiline = true, title = "Notes" })
+---```
+---@field textbox fun(options?: Cursed.TextboxOptions|string): Cursed.Textbox
+---
+---Creates a checkbox from a label or options.
+---
+---```lua
+---local accept_box = tui.checkbox("Accept terms")
+---```
+---@field checkbox fun(options?: Cursed.CheckboxOptions|string|number): Cursed.Checkbox
+---
+---Creates a calendar from a selected day or options.
+---
+---```lua
+---local due = tui.calendar({ selected = tui.date.today(), border = true })
+---function due.changed(self, date) status = date end
+---```
+---@field calendar fun(options?: Cursed.CalendarOptions|string): Cursed.Calendar
+---
+---Creates large block-font text from a string or options.
+---
+---```lua
+---local clock_text = tui.big_text("12:34")
+---```
+---@field big_text fun(options?: Cursed.BigTextOptions|string|number): Cursed.BigText
+---
+---Creates a standalone scrollbar.
+---
+---```lua
+---local side_bar = tui.scrollbar({ content_size = 100, viewport_size = 10 })
+---```
+---@field scrollbar fun(options?: Cursed.ScrollbarOptions): Cursed.Scrollbar
+---
+---Creates a scrollable viewport.
+---
+---```lua
+---local log_area = tui.scroll_area({ content_height = 200 })
+---```
+---@field scroll_area fun(options?: Cursed.ScrollAreaOptions): Cursed.ScrollArea
+---
+---Creates a collapsible tree from nodes or options.
+---
+---```lua
+---local file_tree = tui.tree({ { label = "src", children = { "a.lua" } } })
+---```
+---@field tree fun(options?: Cursed.TreeOptions|(string|number|Cursed.TreeNode)[]): Cursed.Tree
+---
+---Creates a menu bar or popup menu.
+---
+---```lua
+---local main_menu = tui.menu({
+---  items = { { label = "File", items = { "Open", "-", "Quit" } } },
+---})
+---```
+---@field menu fun(options?: Cursed.MenuOptions): Cursed.Menu
+---
+---Creates a dialog, closed unless `open = true`.
+---
+---```lua
+---local dialog = tui.modal({ title = "Confirm", width = 40, height = 7 })
+---```
+---@field modal fun(options?: Cursed.ModalOptions): Cursed.Modal
+---
+---Creates a see-through layer, drawn by `tui.graphics.layer`.
+---
+---```lua
+---local hud = tui.layer({ x = 2, y = 2, width = 24, height = 4, opacity = 0.8 })
+---```
+---@field layer fun(options?: Cursed.LayerOptions): Cursed.Layer
+---
+---Creates a pie or donut chart.
+---
+---```lua
+---local disk_pie = tui.pie({ slices = { { "used", 70 }, { "free", 30 } } })
+---```
+---@field pie fun(options?: Cursed.PieOptions): Cursed.Pie
+---
+---Starts a program in an embedded terminal (by default, your shell).
+---
+---```lua
+---local shell_pane = tui.terminal({ cmd = "htop" })
+---```
+---@field terminal fun(options?: Cursed.TerminalOptions): Cursed.Terminal
+---
+---Creates an interactive prompt that evaluates Lua in a sandbox by default.
+---
+---```lua
+---local lua_prompt = tui.repl({ prompt = "lua> " })
+---```
+---@field repl fun(options?: Cursed.ReplOptions): Cursed.Repl
+---
+---Decodes an image file; `tui.image.blank` creates an empty one. Only valid
+---while `tui.run` is running, e.g. in `load`.
+---
+---```lua
+---local logo = tui.image("logo.png")
+---```
+---@field image Cursed.ImageConstructor
+---
+---Opens a video file. Only valid while `tui.run` is running.
+---
+---```lua
+---local clip = tui.video("clip.mp4", { loop = false })
+---```
+---@field video fun(path: string, options?: Cursed.VideoOptions): Cursed.Video
+---@field video fun(options: Cursed.VideoOptions): Cursed.Video
+
+---@class Cursed
+---Makes a class: a kind of object with methods.
+---
+---Calling the class makes an object and passes the arguments to `init`. A class that is based
+---on another one has all of its methods, and `super` is the other class.
+---
+---```lua
+---local Enemy = tui.class("Enemy")
+---function Enemy:init(x) self.x, self.health = x, 3 end
+---function Enemy:draw() tui.print("e", self.x, 5) end
+---
+---local Boss = tui.class("Boss", Enemy)
+---function Boss:init(x)
+---  Boss.super.init(self, x)
+---  self.health = 50
+---end
+---
+---local boss = Boss(20)
+---boss:draw()
+---boss:is(Enemy)  --> true
+---```
+---
+---Functions such as `__tostring` and `__eq` work if they are defined in the class. Those of
+---`parent` are taken over if they were there before this call.
+---
+---`name` is what `tostring` shows.
+---@field class fun(name?: string, parent?: Cursed.Class): Cursed.Class
