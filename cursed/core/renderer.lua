@@ -4,6 +4,7 @@ local band, bor, bnot, rshift = bit.band, bit.bor, bit.bnot, bit.rshift
 
 local cell = require("cursed.core.cell")
 local Buffer = require("cursed.core.buffer")
+local Guard = require("cursed.core.jit_guard")
 local Rect = require("cursed.layout.rect")
 local Frame = require("cursed.core.frame")
 local Color = cell.Color
@@ -282,6 +283,7 @@ function Renderer.new(a, b, c, d)
   assert(width >= 0 and height >= 0,
     "Renderer.new requires width and height (or a terminal with a known size)")
 
+  Guard.prepare()
   local cap = math.max(256, width * height * 8 + 64)
   local self = setmetatable({
     width = width,
@@ -703,6 +705,7 @@ local function update_frame_size(self, cols, rows, xpixel, ypixel)
 end
 
 function Renderer:draw(terminal_or_size, draw_fn)
+  Guard.frame()
   if type(terminal_or_size) == "function" and draw_fn == nil then
     draw_fn = terminal_or_size
     terminal_or_size = nil

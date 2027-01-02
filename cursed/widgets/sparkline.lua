@@ -136,19 +136,25 @@ function SPARKLINE:render(frame, rect)
         if units > max_units then units = max_units end
       end
       if units > 0 then
-        local row = 0
-        while row < ih do
-          local remaining = units - row * 8
-          if remaining <= 0 then break end
-          local glyph
-          if remaining >= 8 then
-            glyph = FULL_BLOCK
-          else
-            glyph = EIGHTHS[remaining]
+        local full = math.floor(units / 8)
+        local bottom = iy + ih - 1
+        -- One or two cells stay out of the loop, which LuaJIT would blacklist: see
+        -- aa_line_loop in raster_canvas.lua.
+        if full < 3 then
+          if full > 0 then
+            buffer:set_cell(cell_x, bottom, FULL_BLOCK, base_fg, base_bg, base_attrs, 1)
           end
-          local py = iy + ih - 1 - row
-          buffer:set_cell(cell_x, py, glyph, base_fg, base_bg, base_attrs, 1)
-          row = row + 1
+          if full > 1 then
+            buffer:set_cell(cell_x, bottom - 1, FULL_BLOCK, base_fg, base_bg, base_attrs, 1)
+          end
+        else
+          for row = 0, full - 1 do
+            buffer:set_cell(cell_x, bottom - row, FULL_BLOCK, base_fg, base_bg, base_attrs, 1)
+          end
+        end
+        local rest = units - full * 8
+        if rest > 0 then
+          buffer:set_cell(cell_x, bottom - full, EIGHTHS[rest], base_fg, base_bg, base_attrs, 1)
         end
       end
     end

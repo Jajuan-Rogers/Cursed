@@ -117,8 +117,22 @@ local function fill_cells(u32, first, last, word, ch_len, fg, bg, attrs)
   end
 end
 
+local function fill_glyph(u32, idx, word, tail, fg)
+  local base = idx * CELL_WORDS
+  u32[base] = word
+  u32[base + 1] = 0
+  u32[base + 2] = tail
+  u32[base + 3] = fg
+end
+
 -- The same, but leaves the backgrounds.
 local function fill_glyphs(u32, first, last, word, tail, fg)
+  if last - first < 2 then
+    -- Short runs stay out of the loop, see has_control_or_c1.
+    fill_glyph(u32, first, word, tail, fg)
+    if last > first then fill_glyph(u32, last, word, tail, fg) end
+    return
+  end
   for base = first * CELL_WORDS, last * CELL_WORDS, CELL_WORDS do
     u32[base] = word
     u32[base + 1] = 0
@@ -178,26 +192,31 @@ local function clamp_utf8_len(source, start_i, byte_len)
   return clamped
 end
 
+-- Whether the codepoint at `i` is a control character, and where the next one starts.
+local function check_codepoint(str, i)
+  local b = str:byte(i)
+  if b < 0x80 then return b < 0x20 or b == 0x7F, i + 1 end
+  local cp, next_i = cell.decode_utf8(str, i)
+  return cp < 0xA0 or (cp == 0xFFFD and b <= 0x9F), next_i
+end
+
+-- The glyph of a cell is nearly always one codepoint, and seldom more than two. The loop
+-- would run only once for it, and LuaJIT would blacklist it with everything that calls
+-- set_cell: see aa_line_loop in raster_canvas.lua. So it is left to longer strings.
 local function has_control_or_c1(str)
   local len = #str
   if len == 1 then
     local b = str:byte(1)
-    if b >= 0x20 and b < 0x7F then return false end
-    return true
+    return b < 0x20 or b >= 0x7F
   end
-  local i = 1
+  local control, i = check_codepoint(str, 1)
+  if control or i > len then return control end
+  control, i = check_codepoint(str, i)
+  if control or i > len then return control end
+  i = 1
   while i <= len do
-    local b = str:byte(i)
-    if b < 0x20 or b == 0x7F then return true end
-    if b < 0x80 then
-      i = i + 1
-    else
-      local cp, next_i = cell.decode_utf8(str, i)
-      if not cp then break end
-      if cp < 0x20 or (cp >= 0x7F and cp < 0xA0) then return true end
-      if cp == 0xFFFD and b >= 0x80 and b <= 0x9F then return true end
-      i = (next_i and next_i > i) and next_i or (i + 1)
-    end
+    control, i = check_codepoint(str, i)
+    if control then return true end
   end
   return false
 end
@@ -310,6 +329,16 @@ function Buffer:set_string(x, y, str, fg, bg, attrs, max_width)
   end
 
   local length = #str
+  local first, after_first = cell.decode_utf8(str, 1)
+  if after_first > length then
+    -- A single glyph stays out of the loop, see has_control_or_c1.
+    local b1 = str:byte(1)
+    local width = (first == 0xFFFD and b1 >= 0x80 and b1 <= 0x9F) and 0 or cell.char_width(first)
+    if width == 0 or xi < 1 or xi + width - 1 > limit_x then return 0 end
+    self:_set_cell_source(xi, yi, str, 1, length, fg, bg, attrs, width)
+    return width
+  end
+
   local i = 1
   local last_idx = -1
   local written_cols = 0
@@ -389,6 +418,15 @@ function Buffer:set_bytes(x, y, ptr, len, fg, bg, attrs, max_width, offset)
   end
 
   local u8 = self._u8
+  local first, after_first = decode_ptr(ptr, i, length)
+  if after_first >= length then
+    -- A single glyph stays out of the loop, see has_control_or_c1.
+    local width = cell.char_width(first)
+    if width == 0 or xi < 1 or xi + width - 1 > limit_x then return 0 end
+    put_codepoint(u8, self:_place_cell(xi, yi, fg, bg, attrs, width), 0, ptr, i, length - i)
+    return width
+  end
+
   local last_idx = -1
   local written_cols = 0
 
@@ -498,6 +536,12 @@ function Buffer:fill_word(x1, y1, x2, y2, fg, bg, attrs, word, ch_len)
   if x2 < x1 or y2 < y1 then return end
 
   fg, bg, attrs = fg or 0, bg or 0, band(attrs or 0, 0xFFFF)
+  if y2 - y1 < 2 then
+    -- Most fills are one row high. They stay out of the loop, see has_control_or_c1.
+    fill_row(self, y1, x1, x2, fg, bg, attrs, word, ch_len)
+    if y2 > y1 then fill_row(self, y2, x1, x2, fg, bg, attrs, word, ch_len) end
+    return
+  end
   for y = y1, y2 do fill_row(self, y, x1, x2, fg, bg, attrs, word, ch_len) end
 end
 

@@ -6,6 +6,7 @@ local band, rshift = bit.band, bit.rshift
 
 local Buffer = require("cursed.core.buffer")
 local cell = require("cursed.core.cell")
+local Guard = require("cursed.core.jit_guard")
 local Rect = require("cursed.layout.rect")
 
 local CELL_WORDS = cell.CELL_SIZE / 4
@@ -44,7 +45,7 @@ end
 -- returns ("NYI: return to lower frame"), so there is a frame in between. That one must
 -- not be compiled itself, which would only move the problem.
 local function call(fn, a, b, c) fn(a, b, c) end
-jit.off(call)
+Guard.off(call)
 
 function Scratch.protected_call(fn, a, b, c)
   return pcall(call, fn, a, b, c)

@@ -5,6 +5,7 @@ local bit = require("bit")
 
 local Common = require("cursed.widgets.common")
 local Options = require("cursed.core.options")
+local Guard = require("cursed.core.jit_guard")
 local Sanitize = require("cursed.core.sanitize")
 local Scrollbar = require("cursed.widgets.scrollbar")
 local cell = require("cursed.core.cell")
@@ -76,7 +77,7 @@ local function hook()
   sethook(hook, "", 1)
   error(abort, 0)
 end
-jit.off(hook)
+Guard.off(hook)
 
 local function rethrow(ok, ...)
   if abort ~= nil then error(abort, 0) end
@@ -311,12 +312,12 @@ local SAFE_BIT = pick(bit, "tobit tohex bnot band bor bxor lshift rshift arshift
 local SOURCE = getinfo(1, "S").source
 for _, library in pairs({ SAFE_STRING, SAFE_TABLE }) do
   for _, fn in pairs(library) do
-    if getinfo(fn, "S").source == SOURCE then jit.off(fn, true) end
+    if getinfo(fn, "S").source == SOURCE then Guard.off(fn, true) end
   end
 end
 for _, fn in pairs({ rethrow, safe_pcall, handle_error, safe_xpcall, check_pattern,
   check_match, limit_replacement, check_format }) do
-  jit.off(fn, true)
+  Guard.off(fn, true)
 end
 
 local function read_only(library)
@@ -376,8 +377,8 @@ local function run_limited(chunk, max_instructions)
   memory_limit, abort = old_memory, old_abort
   return results, stopped
 end
-jit.off(capture)
-jit.off(run_limited)
+Guard.off(capture)
+Guard.off(run_limited)
 HOST[capture], HOST[run_limited] = true, true
 
 -- Output --------------------------------------------------------------------------
@@ -629,9 +630,9 @@ local function check_operand(_, right)
   if text == nil or #text <= SMALL then return right end
   return setmetatable({ text }, long_operand)
 end
-jit.off(check_operand)
-jit.off(check_type)
-jit.off(long_operand.__concat)
+Guard.off(check_operand)
+Guard.off(check_type)
+Guard.off(long_operand.__concat)
 
 local concat_check = setmetatable({}, {
   __concat = check_operand,
