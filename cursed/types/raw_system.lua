@@ -121,6 +121,42 @@ function Renderer:enter_alt_screen() end
 ---@return string? err
 function Renderer:exit_alt_screen() end
 
+---Uses `height` rows below the cursor instead of the whole screen. Call it before the first
+---frame, in place of `enter_alt_screen`.
+---@param fresh_line? boolean Start on the line after the cursor.
+---@return integer? bytes
+---@return string? err
+function Renderer:enter_inline(fresh_line) end
+
+---Prints lines above an inline app, together with the next frame.
+---@param lines string Must be free of escape sequences other than colors. Each line ends with `"\r\n"`.
+---@param long? boolean Whether one of them may be wider than the terminal.
+function Renderer:print_above(lines, long) end
+
+---Returns the escape sequence that sets a text color, for `print_above`.
+---@param color integer A value from `tui.Color`.
+---@return string sequence
+---@nodiscard
+function Renderer:color_sequence(color) end
+
+---For image managers: puts bytes that paint an image into the frame.
+---@param pos integer Where the output buffer continues.
+---@param x integer Column, from `0`.
+---@param y integer Row, from `0`.
+---@param ptr ffi.cdata* The bytes.
+---@param len integer How many.
+---@return integer pos
+function Renderer:put_image(pos, x, y, ptr, len) end
+
+---For image managers: empties cells of a row, and the pixels on them.
+---@param pos integer Where the output buffer continues.
+---@param x integer Column, from `0`.
+---@param y integer Row, from `0`.
+---@param count integer How many cells.
+---@param bg integer The color they get.
+---@return integer pos
+function Renderer:put_erase(pos, x, y, count, bg) end
+
 ---Hides the cursor.
 ---@return integer? bytes
 ---@return string? err

@@ -80,7 +80,7 @@ tui.run()
 ```
 
 - **Callbacks:** `load(arg)`, `update(dt)`, `draw()`, `keypressed`, `keyreleased`,
-  `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`
+  `textinput`, `pasted`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`
   and `quit` (return `true` to stay). Keys have the names of LÖVE. Options go to `tui.run`,
   as in `tui.run({ target_fps = 30 })`.
 - **Drawing:** `print`, `printf`, `rectangle`, `circle`, `ellipse`, `line`, `polygon`,
@@ -99,11 +99,73 @@ tui.run()
 | Unit | pixels, from `0, 0` | character cells, from `1, 1`. Shapes use 2 x 4 dots per cell |
 | Circles | round | round too: the radius counts columns, rows are half as many |
 | Fonts | `setFont` | `tui.setStyle("bold", "underline")` and `tui.big_text` |
-| Colors | `setColor(r, g, b, a)` | the same, also `"red"` and `"#ff8800"`. Alpha is ignored |
+| Colors | `setColor(r, g, b, a)` | the same, also `"red"` and `"#ff8800"`. Alpha mixes with the cells below |
+| Canvases | `newCanvas` | `tui.layer`, see below |
 | Colored text | `{ {1,0,0}, "red" }` | the same, also `{ "red", "text" }` |
 | `isDown`, `keyreleased` | exact | exact with the Kitty keyboard protocol. Otherwise `isDown` is a guess from key repeat, and `keyreleased` is never called |
 | Transforms | move, rotate, scale | `translate` only |
 | Images | `love.graphics.newImage` | `tui.image(path)`, drawn with `tui.graphics.draw` |
+
+### Text boxes and pasting
+
+`tui.textbox` edits text: one line, or many with `multiline = true`. It knows words, selection,
+undo, copy and paste, the mouse, and wide characters. Pasted text arrives in one piece, so its
+line breaks never press Enter.
+
+```lua
+local name = tui.textbox({ placeholder = "Your name" })
+function name.activated(self) save(self:text()) end
+
+function tui.draw() tui.graphics.draw(name, 2, 2, 30, 3) end
+function tui.pasted(text) end -- what no widget took
+```
+
+### Layers and transparency
+
+`setColor` and `setBackgroundColor` take an alpha, as `tui.setColor(1, 0, 0, 0.5)` or
+`"#ff000080"`. A layer is drawn on its own and then laid over the rest: give it an `opacity`,
+move it, and sort layers with `z`. Widgets in a layer get their input there.
+
+```lua
+local hud = tui.layer({ x = 4, y = 2, width = 30, height = 8, opacity = 0.9 })
+
+function tui.draw()
+  draw_world()
+  tui.graphics.layer(hud, function()
+    tui.clear("#101828c0")
+    tui.print("Score " .. score, 2, 2)
+  end)
+end
+```
+
+Call `tui.graphics.layer(hud)` without the function to show what it has without drawing it again.
+
+### Inline mode
+
+`tui.run({ inline = 5 })` uses five rows below the prompt instead of the whole screen, for
+progress displays, prompts and pickers. The output above stays and can be scrolled, and the last
+frame is still there when the app has ended.
+
+```lua
+function tui.update()
+  local file = next_file()
+  if not file then return tui.event.quit() end
+  print("compiled " .. file)                        -- a line above the app
+  tui.window.printAbove({ "yellow", "warning: " }, "unused variable") -- in color
+end
+
+tui.run({ inline = 5 })
+```
+
+It survives resizing, and everything else works as usual: widgets, layers, charts and images. The
+mouse is off unless you set `mouse = true`, so that the wheel scrolls the terminal.
+
+### Images
+
+Images, videos and charts use real pixels in terminals with the Kitty protocol or with sixel
+(foot, xterm, Windows Terminal, WezTerm, Konsole, mlterm and more), and block characters
+elsewhere. The best way is found out at startup, and `blitter` chooses one. Inside tmux, ask for
+`blitter = "sixel"` if both tmux and the terminal around it support it.
 
 ### One table instead of globals
 
@@ -172,8 +234,8 @@ tui.run({
   `tui.image.blank(width, height)` creates an image, and `tui.video(path)` a
   video with `play`, `pause`, `toggle`, `seek`, and `position`. Both are closed
   when the app ends. Decoding files needs the media shim. The media blitter is
-  chosen at startup with the `blitter` option (`auto`, `kgp`, `sextant`,
-  `halfblock`) and cannot yet be changed while running.
+  chosen at startup with the `blitter` option (`auto`, `kgp`, `sixel`,
+  `sextant`, `halfblock`) and cannot yet be changed while running.
 
 ## Editor support
 
@@ -194,6 +256,8 @@ Run them directly from the repository root; no path setup is needed.
 ```sh
 luajit examples/pong.lua              # shapes and held keys
 luajit examples/todo.lua              # widgets that handle their own input
+luajit examples/notes.lua             # text boxes, pasting, layers and transparency
+luajit examples/inline_build.lua      # inline mode with output above it
 luajit examples/widgets_showcase_demo.lua  # interactive widgets; Ctrl+Q quits
 luajit examples/studio_demo.lua       # media, charts and input tabs
 luajit examples/dashboard_demo.lua    # widget dashboard

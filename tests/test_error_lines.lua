@@ -204,6 +204,8 @@ end
 tests["modules"] = function()
   check_lines("not running", {
     function() tui.window.setTitle("x") end,
+    function() tui.window.printAbove("x") end,
+    function() tui.window.setInlineHeight(3) end,
     function() tui.gui.setFocus(nil) end,
     function() local _ = tui.gui.getFocus() end,
     function() tui.gui.focusNext() end,
