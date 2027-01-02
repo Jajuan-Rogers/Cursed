@@ -765,6 +765,27 @@ local function in_ranges_bin(cp, lo_arr, hi_arr, count)
   return false
 end
 
+-- The widths of the first two planes, which have nearly every character in use. Looking
+-- them up is many times faster than searching the ranges.
+local PLANES_END = 0x20000
+local WIDTHS = ffi.new("uint8_t[?]", PLANES_END)
+ffi.fill(WIDTHS, PLANES_END, 1)
+
+local function set_widths(lo_arr, hi_arr, count, width)
+  for i = 0, count - 1 do
+    local lo, hi = lo_arr[i], hi_arr[i]
+    if hi >= PLANES_END then hi = PLANES_END - 1 end
+    if lo <= hi then ffi.fill(WIDTHS + lo, hi - lo + 1, width) end
+  end
+end
+set_widths(WIDE_LO, WIDE_HI, WIDE_COUNT, 2)
+set_widths(ZERO_LO, ZERO_HI, ZERO_COUNT, 0)
+-- Below U+0300 only controls and the soft hyphen have no width.
+ffi.fill(WIDTHS, 0x300, 1)
+ffi.fill(WIDTHS, 0x20, 0)
+ffi.fill(WIDTHS + 0x7F, 0xA0 - 0x7F, 0)
+WIDTHS[0xAD] = 0
+
 local function decode_utf8(str, index)
   local i = index or 1
   local b1 = str:byte(i)
@@ -828,15 +849,14 @@ local function decode_utf8(str, index)
 end
 
 local function is_combining(cp)
-  if not cp then return false end
-  if cp < 0x0300 then return false end
+  if not cp or cp < 0x0300 then return false end
+  if cp < PLANES_END then return WIDTHS[cp] == 0 end
   return in_ranges_bin(cp, ZERO_LO, ZERO_HI, ZERO_COUNT)
 end
 
 local function char_width(cp)
-  if not cp or cp == 0 then return 0 end
-  if cp < 0x20 or cp == 0xAD or (cp >= 0x7F and cp < 0xA0) then return 0 end
-  if cp < 0x0300 then return 1 end
+  if not cp or cp < 0 then return 0 end
+  if cp < PLANES_END then return WIDTHS[cp] end
   if in_ranges_bin(cp, ZERO_LO, ZERO_HI, ZERO_COUNT) then return 0 end
   if in_ranges_bin(cp, WIDE_LO, WIDE_HI, WIDE_COUNT) then return 2 end
   return 1

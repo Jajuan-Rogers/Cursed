@@ -806,6 +806,7 @@ Textbox.new = Options.guard(function(opts, make_block)
     -- What was drawn last, for the mouse.
     _x = 1, _y = 1, _shown_rows = 0,
     _row_line = {}, _row_first = {}, _row_last = {}, _row_final = {},
+    _row_text = {}, _drawn_width = 0,
     _clicks = 0,
   }, Textbox)
   forget_undo(self)
@@ -936,13 +937,23 @@ function Textbox:render(frame, rect)
   local line1, at1, line2, at2 = selected_range(self)
   local line, first = self._top, self._top_at
   local row_line, row_first, row_last = self._row_line, self._row_first, self._row_last
-  local row_final = self._row_final
+  local row_final, row_text, row_of_width = self._row_final, self._row_text, self._drawn_width
+  self._drawn_width = row_width
   for row = 1, height do
     if line == nil then
       buffer:fill(x, y + row - 1, x + width - 1, y + row - 1, fg, bg, attrs)
     else
       local text = lines[line]
-      local following = self._wrap and row_end(text, first, row_width) or nil
+      local following = nil
+      if self._wrap then
+        -- Most rows are the same as in the frame before.
+        if row_text[row] == text and row_first[row] == first and row_of_width == row_width then
+          following = not row_final[row] and row_last[row] or nil
+        else
+          following = row_end(text, first, row_width)
+        end
+      end
+      row_text[row] = text
       local last = following or #text
       row_line[row], row_first[row], row_last[row] = line, first, last
       row_final[row] = following == nil
