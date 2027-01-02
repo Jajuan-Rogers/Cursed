@@ -174,7 +174,7 @@ local WIDGETS = {
   { "LogPane", tui.console({}) }, { "Checkbox", tui.checkbox("") },
   { "BigText", tui.big_text("") }, { "Scrollbar", tui.scrollbar({}) },
   { "ScrollArea", tui.scroll_area({}) }, { "Tree", tui.tree({}) }, { "Menu", tui.menu({}) },
-  { "Modal", tui.modal({}) }, { "Pie", tui.pie({}) }, { "Repl", tui.repl({}) },
+  { "Modal", tui.modal({}) }, { "Layer", tui.layer({}) }, { "Pie", tui.pie({}) }, { "Repl", tui.repl({}) },
   { "Terminal", tui.terminal({ auto_start = false }) },
 }
 for i = 1, #WIDGETS do

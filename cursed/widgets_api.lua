@@ -9,6 +9,7 @@ local Common = require("cursed.widgets.common")
 local Gauge = require("cursed.widgets.gauge")
 local Keys = require("cursed.core.keys")
 local List = require("cursed.widgets.list")
+local Layer = require("cursed.widgets.layer")
 local Menu = require("cursed.widgets.menu")
 local Modal = require("cursed.widgets.modal")
 local Options = require("cursed.core.options")
@@ -748,6 +749,10 @@ WidgetsApi.big_text = BigText.new
 WidgetsApi.scrollbar = Scrollbar.new
 ---@type fun(opts?: Cursed.MenuOpts): Cursed.Menu
 WidgetsApi.menu = Menu.new
+
+-- Drawn by tui.graphics.layer(layer, function(area) ... end).
+---@type fun(opts?: Cursed.LayerOptions): Cursed.Layer
+WidgetsApi.layer = Layer.new
 
 -- Drawn by g.modal(modal, function(g, area) ... end).
 ---@type fun(opts?: Cursed.ModalOpts): Cursed.Modal

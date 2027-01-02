@@ -142,6 +142,7 @@ local MAX_US = {
   layer1_terminal_repl = 160,
   love_graphics = 310,
   love_gui = 220,
+  love_layers = 400,
 }
 
 local MAX_GC_KB = 128
@@ -1083,6 +1084,49 @@ local function make_love_graphics_workload()
   }, nil, 120, 36)
 end
 
+-- See-through shapes and text on a full screen, and three layers: one is drawn anew, one
+-- keeps its content, and one is half see-through and in front.
+local function make_love_layers_workload()
+  local ticks = 0
+  local world = tui.layer()
+  local hud = tui.layer({ x = 80, y = 2, width = 36, height = 10, opacity = 0.75 })
+  local toast = tui.layer({ x = 20, y = 15, width = 40, height = 3, z = 5 })
+  local drawn = false
+  local function draw_world()
+    for y = 1, 36 do
+      tui.setColor("sea_green")
+      tui.print("~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~", 1, y)
+    end
+  end
+  local function draw_hud(area)
+    tui.clear("#000000c0")
+    tui.setColor("white")
+    tui.rectangle("line", area)
+    for i = 1, 8 do tui.print("Score and other numbers", 3, i + 1) end
+  end
+  local function draw_toast(area)
+    tui.setColor("black", "gold")
+    tui.rectangle("fill", area)
+    tui.printf("Saved \228\184\173\230\150\135", area, "center")
+  end
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function() ticks = ticks + 1 end,
+    draw = function()
+      if drawn then tui.graphics.layer(world) else tui.graphics.layer(world, draw_world) end
+      drawn = true
+      tui.setColor(0, 0, 0, 0.4)
+      tui.rectangle("fill", 1 + ticks % 20, 1, 60, 30)
+      tui.setColor(1, 0.5, 0, 0.6)
+      tui.circle("fill", 60, 18, 12 + ticks % 3)
+      tui.print("fading text", 5, 5)
+      toast:set_opacity(0.3 + ticks % 50 / 100)
+      tui.graphics.layer(toast, draw_toast)
+      tui.graphics.layer(hud, draw_hud)
+    end,
+  }, nil, 120, 36)
+end
+
 -- Widgets that take input, with the lookups for the focus.
 local function make_love_gui_workload()
   local ticks = 0
@@ -1341,6 +1385,13 @@ workloads[#workloads + 1] = {
   warmup = 3000,
   frames = 5000,
   make = make_love_gui_workload,
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
+  name = "love_layers",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_layers_workload,
   max_alloc_kb = 128,
 }
 

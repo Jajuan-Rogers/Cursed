@@ -245,6 +245,13 @@
 ---```
 ---@field modal fun(options?: Cursed.ModalOptions): Cursed.Modal
 ---
+---Creates a see-through layer, drawn by `tui.graphics.layer`.
+---
+---```lua
+---local hud = tui.layer({ x = 2, y = 2, width = 24, height = 4, opacity = 0.8 })
+---```
+---@field layer fun(options?: Cursed.LayerOptions): Cursed.Layer
+---
 ---Creates a pie or donut chart.
 ---
 ---```lua

@@ -504,6 +504,23 @@ function DrawContext.new()
     return draw_inside(scroll_area, body, read_rect(rect))
   end
 
+  --- Draws on a layer with body(g, area), in front of what is drawn so far. Cell 1, 1 is the
+  --- top-left one of the layer. Without body it shows again what was drawn last.
+  ---@param layer Cursed.Layer
+  ---@param body? fun(g: Cursed.DrawContext, area: Cursed.Rect)
+  ---@return boolean drawn Whether something was drawn.
+  function g.layer(layer, body)
+    check_live()
+    if type(layer) ~= "table" or type(layer.covers) ~= "function" then
+      app_error("g.layer expects a tui.layer")
+    end
+    local x, y = layer:position()
+    if body == nil then return layer:_show(S.frame, x, y) end
+    check_host(layer, body, "layer")
+    local width, height = layer:size()
+    return draw_inside(layer, body, x, y, width or g.width, height or g.height)
+  end
+
   -- Session side --------------------------------------------------------------
 
   local context = { g = g, draw_inside = draw_inside }

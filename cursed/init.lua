@@ -82,6 +82,7 @@ TUI.scroll_area = WidgetsApi.scroll_area
 TUI.tree = WidgetsApi.tree
 TUI.menu = WidgetsApi.menu
 TUI.modal = WidgetsApi.modal
+TUI.layer = WidgetsApi.layer
 TUI.pie = WidgetsApi.pie
 TUI.terminal = WidgetsApi.terminal
 TUI.repl = WidgetsApi.repl
