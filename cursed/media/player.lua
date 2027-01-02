@@ -79,6 +79,8 @@ end
 
 local function normalize_blitter_mode(mode)
   if mode == nil or mode == "auto" then return nil end
+  -- Another image manager makes the difference.
+  if mode == "sixel" then return "kgp" end
   if mode == "kgp" or mode == "sextant" or mode == "halfblock" then
     return mode
   end

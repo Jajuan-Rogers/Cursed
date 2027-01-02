@@ -4,7 +4,6 @@ local ffi = require("ffi")
 local DrawContext = require("cursed.core.draw_context")
 local DrawState = require("cursed.core.draw_state")
 local Gui = require("cursed.gui")
-local ImageManager = require("cursed.kgp.manager")
 local Keys = require("cursed.core.keys")
 local Parser = require("cursed.input.parser")
 local Renderer = require("cursed.core.renderer")
@@ -72,7 +71,7 @@ local LAYER1_ONLY = { auto_redraw = true, ctrl_c_quits = true, exit = true, inli
   inline_clear = true }
 for name in pairs(CALLBACKS) do LAYER1_ONLY[name] = name ~= "draw" end
 
-local BLITTERS = { auto = true, kgp = true, sextant = true, halfblock = true }
+local BLITTERS = { auto = true, kgp = true, sixel = true, sextant = true, halfblock = true }
 
 -- With Shift held, Kitty reports the unshifted key for repeats and releases but
 -- plain text for the press.
@@ -121,7 +120,7 @@ local function validate(app)
     error("tui.run: inline must be true or a number of rows", 0)
   end
   if app.blitter ~= nil and not BLITTERS[app.blitter] then
-    error("tui.run: blitter must be auto, kgp, sextant or halfblock", 0)
+    error("tui.run: blitter must be auto, kgp, sixel, sextant or halfblock", 0)
   end
 end
 
@@ -303,7 +302,7 @@ function Session:start()
     -- Images of apps that ran before may still be on the screen, and keep their ids.
     manager_opts.start_image_id = (posix.getpid() % 65536) * 16384 + 1
   end
-  local manager = app.image_manager or ImageManager.new(manager_opts)
+  local manager = app.image_manager or RunSupport.new_image_manager(app, caps, manager_opts)
   self.image_manager = manager
   local renderer = app.renderer
   if renderer then

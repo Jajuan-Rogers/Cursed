@@ -240,6 +240,11 @@ Renderer.KITTY_KEYBOARD_DISABLE = KITTY_KEYBOARD_DISABLE
 Renderer.KITTY_KEYBOARD_ENABLE_PREFIX = KITTY_KEYBOARD_ENABLE_PREFIX
 Renderer.KITTY_KEYBOARD_ENABLE_SUFFIX = KITTY_KEYBOARD_ENABLE_SUFFIX
 
+-- Widgets draw sixel images like those of Kitty, only with another image manager.
+local function widget_blitter(blitter)
+  return blitter == "sixel" and "kgp" or blitter
+end
+
 local function to_int(value, default)
   local number = tonumber(value)
   if not number then return default or 0 end
@@ -378,10 +383,11 @@ function Renderer.new(a, b, c, d)
     end
   end
   if active_blitter ~= "kgp" and active_blitter ~= "sextant"
-    and active_blitter ~= "halfblock" then
+    and active_blitter ~= "halfblock" and active_blitter ~= "sixel" then
     active_blitter = "kgp"
   end
   self.blitter = active_blitter
+  active_blitter = widget_blitter(active_blitter)
   if self.image_manager and type(self.image_manager) == "table" then
     self.image_manager.blitter = active_blitter
   end
@@ -456,7 +462,7 @@ function Renderer:set_image_manager(manager)
     self.frame.image_manager = manager
   end
   if manager and type(manager) == "table" and self.blitter then
-    manager.blitter = self.blitter
+    manager.blitter = widget_blitter(self.blitter)
   end
   return true
 end
@@ -488,13 +494,19 @@ function Renderer:set_blitter(mode)
     else
       active = "kgp"
     end
-  elseif mode == "kgp" or mode == "sextant" or mode == "halfblock" then
+  elseif mode == "kgp" or mode == "sextant" or mode == "halfblock" or mode == "sixel" then
     active = mode
   else
     return nil, "invalid blitter mode: " .. tostring(mode)
   end
 
+  local manager = self.image_manager
+  if manager and (active == "sixel" or active == "kgp")
+    and (active == "sixel") ~= (manager.is_sixel == true) then
+    return nil, "changing between kgp and sixel needs another image manager"
+  end
   self.blitter = active
+  active = widget_blitter(active)
   if self.frame then
     self.frame.blitter = active
     self.frame.caps = self.caps
@@ -597,6 +609,32 @@ function Renderer:color_sequence(color)
   local pos = append_literal(self, 0, "\x1b[")
   pos = append_color_sgr(self, pos, true, true, color)
   return ffi.string(self.out_buf, append_byte(self, pos, 109))
+end
+
+-- For images that are painted on the cells, see cursed.sixel.manager. They come before the
+-- cells of a frame.
+local function append_image_move(self, pos, x, y)
+  if not self.inline then return append_cursor_move(self, pos, y, x) end
+  -- Where an image leaves the cursor is up to the terminal.
+  pos = append_literal(self, pos, CURSOR_RESTORE)
+  return append_inline_move(self, pos, 1, y, x)
+end
+
+function Renderer:put_image(pos, x, y, ptr, len)
+  pos = append_image_move(self, pos, x, y)
+  ensure_cap(self, pos, len)
+  ffi.copy(self.out_buf + pos, ptr, len)
+  return pos + len
+end
+
+-- Empties `count` cells of a row.
+function Renderer:put_erase(pos, x, y, count, bg)
+  pos = append_image_move(self, pos, x, y)
+  pos = append_literal(self, pos, "\x1b[0;")
+  pos = append_color_sgr(self, pos, true, false, bg)
+  pos = append_literal(self, pos, "m\x1b[")
+  pos = append_uint(self, pos, count)
+  return append_byte(self, pos, 88)
 end
 
 -- Starts a frame whose rows have moved or are not there yet. The cursor is at 1, 1 before and
@@ -799,7 +837,7 @@ local function update_frame_size(self, cols, rows, xpixel, ypixel)
       area = Rect.new(1, 1, cols, rows),
       cell_px = { w = 8, h = 16 },
       caps = self.caps,
-      blitter = self.blitter,
+      blitter = widget_blitter(self.blitter),
     })
     self.frame = frame
   end
@@ -807,9 +845,9 @@ local function update_frame_size(self, cols, rows, xpixel, ypixel)
   frame.buffer = self.curr
   frame.image_manager = self.image_manager
   frame.caps = self.caps
-  frame.blitter = self.blitter
+  frame.blitter = widget_blitter(self.blitter)
   if self.image_manager and type(self.image_manager) == "table" then
-    self.image_manager.blitter = self.blitter
+    self.image_manager.blitter = widget_blitter(self.blitter)
   end
 
   local area = frame.area
@@ -822,7 +860,8 @@ local function update_frame_size(self, cols, rows, xpixel, ypixel)
   area.width = cols
   area.height = rows
 
-  local cw, ch = 8, 16
+  local caps = self.caps
+  local cw, ch = caps and caps.cell_width or 8, caps and caps.cell_height or 16
   if xpixel and xpixel > 0 and cols > 0 then
     local v = math.floor(xpixel / cols)
     if v > 0 then cw = v end
@@ -1041,6 +1080,26 @@ function Renderer:flush()
     self.cur_x, self.cur_y = 1, 1
   end
 
+  local manager = self.image_manager
+  if manager and manager.is_sixel and manager:is_active() then
+    if not active then pos = append_literal(self, pos, SYNC_BEGIN) end
+    local start = pos
+    pos = manager:emit(self, pos, force)
+    force = false
+    if pos > start then
+      active = true
+      pos = append_literal(self, pos, SGR_RESET)
+      self.cur_fg, self.cur_bg, self.cur_attrs = 0, 0, 0
+      self.cur_x, self.cur_y = -1, -1
+      if inline then
+        pos = append_literal(self, pos, CURSOR_RESTORE)
+        self.cur_x, self.cur_y = 1, 1
+      end
+    elseif not active then
+      pos = pos - #SYNC_BEGIN
+    end
+  end
+
   local cur_x, cur_y = self.cur_x, self.cur_y
   local cur_fg, cur_bg, cur_attrs = self.cur_fg, self.cur_bg, self.cur_attrs
 
@@ -1211,7 +1270,6 @@ function Renderer:flush()
 
   if inline and active then pos = append_inline_move(self, pos, cur_y, 1, 1) end
 
-  local manager = self.image_manager
   local deferred = manager and type(manager.commit) == "function"
     and type(manager.rollback) == "function"
   if manager and type(manager.diff_and_emit) == "function" then

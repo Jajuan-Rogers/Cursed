@@ -229,7 +229,7 @@ local function TUI_run(opts, app)
 
       local image_manager = opts.image_manager
       if not image_manager then
-        image_manager = ImageManager.new(opts.image_manager_opts or {})
+        image_manager = RunSupport.new_image_manager(opts, caps, opts.image_manager_opts or {})
       end
 
       local renderer = opts.renderer

@@ -15,6 +15,10 @@ local SYNC_OUTPUT_QUERY = "\x1b[?2026$p"
 local DEFAULT_COLORS_QUERY = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\"
 -- How many colors a sixel image may have (XTSMGRAPHICS).
 local SIXEL_COLORS_QUERY = "\x1b[?1;1;0S"
+-- The largest sixel image, and the size of a cell in pixels for terminals that do not tell the
+-- kernel.
+local SIXEL_SIZE_QUERY = "\x1b[?2;1;0S"
+local CELL_SIZE_QUERY = "\x1b[16t"
 local CURSOR_QUERY = "\x1b[6n"
 local DA1_QUERY = "\x1b[c"
 
@@ -70,17 +74,30 @@ local function find_color(response, code)
   return color
 end
 
+-- nil if the terminal did not answer, or nonsense.
+local function positive(digits, most)
+  local value = tonumber(digits)
+  if value == nil or value < 1 or value > (most or 65535) then return nil end
+  return value
+end
+
 local function analyze(response)
   local kgp = contains(response, KGP_OK)
   if not kgp then
     kgp = contains(response, KGP_OK_TMUX)
   end
   local da1 = find_answer(response, "c")
-  local _, colors = response:match("\27%[%?1;(0);(%d+)S")
+  local colors = response:match("\27%[%?1;0;(%d+)S")
+  local sixel_width, sixel_height = response:match("\27%[%?2;0;(%d+);(%d+)S")
+  local cell_height, cell_width = response:match("\27%[6;(%d+);(%d+)t")
   return {
     kgp = kgp,
     sixel = has_sixel(da1),
-    sixel_colors = tonumber(colors),
+    sixel_colors = positive(colors),
+    sixel_width = positive(sixel_width),
+    sixel_height = positive(sixel_height),
+    cell_width = positive(cell_width, 256),
+    cell_height = positive(cell_height, 256),
     default_fg = find_color(response, "10"),
     default_bg = find_color(response, "11"),
     cursor_col = tonumber((response:match("\27%[%d+;(%d+)R"))),
@@ -223,6 +240,8 @@ function Capabilities.detect(terminal, opts)
       .. SYNC_OUTPUT_QUERY
       .. DEFAULT_COLORS_QUERY
       .. SIXEL_COLORS_QUERY
+      .. SIXEL_SIZE_QUERY
+      .. CELL_SIZE_QUERY
       .. (opts.cursor and CURSOR_QUERY or "")
       .. DA1_QUERY
 
@@ -280,6 +299,10 @@ function Capabilities.detect(terminal, opts)
     blitter = blitter,
     sixel = analysis.sixel == true,
     sixel_colors = analysis.sixel_colors,
+    sixel_width = analysis.sixel_width,
+    sixel_height = analysis.sixel_height,
+    cell_width = analysis.cell_width,
+    cell_height = analysis.cell_height,
     -- These go to the next row after an image, which scrolls the screen at its bottom.
     sixel_scrolls = env_value(opts, "konsole", "KONSOLE_VERSION") ~= ""
       or env_value(opts, "vte", "VTE_VERSION") ~= "",
