@@ -1,8 +1,14 @@
 ---@meta _
 -- The table passed to `tui.run`.
 
----How pixels are drawn. `"auto"` picks from the terminal's capabilities.
----@alias Cursed.Blitter "auto"|"kgp"|"sextant"|"halfblock"
+---How pixels are drawn. `"auto"` takes the first of these that the terminal knows:
+---
+---- `"kgp"`: real pixels, with the graphics protocol of Kitty, Ghostty and WezTerm.
+---- `"sixel"`: real pixels with up to 255 colors per image, as in foot, xterm, Windows Terminal
+---  and many others. In tmux it has to be asked for, as tmux claims it for every terminal.
+---- `"sextant"`: characters with 2 x 3 blocks per cell.
+---- `"halfblock"`: characters with 1 x 2 blocks per cell. Works everywhere.
+---@alias Cursed.Blitter "auto"|"kgp"|"sixel"|"sextant"|"halfblock"
 
 ---Why the session ended: `tui.quit`, Ctrl+C, a signal, an error, or closed I/O.
 ---@alias Cursed.QuitReason "quit"|"interrupt"|"signal"|"error"|"closed"
@@ -13,7 +19,25 @@
 ---
 ---Default `true`. If `false`, draws only after input, resize or `tui.redraw()`.
 ---@field auto_redraw? boolean
----@field mouse? boolean Capture mouse input. Default `true`.
+---@field mouse? boolean Capture mouse input. Default `true`, but `false` with `inline`, so that the wheel scrolls the terminal.
+---
+---Runs the app below the prompt instead of on the whole screen, in this many rows. `true` is
+---`10`. What was on the screen stays, and so does the last frame when the app ends.
+---
+---- `print` and `tui.window.printAbove` print lines above the app, which scroll away like the
+---  output of any program.
+---- `tui.window.setInlineHeight` changes the number of rows.
+---
+---```lua
+---function tui.draw()
+---  tui.print("working...", 1, 1)
+---  tui.graphics.draw(progress, 1, 2, tui.getWidth(), 1)
+---end
+---
+---tui.run({ inline = 2 })
+---```
+---@field inline? boolean|integer
+---@field inline_clear? boolean With `inline`: remove the app from the screen when it ends. Default `false`.
 ---@field alt_screen? boolean Use the alternate screen. Default `true`.
 ---@field kitty_keyboard? boolean Use the Kitty protocol if supported. Default `true`.
 ---@field blitter? Cursed.Blitter Pixel backend. Default `"auto"`.
@@ -96,3 +120,7 @@
 ---
 ---Text was typed: one character.
 ---@field textinput? fun(text: string)
+---
+---Text was pasted that no widget took. Lines end with `"\n"`, and control characters are gone.
+---Without this callback, a paste arrives as keys.
+---@field pasted? fun(text: string)

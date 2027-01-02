@@ -76,12 +76,14 @@ TUI.canvas = WidgetsApi.canvas
 TUI.progress = WidgetsApi.progress
 -- Interactive widgets. Types are in cursed/types/cursed.lua.
 TUI.checkbox = WidgetsApi.checkbox
+TUI.textbox = WidgetsApi.textbox
 TUI.big_text = WidgetsApi.big_text
 TUI.scrollbar = WidgetsApi.scrollbar
 TUI.scroll_area = WidgetsApi.scroll_area
 TUI.tree = WidgetsApi.tree
 TUI.menu = WidgetsApi.menu
 TUI.modal = WidgetsApi.modal
+TUI.layer = WidgetsApi.layer
 TUI.pie = WidgetsApi.pie
 TUI.terminal = WidgetsApi.terminal
 TUI.repl = WidgetsApi.repl

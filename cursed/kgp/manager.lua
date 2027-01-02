@@ -222,6 +222,10 @@ function ImageManager.new(opts)
     _emit_buf = ffi.new("uint8_t[?]", 256),
     _emit_cap = 256,
     images = {},
+    -- See Renderer:enter_inline. Freed images may still be on the screen until the next commit.
+    inline = false,
+    freed = {},
+    has_freed = false,
     _shm_ring = {},
     _shm_ring_head = 1,
     _shm_ring_count = 0,
@@ -624,6 +628,10 @@ function ImageManager:free_image(image_id)
   self._tx:append_literal(sequence)
   self:_push_pending("delete", id, start, nil)
   self.images[id] = nil
+  if self.inline then
+    self.freed[id] = true
+    self.has_freed = true
+  end
 
   remove_placements(self.prev_placements, self.prev_index, id)
   remove_placements(self.curr_placements, self.curr_index, id)
@@ -753,6 +761,7 @@ function ImageManager:_stage_place(placement)
   local place_opts = self._place_opts
   place_opts.z = placement.z
   place_opts.tmux_mode = self.tmux_mode
+  place_opts.relative = self.inline
   local seq = self.protocol.place(
     placement.image_id, placement.placement_id,
     placement.x, placement.y, placement.cols, placement.rows, place_opts
@@ -830,6 +839,10 @@ function ImageManager:commit()
   self._resync = false
   self.invalidated = false
   self:_clear_pending()
+  if self.has_freed then
+    self.freed = {}
+    self.has_freed = false
+  end
 
   local cursor = self._auto_claim_cursor
   local old = self.prev_placements
@@ -881,7 +894,12 @@ function ImageManager:unlink_shm()
   return true
 end
 
-function ImageManager:cleanup(out_buf)
+-- `keep` leaves the images on the screen. In inline mode only the own ones are deleted,
+-- since others may be further up.
+function ImageManager:cleanup(out_buf, keep)
+  local images = self.images
+  for id in pairs(self.freed) do images[id] = true end
+  self.freed = {}
   self:_clear_pending()
   self:_recycle_placements(self.prev_placements, self.prev_index)
   self:_recycle_placements(self.curr_placements, self.curr_index)
@@ -894,7 +912,15 @@ function ImageManager:cleanup(out_buf)
   self.images = {}
 
   self._ctl:reset()
-  self._ctl:append_literal(self.protocol.delete_all(self.tmux_mode))
+  if self.inline then
+    if not keep then
+      for id in pairs(images) do
+        self._ctl:append_literal(self.protocol.delete_image(id, self.tmux_mode))
+      end
+    end
+  else
+    self._ctl:append_literal(self.protocol.delete_all(self.tmux_mode))
+  end
   return emit_runs(self, out_buf, 0)
 end
 

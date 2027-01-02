@@ -151,6 +151,12 @@ local function redirect(self, frame)
   frame.buffer = self.buffer
 end
 
+-- Images that the terminal draws cannot be clipped or blended.
+local function use_cell_blitter(self, frame)
+  local blitter = self.blitter
+  if blitter ~= "sextant" and blitter ~= "halfblock" then frame.blitter = "halfblock" end
+end
+
 -- Limits drawing to a rect of the current buffer, with unchanged coordinates. The
 -- content starts out with the cells that are already there. Returns false, without
 -- redirecting anything, if no cell of the rect is visible.
@@ -163,6 +169,7 @@ function Scratch:begin_clip(frame, x, y, width, height)
   if y + height - 1 > target.height then height = target.height - y + 1 end
   if width <= 0 or height <= 0 then return false end
   set_size(self, target.width, target.height)
+  self.buffer.see_through = target.see_through
   copy_cells(self.buffer, target, x, y, x, y, width, height)
   self.x, self.y, self.width, self.height = x, y, width, height
   self.src_x, self.src_y = x, y
@@ -192,6 +199,7 @@ function Scratch:begin_scroll(frame, x, y, width, height, content_width, content
     error("the viewport is outside of the content", 0)
   end
   set_size(self, content_width, content_height)
+  self.buffer.see_through = false
   self.buffer:fill(src_x, src_y, src_x + width - 1, src_y + height - 1, fg, bg, attrs)
   self.x, self.y, self.width, self.height = x, y, width, height
   self.src_x, self.src_y = src_x, src_y
@@ -199,10 +207,34 @@ function Scratch:begin_scroll(frame, x, y, width, height, content_width, content
   local area = self.area
   area.width, area.height = content_width, content_height
   frame.area, frame.image_manager = area, nil
-  if self.blitter == nil or self.blitter == "kgp" or self.blitter == "auto" then
-    frame.blitter = "halfblock"
-  end
+  use_cell_blitter(self, frame)
   return true
+end
+
+-- Redirects drawing to the buffer of a layer, whose top-left cell is 1, 1. Images are drawn
+-- with cells here, so that the layer can be blended.
+function Scratch:begin_layer(frame, width, height)
+  if self.frame then error("the layer is already being drawn", 0) end
+  local buffer = self.buffer
+  if buffer.width ~= width or buffer.height ~= height then set_size(self, width, height) end
+  -- Cells of this buffer may be transparent, see cursed.core.blend.
+  buffer.see_through = true
+  redirect(self, frame)
+  local area = self.area
+  area.width, area.height = width, height
+  frame.area, frame.image_manager = area, nil
+  use_cell_blitter(self, frame)
+end
+
+-- Restores the frame only. Returns its buffer and image manager.
+function Scratch:end_layer()
+  local frame, target, manager = self.frame, self.target, self.manager
+  if frame == nil then return nil end
+  active, self.below = self.below, nil
+  frame.buffer, frame.area = target, self.frame_area
+  frame.image_manager, frame.blitter = manager, self.blitter
+  self.frame, self.target, self.manager, self.frame_area = nil, nil, nil, nil
+  return target, manager
 end
 
 -- Restores the frame and copies the visible cells to its buffer. Must follow every

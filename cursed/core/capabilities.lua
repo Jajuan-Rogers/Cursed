@@ -11,6 +11,15 @@ local KGP_QUERY = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
 local KGP_SHM_QUERY_PREFIX = "\x1b_Gi=32,s=1,v=1,a=q,t=s,S=3,f=24;"
 local KITTY_KEYBOARD_QUERY = "\x1b[?u"
 local SYNC_OUTPUT_QUERY = "\x1b[?2026$p"
+-- The default text and background colors, which transparent colors are mixed with.
+local DEFAULT_COLORS_QUERY = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\"
+-- How many colors a sixel image may have (XTSMGRAPHICS).
+local SIXEL_COLORS_QUERY = "\x1b[?1;1;0S"
+-- The largest sixel image, and the size of a cell in pixels for terminals that do not tell the
+-- kernel.
+local SIXEL_SIZE_QUERY = "\x1b[?2;1;0S"
+local CELL_SIZE_QUERY = "\x1b[16t"
+local CURSOR_QUERY = "\x1b[6n"
 local DA1_QUERY = "\x1b[c"
 
 local KGP_OK = "\x1b_Gi=31;OK\x1b\\"
@@ -42,58 +51,34 @@ local function contains(haystack, needle)
   return haystack:find(needle, 1, true) ~= nil
 end
 
-local function find_da1(response)
-  local pos = 1
-  local len = #response
-  while pos <= len do
-    local start = response:find("\x1b[?", pos, true)
-    if not start then return false end
-    local i = start + 3
-    local saw_digit = false
-    while i <= len do
-      local b = string.byte(response, i)
-      if b >= 48 and b <= 57 then
-        saw_digit = true
-        i = i + 1
-      elseif b == 59 then
-        i = i + 1
-      else
-        break
-      end
-    end
-    if saw_digit and i <= len and string.byte(response, i) == 99 then
-      return true
-    end
-    pos = start + 1
-  end
-  return false
+-- The parameters of the answer `CSI ? ... final`, or nil.
+local function find_answer(response, final)
+  return response:match("\27%[%?(%d[%d;]*)" .. final)
 end
 
-local function find_kitty_keyboard(response)
-  local pos = 1
-  local len = #response
-  while pos <= len do
-    local start = response:find("\x1b[?", pos, true)
-    if not start then return false end
-    local i = start + 3
-    local saw_digit = false
-    while i <= len do
-      local b = string.byte(response, i)
-      if b >= 48 and b <= 57 then
-        saw_digit = true
-        i = i + 1
-      elseif b == 59 then
-        i = i + 1
-      else
-        break
-      end
-    end
-    if saw_digit and i <= len and string.byte(response, i) == 117 then
-      return true
-    end
-    pos = start + 1
+-- DA1 lists 4 when the terminal draws sixel images. The first number is the kind of terminal.
+local function has_sixel(da1)
+  return da1 ~= nil and (da1 .. ";"):find(";4;", 1, true) ~= nil
+end
+
+-- A color of 1 to 4 hex digits per channel, as in rgb:ffff/8080/0000.
+local function find_color(response, code)
+  local channels = { response:match("\27%]" .. code .. ";rgba?:(%x+)/(%x+)/(%x+)") }
+  if #channels ~= 3 then return nil end
+  local color = 0
+  for i = 1, 3 do
+    local digits = channels[i]
+    if #digits > 4 then return nil end
+    color = color * 256 + math.floor(tonumber(digits, 16) / (16 ^ #digits - 1) * 255 + 0.5)
   end
-  return false
+  return color
+end
+
+-- nil if the terminal did not answer, or nonsense.
+local function positive(digits, most)
+  local value = tonumber(digits)
+  if value == nil or value < 1 or value > (most or 65535) then return nil end
+  return value
 end
 
 local function analyze(response)
@@ -101,12 +86,25 @@ local function analyze(response)
   if not kgp then
     kgp = contains(response, KGP_OK_TMUX)
   end
+  local da1 = find_answer(response, "c")
+  local colors = response:match("\27%[%?1;0;(%d+)S")
+  local sixel_width, sixel_height = response:match("\27%[%?2;0;(%d+);(%d+)S")
+  local cell_height, cell_width = response:match("\27%[6;(%d+);(%d+)t")
   return {
     kgp = kgp,
+    sixel = has_sixel(da1),
+    sixel_colors = positive(colors),
+    sixel_width = positive(sixel_width),
+    sixel_height = positive(sixel_height),
+    cell_width = positive(cell_width, 256),
+    cell_height = positive(cell_height, 256),
+    default_fg = find_color(response, "10"),
+    default_bg = find_color(response, "11"),
+    cursor_col = tonumber((response:match("\27%[%d+;(%d+)R"))),
     kgp_shm = contains(response, KGP_SHM_OK) or contains(response, KGP_SHM_OK_TMUX),
-    kitty_keyboard = find_kitty_keyboard(response),
+    kitty_keyboard = find_answer(response, "u") ~= nil,
     sync_output = contains(response, SYNC_SET) or contains(response, SYNC_RESET),
-    da1 = find_da1(response),
+    da1 = da1 ~= nil,
   }
 end
 
@@ -240,6 +238,11 @@ function Capabilities.detect(terminal, opts)
       .. (shm_query or "")
       .. KITTY_KEYBOARD_QUERY
       .. SYNC_OUTPUT_QUERY
+      .. DEFAULT_COLORS_QUERY
+      .. SIXEL_COLORS_QUERY
+      .. SIXEL_SIZE_QUERY
+      .. CELL_SIZE_QUERY
+      .. (opts.cursor and CURSOR_QUERY or "")
       .. DA1_QUERY
 
     local ok, result = pcall(run_probe, write_fn, poll_fn, probe, opts)
@@ -269,26 +272,21 @@ function Capabilities.detect(terminal, opts)
     or modern_term
     or kgp
 
+  -- tmux says that it draws sixel images even when the terminal around it does not, and then
+  -- shows a placeholder. So there they have to be asked for.
+  local sixel = analysis.sixel == true and not kgp
   local forced = opts.force_blitter
   local blitter
-  if forced == "kgp" or forced == "sextant" or forced == "halfblock" then
+  if forced == "kgp" or forced == "sixel" or forced == "sextant" or forced == "halfblock" then
     blitter = forced
-  elseif forced == nil or forced == "auto" then
-    if kgp then
-      blitter = "kgp"
-    elseif truecolor or modern_term then
-      blitter = "sextant"
-    else
-      blitter = "halfblock"
-    end
+  elseif kgp then
+    blitter = "kgp"
+  elseif sixel and not tmux then
+    blitter = "sixel"
+  elseif truecolor then
+    blitter = "sextant"
   else
-    if kgp then
-      blitter = "kgp"
-    elseif truecolor or modern_term then
-      blitter = "sextant"
-    else
-      blitter = "halfblock"
-    end
+    blitter = "halfblock"
   end
 
   return {
@@ -299,6 +297,18 @@ function Capabilities.detect(terminal, opts)
     truecolor = truecolor,
     tmux = tmux,
     blitter = blitter,
+    sixel = analysis.sixel == true,
+    sixel_colors = analysis.sixel_colors,
+    sixel_width = analysis.sixel_width,
+    sixel_height = analysis.sixel_height,
+    cell_width = analysis.cell_width,
+    cell_height = analysis.cell_height,
+    -- These go to the next row after an image, which scrolls the screen at its bottom.
+    sixel_scrolls = env_value(opts, "konsole", "KONSOLE_VERSION") ~= ""
+      or env_value(opts, "vte", "VTE_VERSION") ~= "",
+    default_fg = analysis.default_fg,
+    default_bg = analysis.default_bg,
+    cursor_col = analysis.cursor_col,
   }
 end
 

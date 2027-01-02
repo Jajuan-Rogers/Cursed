@@ -62,6 +62,16 @@
 ---Text was typed: one character, with Shift and the keyboard layout applied.
 ---@field textinput? fun(text: string)
 ---
+---Called with text that was pasted, if no widget takes it. See `tui.textbox`.
+---
+---Lines end with `"\n"`, and control characters are gone. Without this callback, a paste
+---arrives as keys.
+---
+---```lua
+---function tui.pasted(text) input = input .. text end
+---```
+---@field pasted? fun(text: string)
+---
 ---A mouse button was pressed on a cell. `1` is left, `2` right, `3` middle.
 ---@field mousepressed? fun(x: integer, y: integer, button: integer, mods: Cursed.KeyMods)
 ---
@@ -194,6 +204,14 @@
 ---@field progress fun(options?: Cursed.ProgressOptions): Cursed.Progress
 
 ---@class Cursed
+---Creates a box for typing text, with one line or many.
+---
+---```lua
+---local name = tui.textbox({ placeholder = "Your name" })
+---local notes = tui.textbox({ multiline = true, title = "Notes" })
+---```
+---@field textbox fun(options?: Cursed.TextboxOptions|string): Cursed.Textbox
+---
 ---Creates a checkbox from a label or options.
 ---
 ---```lua
@@ -244,6 +262,13 @@
 ---local dialog = tui.modal({ title = "Confirm", width = 40, height = 7 })
 ---```
 ---@field modal fun(options?: Cursed.ModalOptions): Cursed.Modal
+---
+---Creates a see-through layer, drawn by `tui.graphics.layer`.
+---
+---```lua
+---local hud = tui.layer({ x = 2, y = 2, width = 24, height = 4, opacity = 0.8 })
+---```
+---@field layer fun(options?: Cursed.LayerOptions): Cursed.Layer
 ---
 ---Creates a pie or donut chart.
 ---

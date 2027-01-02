@@ -4,10 +4,10 @@ local ffi = require("ffi")
 local DrawContext = require("cursed.core.draw_context")
 local DrawState = require("cursed.core.draw_state")
 local Gui = require("cursed.gui")
-local ImageManager = require("cursed.kgp.manager")
 local Keys = require("cursed.core.keys")
 local Parser = require("cursed.input.parser")
 local Renderer = require("cursed.core.renderer")
+local Palette = require("cursed.core.palette")
 local RunSupport = require("cursed.core.run_support")
 local Sanitize = require("cursed.core.sanitize")
 local Terminal = require("cursed.ffi.terminal")
@@ -22,12 +22,18 @@ Session.__index = Session
 
 local MAX_DT = 0.25
 local ESC_TIMEOUT_MS = 25
+local SGR_RESET = "\x1b[0m"
+local ERASE_LINE = "\x1b[K"
 local SLEEP_SLICE_MS = 50
+-- After this many seconds without input, a paste that has not ended is taken as it is.
+local PASTE_TIMEOUT = 2
 local SIGINT_EXIT = 130
 -- Terminals that do not report key releases repeat a held key instead. It counts as down
 -- until this long after the last report.
 local HOLD_FIRST, HOLD_REPEAT = 0.5, 0.12
 local FPS_WINDOW = 1
+local MAX_CLIPBOARD = 100000
+local INLINE_ROWS = 10
 
 local function set_of(names)
   local set = {}
@@ -36,7 +42,7 @@ local function set_of(names)
 end
 
 local CALLBACKS = set_of([[load update draw keypressed keyreleased textinput mousepressed
-  mousereleased mousemoved wheelmoved resize focus quit]])
+  mousereleased mousemoved wheelmoved resize focus pasted quit]])
 
 local RAW_KEYS = set_of([[setup on_start on_event handle_event on_tick tick render
   cleanup on_cleanup next_timeout_ms animations video player]])
@@ -51,6 +57,8 @@ local OPTIONS = {
   blitter = "string",
   ctrl_c_quits = "boolean",
   exit = "boolean",
+  inline = true,
+  inline_clear = "boolean",
 }
 for name in pairs(set_of([[terminal write_fn renderer caps image_manager
   image_manager_opts detect_capabilities capabilities_opts capability_timeout_ms
@@ -59,10 +67,11 @@ for name in pairs(set_of([[terminal write_fn renderer caps image_manager
   OPTIONS[name] = true
 end
 
-local LAYER1_ONLY = { auto_redraw = true, ctrl_c_quits = true, exit = true }
+local LAYER1_ONLY = { auto_redraw = true, ctrl_c_quits = true, exit = true, inline = true,
+  inline_clear = true }
 for name in pairs(CALLBACKS) do LAYER1_ONLY[name] = name ~= "draw" end
 
-local BLITTERS = { auto = true, kgp = true, sextant = true, halfblock = true }
+local BLITTERS = { auto = true, kgp = true, sixel = true, sextant = true, halfblock = true }
 
 -- With Shift held, Kitty reports the unshifted key for repeats and releases but
 -- plain text for the press.
@@ -106,8 +115,12 @@ local function validate(app)
   if app.target_fps ~= nil and not is_finite(app.target_fps) then
     error("tui.run: target_fps must be finite", 0)
   end
+  local inline = app.inline
+  if inline ~= nil and type(inline) ~= "boolean" and not (is_finite(inline) and inline >= 1) then
+    error("tui.run: inline must be true or a number of rows", 0)
+  end
   if app.blitter ~= nil and not BLITTERS[app.blitter] then
-    error("tui.run: blitter must be auto, kgp, sextant or halfblock", 0)
+    error("tui.run: blitter must be auto, kgp, sixel, sextant or halfblock", 0)
   end
 end
 
@@ -118,8 +131,18 @@ function Session.new(app, love)
   local fps = app.target_fps or 60
   if fps < 1 then fps = 1 elseif fps > 240 then fps = 240 end
 
+  local inline_rows = app.inline or nil
+  if inline_rows == true then inline_rows = INLINE_ROWS end
+
   local self = setmetatable({
     app = app,
+    -- The height in inline mode, else nil. `size` is smaller if the terminal is.
+    inline_rows = inline_rows and math.floor(inline_rows),
+    term_rows = 24,
+    -- The row of the screen that row 1 of an inline app is in, once the terminal has told.
+    inline_top = nil,
+    -- Without the whole screen, the wheel should go on scrolling the terminal.
+    wants_mouse = app.mouse == true or app.mouse == nil and not inline_rows,
     interval = 1 / fps,
     auto_redraw = app.auto_redraw ~= false,
     ctrl_c_quits = app.ctrl_c_quits ~= false,
@@ -140,6 +163,7 @@ function Session.new(app, love)
     registered = {},
     context = DrawContext.new(),
     esc_since = nil,
+    paste_since = nil,
     next_frame = nil,
     last_update = nil,
     mouse_x = nil,
@@ -223,6 +247,15 @@ function Session:_read_size()
     size.cols, size.rows = Renderer.clamp_size(cols, rows)
     size.xpixel, size.ypixel = xpixel or 0, ypixel or 0
   end
+  if self.inline_rows and (rows or not self.sized) then
+    local all = size.rows
+    self.sized = true
+    -- The place on the screen has changed, too.
+    if all ~= self.term_rows and self.renderer then self.renderer:invalidate() end
+    self.term_rows = all
+    size.rows = math.min(self.inline_rows, all)
+    if all > 0 then size.ypixel = math.floor(size.ypixel / all) * size.rows end
+  end
 end
 
 function Session:start()
@@ -264,7 +297,12 @@ function Session:start()
   end
   self.caps = caps
 
-  local manager = app.image_manager or ImageManager.new(app.image_manager_opts or {})
+  local manager_opts = app.image_manager_opts or {}
+  if self.inline_rows and manager_opts.start_image_id == nil then
+    -- Images of apps that ran before may still be on the screen, and keep their ids.
+    manager_opts.start_image_id = (posix.getpid() % 65536) * 16384 + 1
+  end
+  local manager = app.image_manager or RunSupport.new_image_manager(app, caps, manager_opts)
   self.image_manager = manager
   local renderer = app.renderer
   if renderer then
@@ -285,20 +323,33 @@ function Session:start()
   self.renderer = renderer
   if app.blitter and app.blitter ~= "auto" then renderer:set_blitter(app.blitter) end
 
+  if self.inline_rows then
+    renderer.inline_clear = app.inline_clear == true
+    -- What the app prints would end up between its rows.
+    self.print = print
+    self.inline_print = function(...) self:print_above(false, ...) end
+    rawset(_G, "print", self.inline_print)
+  end
   if app.load then app.load(rawget(_G, "arg")) end
   self.loaded = true
   if not self.running then return end
 
-  if app.alt_screen ~= false then renderer:enter_alt_screen() end
+  if self.inline_rows then
+    renderer:enter_inline(caps.cursor_col ~= nil and caps.cursor_col > 1)
+  elseif app.alt_screen ~= false then
+    renderer:enter_alt_screen()
+  end
   if app.kitty_keyboard ~= false and caps.kitty_keyboard
     and not renderer.kitty_keyboard_enabled then
     renderer:enable_kitty_keyboard(3)
   end
   self.has_releases = renderer.kitty_keyboard_enabled == true
-  if app.mouse ~= false then
+  if self.wants_mouse then
+    self.parser.wants_position = self.inline_rows ~= nil
     renderer:enable_mouse(self.wants_motion or app.mousemoved ~= nil)
   end
   if self.love or app.focus then renderer:enable_focus() end
+  renderer:enable_paste()
   renderer:hide_cursor()
 end
 
@@ -338,9 +389,100 @@ function Session:want_motion()
   if self.wants_motion then return end
   self.wants_motion = true
   local renderer = self.renderer
-  if self.loaded and self.app.mouse ~= false and renderer and not renderer.mouse_motion then
+  if self.loaded and self.wants_mouse and renderer and not renderer.mouse_motion then
     self.motion_pending = true
   end
+end
+
+-- Longer text is not sent: terminals have limits, too.
+function Session:set_clipboard(text)
+  if self.loaded and not self.closed and #text <= MAX_CLIPBOARD and self.renderer.set_clipboard then
+    self.renderer:set_clipboard(text)
+  end
+end
+
+-- Inline mode ------------------------------------------------------------------
+
+-- A name, a hex string or three numbers from 0 to 1. Returns nil for anything else.
+local function to_color(color)
+  if type(color) ~= "table" then return Palette.resolve(color) end
+  local packed = 0
+  for i = 1, 3 do
+    local value = color[i]
+    if not is_finite(value) then return nil end
+    packed = packed * 256 + math.floor(math.max(0, math.min(1, value)) * 255 + 0.5)
+  end
+  return Palette.FLAG_RGB + packed
+end
+
+-- Returns what is wrong with a table for print_above.
+function Session.check_colored(pieces)
+  if type(pieces) ~= "table" then return nil end
+  for i = 1, #pieces, 2 do
+    if to_color(pieces[i]) == nil then return "unknown color: " .. tostring(pieces[i]) end
+    if pieces[i + 1] == nil then return "expected { color, text, ... }" end
+  end
+  return nil
+end
+
+-- { color, text, color, text, ... }, as for love.graphics.print.
+local function append_colored(parts, pieces)
+  for i = 1, #pieces, 2 do
+    local color, text = pieces[i], pieces[i + 1]
+    parts[#parts + 1] = { to_color(color), tostring(text) }
+  end
+end
+
+-- Prints values above an inline app, separated by tabs. `colored` takes a table as pieces of
+-- colored text.
+function Session:print_above(colored, ...)
+  local parts = {}
+  for i = 1, select("#", ...) do
+    local value = select(i, ...)
+    if i > 1 then parts[#parts + 1] = { 0, "\t" } end
+    if colored and type(value) == "table" then
+      append_colored(parts, value)
+    else
+      parts[#parts + 1] = { 0, tostring(value) }
+    end
+  end
+  local renderer, width = self.renderer, self.size.cols
+  local out, length, long = { ERASE_LINE }, 0, false
+  for i = 1, #parts do
+    local color = parts[i][1]
+    local text = Sanitize.text(parts[i][2], true)
+    if color ~= 0 then out[#out + 1] = renderer:color_sequence(color) end
+    for line, ending in text:gmatch("([^\n]*)(\n?)") do
+      -- At most this many columns. Every tab is at most 8.
+      length = length + #line + (line:find("\t", 1, true) and 8 * #line or 0)
+      if length >= width then long = true end
+      out[#out + 1] = line
+      if ending ~= "" then
+        out[#out + 1] = "\r\n" .. ERASE_LINE
+        length = 0
+      end
+    end
+    if color ~= 0 then out[#out + 1] = SGR_RESET end
+  end
+  out[#out + 1] = "\r\n"
+  renderer:print_above(table.concat(out), long)
+  self.dirty = true
+end
+
+-- Returns false for a mouse event that is not for the app.
+function Session:_to_inline(event)
+  local top = self.inline_top
+  if top == nil then return false end
+  local row, rows = event.y - top + 1, self.size.rows
+  if row < 1 or row > rows then
+    -- A drag that began inside goes on outside.
+    if event.kind ~= "up" and event.kind ~= "drag" or not self.buttons_down[event.button] then
+      return false
+    end
+    row = math.max(1, math.min(rows, row))
+  end
+  event.y = row
+  return true
 end
 
 function Session:_dispatch_focus(focused)
@@ -396,6 +538,25 @@ function Session:_dispatch_key(event)
   end
 end
 
+local TYPED_KEYS = { ["\n"] = "enter", ["\t"] = "tab" }
+
+-- A paste goes to the widget with the focus, else to the app. An app that only knows keys
+-- gets it as if it was typed.
+function Session:_dispatch_paste(text)
+  local app = self.app
+  if self.gui:paste(text) then return end
+  if app.pasted then return app.pasted(text) end
+  if not (app.keypressed or app.textinput) then return end
+  local mods = self.mods
+  mods.ctrl, mods.alt, mods.shift, mods.super, mods.is_repeat = false, false, false, false, false
+  for char in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    if not self.running then return end
+    local key = TYPED_KEYS[char] or char
+    if app.keypressed then app.keypressed(self.love and Keys.to_love(key) or key, mods) end
+    if app.textinput and self.running and key == char then app.textinput(char) end
+  end
+end
+
 function Session:_dispatch_mouse(event)
   local app, mods = self.app, self.mods
   local kind, x, y = event.kind, event.x, event.y
@@ -438,7 +599,13 @@ function Session:_dispatch_events()
       self:_dispatch_key(event)
     elseif event.type == "focus" then
       self:_dispatch_focus(event.focused)
-    else
+    elseif event.type == "paste" then
+      self:_dispatch_paste(event.text)
+      -- The pool of events would keep it.
+      event.text = nil
+    elseif event.type == "position" then
+      self.inline_top = event.y
+    elseif not self.inline_rows or self:_to_inline(event) then
       self:_dispatch_mouse(event)
     end
   end
@@ -508,6 +675,10 @@ function Session:_timeout_ms(now)
     local esc = self.esc_timeout_ms - (now - self.esc_since) * 1000
     if timeout == nil or esc < timeout then timeout = esc end
   end
+  if self.paste_since then
+    local paste = (PASTE_TIMEOUT - (now - self.paste_since)) * 1000
+    if timeout == nil or paste < timeout then timeout = paste end
+  end
   if timeout == nil then return -1 end
   if timeout <= 0 then return 0 end
   return math.ceil(timeout)
@@ -529,6 +700,7 @@ function Session:step(now)
   if event == "input" then
     self.parser:feed(data, nil, self.events)
     self.esc_since = self.parser:has_pending_esc() and now or nil
+    self.paste_since = self.parser:has_pending_paste() and now or nil
   elseif event == "resize" then
     self.dirty = true
   elseif event == "signal" then
@@ -541,6 +713,10 @@ function Session:step(now)
   if self.esc_since and (now - self.esc_since) * 1000 >= self.esc_timeout_ms then
     self.parser:flush_pending_esc(self.events)
     self.esc_since = nil
+  end
+  if self.paste_since and now - self.paste_since >= PASTE_TIMEOUT then
+    self.parser:flush_paste(self.events)
+    self.paste_since = nil
   end
 
   self:_dispatch_events()
@@ -574,8 +750,16 @@ function Session:close()
     local ok, err = xpcall(app.quit, traceback, self.reason)
     if not ok then self:_stop("error", 1, err) end
   end
+  -- What an inline app shows last stays on the screen, so it has to be up to date.
+  if self.inline_rows and self.renderer and self.renderer.inline
+    and (self.reason == "quit" or self.reason == "interrupt") then
+    local ok, err = xpcall(self.renderer.draw, traceback, self.renderer, self.size, self.draw_frame)
+    self.context.end_frame()
+    if not ok then self:_stop("error", 1, err) end
+  end
   self:_close_resources()
   self.closed = true
+  if self.print and rawget(_G, "print") == self.inline_print then rawset(_G, "print", self.print) end
 
   local renderer, term, manager = self.renderer, self.term, self.image_manager
   if renderer then

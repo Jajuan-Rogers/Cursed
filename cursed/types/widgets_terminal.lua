@@ -75,6 +75,11 @@ function Terminal:handle_wheel(delta_col, delta_row) end
 ---@return boolean consumed
 function Terminal:handle_mouse(col, row, button) end
 
+---Passes pasted text on to the program.
+---@param text string
+---@return boolean used
+function Terminal:handle_paste(text) end
+
 ---Shows or hides the cursor focus and returns `self`.
 ---@param focused boolean
 ---@return Cursed.Terminal terminal
@@ -290,6 +295,11 @@ function Repl:input() end
 ---@param text string
 ---@return Cursed.Repl repl
 function Repl:set_input(text) end
+
+---Puts pasted text at the cursor. Line breaks become spaces.
+---@param text string
+---@return boolean used
+function Repl:handle_paste(text) end
 
 ---Gives or takes the keyboard focus. `tui.graphics.draw` does this for you.
 ---@param focused boolean Show the input cursor.

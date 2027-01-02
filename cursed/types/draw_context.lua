@@ -186,6 +186,18 @@
 ---```
 ---@field modal fun(modal: Cursed.Modal, render_fn: fun(draw_ctx: Cursed.DrawContext, area: Cursed.Rect)): boolean
 ---
+---Draws on a layer in front of what is drawn so far, with `1, 1` as its top-left cell.
+---
+---Without `render_fn` it shows again what was drawn last. Returns `false` if nothing is
+---visible.
+---
+---```lua
+---draw_ctx.layer(hud, function(layer_ctx, area)
+---  layer_ctx.text(area, "Score ", score)
+---end)
+---```
+---@field layer fun(layer: Cursed.Layer, render_fn?: fun(draw_ctx: Cursed.DrawContext, area: Cursed.Rect)): boolean
+---
 ---Draws a scroll area into `rect` and calls `render_fn` for its content.
 ---
 ---- Inside `render_fn`, the content starts at column `1`, row `1`, whatever the

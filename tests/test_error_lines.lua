@@ -138,6 +138,11 @@ local GRAPHICS = {
     function() tui.graphics.draw(nothing, BAD_RECT) end,
     function() tui.graphics.draw(nothing, "x") end,
   },
+  layer = {
+    function() tui.graphics.layer(nil, nothing) end,
+    function() tui.graphics.layer(tui.layer(), 1) end,
+    function() tui.graphics.layer(tui.layer({ width = 1e6, height = 1e6 }), nothing) end,
+  },
   modal = {
     function() tui.graphics.modal(nil, nothing) end,
     function() tui.graphics.modal(tui.modal({}), nil) end,
@@ -199,6 +204,8 @@ end
 tests["modules"] = function()
   check_lines("not running", {
     function() tui.window.setTitle("x") end,
+    function() tui.window.printAbove("x") end,
+    function() tui.window.setInlineHeight(3) end,
     function() tui.gui.setFocus(nil) end,
     function() local _ = tui.gui.getFocus() end,
     function() tui.gui.focusNext() end,
@@ -240,7 +247,7 @@ end
 tests["widgets"] = function()
   for _, name in ipairs({ "chart", "list", "table", "tabs", "paragraph", "gauge", "sparkline",
     "barchart", "canvas", "progress", "checkbox", "big_text", "scrollbar", "scroll_area", "tree",
-    "menu", "modal", "pie", "terminal", "repl", "console" }) do
+    "textbox", "menu", "modal", "layer", "pie", "terminal", "repl", "console" }) do
     check_line(name, function() local _ = tui[name]({ nope = 1 }) end)
   end
   local chart = tui.chart({ series = { { name = "a" }, { name = "h", kind = "heatmap" } } })
@@ -283,6 +290,15 @@ tests["widgets"] = function()
     function() tui.tree({}):set_nodes(1) end,
     function() tui.menu({}):set_items(1) end,
     function() tui.menu({}):open("x", 1) end,
+    function() tui.textbox({}):set_text({}) end,
+    function() tui.textbox({}):insert(nil) end,
+    function() tui.textbox({}):set_cursor("x") end,
+    function() tui.textbox({}):set_placeholder({}) end,
+    function() tui.textbox({}):set_read_only(1) end,
+    function() tui.layer({}):set_opacity(2) end,
+    function() tui.layer({}):set_position("x") end,
+    function() tui.layer({}):set_size(-1) end,
+    function() tui.layer({}):set_z("x") end,
     function() tui.modal({}):set_title({}) end,
     function() tui.modal({}):set_size("x") end,
     function() tui.big_text("a"):set_text({}) end,

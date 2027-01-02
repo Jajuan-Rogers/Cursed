@@ -722,7 +722,28 @@ function Protocol.place(a, b, c, d, e, f, g)
 
   local apc = finalize_apc_buf(pos, tmux_mode)
 
-  local cpos = apc_str(0, "\x1b[")
+  local cpos = 0
+  if type(g) == "table" and g.relative then
+    -- Inline mode does not know its place on the screen. The cursor is at 1, 1 of the app
+    -- and returns there.
+    if y > 1 then
+      cpos = apc_str(cpos, "\x1b[")
+      cpos = apc_int(cpos, y - 1)
+      cpos = apc_byte(cpos, 66)
+    end
+    cpos = apc_str(cpos, "\x1b[")
+    cpos = apc_int(cpos, x)
+    cpos = apc_byte(cpos, 71)
+    cpos = apc_str(cpos, apc)
+    cpos = apc_byte(cpos, 13)
+    if y > 1 then
+      cpos = apc_str(cpos, "\x1b[")
+      cpos = apc_int(cpos, y - 1)
+      cpos = apc_byte(cpos, 65)
+    end
+    return ffi.string(apc_buf, cpos)
+  end
+  cpos = apc_str(0, "\x1b[")
   cpos = apc_int(cpos, y)
   cpos = apc_byte(cpos, 59)
   cpos = apc_int(cpos, x)

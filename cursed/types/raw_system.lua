@@ -20,6 +20,18 @@ function Parser:reset() end
 ---@return boolean
 function Parser:has_pending_esc() end
 
+---Returns whether pasted text has begun to arrive and not ended.
+---@return boolean
+function Parser:has_pending_paste() end
+
+---Ends a paste whose end did not arrive, so that keys work again.
+---
+---Call it when nothing came for a while. `tui.run` does that after two seconds.
+---@param out_events? table[] Where to add the event.
+---@return integer count
+---@return table[]? events
+function Parser:flush_paste(out_events) end
+
 ---Parses bytes.
 ---
 ---The events are only valid until the next call.
@@ -109,6 +121,42 @@ function Renderer:enter_alt_screen() end
 ---@return string? err
 function Renderer:exit_alt_screen() end
 
+---Uses `height` rows below the cursor instead of the whole screen. Call it before the first
+---frame, in place of `enter_alt_screen`.
+---@param fresh_line? boolean Start on the line after the cursor.
+---@return integer? bytes
+---@return string? err
+function Renderer:enter_inline(fresh_line) end
+
+---Prints lines above an inline app, together with the next frame.
+---@param lines string Must be free of escape sequences other than colors. Each line ends with `"\r\n"`.
+---@param long? boolean Whether one of them may be wider than the terminal.
+function Renderer:print_above(lines, long) end
+
+---Returns the escape sequence that sets a text color, for `print_above`.
+---@param color integer A value from `tui.Color`.
+---@return string sequence
+---@nodiscard
+function Renderer:color_sequence(color) end
+
+---For image managers: puts bytes that paint an image into the frame.
+---@param pos integer Where the output buffer continues.
+---@param x integer Column, from `0`.
+---@param y integer Row, from `0`.
+---@param ptr ffi.cdata* The bytes.
+---@param len integer How many.
+---@return integer pos
+function Renderer:put_image(pos, x, y, ptr, len) end
+
+---For image managers: empties cells of a row, and the pixels on them.
+---@param pos integer Where the output buffer continues.
+---@param x integer Column, from `0`.
+---@param y integer Row, from `0`.
+---@param count integer How many cells.
+---@param bg integer The color they get.
+---@return integer pos
+function Renderer:put_erase(pos, x, y, count, bg) end
+
 ---Hides the cursor.
 ---@return integer? bytes
 ---@return string? err
@@ -141,6 +189,22 @@ function Renderer:enable_focus() end
 ---@return integer? bytes
 ---@return string? err
 function Renderer:disable_focus() end
+
+---Lets pasted text arrive as one event, of the type `"paste"` with a `text`.
+---@return integer? bytes
+---@return string? err
+function Renderer:enable_paste() end
+
+---Lets pasted text arrive as keys again.
+---@return integer? bytes
+---@return string? err
+function Renderer:disable_paste() end
+
+---Puts text on the clipboard of the computer, if the terminal allows that.
+---@param text string
+---@return integer? bytes
+---@return string? err
+function Renderer:set_clipboard(text) end
 
 ---Sets the window title.
 ---

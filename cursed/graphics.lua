@@ -4,6 +4,7 @@ local ffi = require("ffi")
 local bit = require("bit")
 local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 
+local Blend = require("cursed.core.blend")
 local Buffer = require("cursed.core.buffer")
 local Options = require("cursed.core.options")
 local S = require("cursed.core.draw_state")
@@ -16,6 +17,8 @@ local palette = require("cursed.core.palette")
 local floor, ceil, sqrt, sin, cos = math.floor, math.ceil, math.sqrt, math.sin, math.cos
 local char_width = cell.char_width
 local KEEP_BG = Buffer.KEEP_BG
+-- Colors from here on are transparent.
+local STEP = Blend.STEP
 local RGB = palette.FLAG_RGB
 local WHITE = palette.resolve("white")
 local MAX_COORD = 1e9
@@ -75,24 +78,55 @@ local function pack_rgb(red, green, blue)
   return RGB + channel(red) * 65536 + channel(green) * 256 + channel(blue)
 end
 
+-- "#rrggbbaa" and "#rgba". The palette knows the forms without alpha.
+local function hex_with_alpha(text)
+  local short = #text == 5
+  local value = text:find("^#%x+$") and tonumber(text:sub(2), 16)
+  if not value then return nil end
+  local size = short and 16 or 256
+  local alpha = value % size
+  local packed = palette.resolve(text:sub(1, short and 4 or 7))
+  return Blend.with_alpha(packed, alpha / (size - 1))
+end
+
 local function resolve_color(name, color)
   if color == nil then return 0 end
-  if type(color) == "table" then
-    local red, green, blue = color[1], color[2], color[3]
-    if is_finite(red) and is_finite(green) and is_finite(blue) then
-      return pack_rgb(red, green, blue)
+  local kind = type(color)
+  if kind == "table" then
+    local red, green, blue, alpha = color[1], color[2], color[3], color[4]
+    if is_finite(red) and is_finite(green) and is_finite(blue)
+      and (alpha == nil or is_finite(alpha)) then
+      local packed = pack_rgb(red, green, blue)
+      if alpha == nil or alpha >= 1 then return packed end
+      S.blended = true
+      return Blend.with_alpha(packed, alpha)
     end
-    fail(name, "a color table needs three numbers from 0 to 1")
+    fail(name, "a color table needs three numbers from 0 to 1, and may have an alpha")
   end
-  local packed = palette.resolve(color)
+  local packed
+  if kind == "string" and (#color == 9 or #color == 5) and color:byte(1) == 35 then
+    packed = hex_with_alpha(color)
+    S.blended = true
+  elseif kind == "number" and color >= STEP and color <= 0xFFFFFFFF and color == floor(color) then
+    -- From getColor.
+    packed = color
+    S.blended = true
+  else
+    packed = palette.resolve(color)
+  end
   if packed == nil then fail(name, "unknown color: " .. tostring(color)) end
   return packed
 end
 
+-- A transparent background is laid on the cells before the text, see lay_background.
 local function text_bg()
   local bg = S.bg
-  if bg == 0 then return KEEP_BG end
+  if bg == 0 or bg >= STEP then return KEEP_BG end
   return bg
+end
+
+local function lay_background(x1, y1, x2, y2)
+  if S.bg >= STEP then Blend.fill(S.buffer, x1, y1, x2, y2, S.bg) end
 end
 
 -- State ---------------------------------------------------------------------------
@@ -100,8 +134,12 @@ end
 ---Sets the color of everything drawn from now on.
 ---
 ---- A name (`"red"`), a hex string (`"#ff8800"`) or a table `{1, 0.5, 0}`.
----- Three numbers from `0` to `1`, as in LÖVE. Alpha is accepted and ignored.
+---- Three numbers from `0` to `1`, as in LÖVE.
 ---- No arguments: back to the terminal's own text color.
+---
+---A fourth number is the alpha: `0` is invisible and `1`, the default, is solid. Hex
+---strings have it as well: `"#ff880080"`. What is below shows through, including text
+---below a see-through rectangle.
 ---
 ---`background` is the color behind text. Without it, text keeps the background that is
 ---already there.
@@ -110,18 +148,26 @@ end
 ---tui.setColor("orange")
 ---tui.setColor(1, 0.5, 0)
 ---tui.setColor("black", "#ffcc00")
+---tui.setColor(0, 0, 0, 0.5)
+---tui.rectangle("fill", 1, 1, 30, 10)
 ---```
 ---@param color? Cursed.Color|number[]
 ---@param background? Cursed.Color|number[]
 ---@param blue? number Only after two numbers.
+---@param alpha? number Only after three numbers.
 ---@overload fun(red: number, green: number, blue: number, alpha?: number)
-function Graphics.setColor(color, background, blue)
+function Graphics.setColor(color, background, blue, alpha)
   check_live("setColor")
   if blue ~= nil then
     if not (is_finite(color) and is_finite(background) and is_finite(blue)) then
       fail("setColor", "red, green and blue must be numbers from 0 to 1")
     end
-    S.fg, S.bg = pack_rgb(color, background, blue), 0
+    local packed = pack_rgb(color, background, blue)
+    if alpha ~= nil and alpha ~= 1 then
+      if not is_finite(alpha) then fail("setColor", "alpha must be a number from 0 to 1") end
+      packed, S.blended = Blend.with_alpha(packed, alpha), true
+    end
+    S.fg, S.bg = packed, 0
     return
   end
   S.fg, S.bg = resolve_color("setColor", color), resolve_color("setColor", background)
@@ -154,9 +200,10 @@ function Graphics.setBackgroundColor(color, green, blue)
       fail("setBackgroundColor", "red, green and blue must be numbers from 0 to 1")
     end
     S.background = pack_rgb(color, green, blue)
-    return
+  else
+    S.background = band(resolve_color("setBackgroundColor", color), STEP - 1)
   end
-  S.background = resolve_color("setBackgroundColor", color)
+  S.update_defaults()
 end
 
 ---Returns the color set by `setBackgroundColor`, or `0`.
@@ -319,27 +366,6 @@ local function append_value(name, value)
   end
 end
 
--- Writes out.buf from `first` up to `len`. Returns the cell after the text.
-local function write_bytes(x, y, left, first, len, fg, max_width)
-  local buffer, bytes, attrs, bg = S.buffer, out.buf, S.attrs, text_bg()
-  local count = len - first
-  if count < 3 and (count < 1 or bytes[first] ~= 10) and (count < 2 or bytes[first + 1] ~= 10) then
-    -- One or two bytes stay out of the loop, which LuaJIT would blacklist: see aa_line_loop
-    -- in raster_canvas.lua.
-    buffer:set_bytes(x, y, bytes, count, fg, bg, attrs, max_width, first)
-    return first, y
-  end
-  local start = first
-  for i = first, len - 1 do
-    if bytes[i] == 10 then
-      buffer:set_bytes(x, y, bytes, i - start, fg, bg, attrs, max_width, start)
-      start, x, y = i + 1, left, y + 1
-    end
-  end
-  buffer:set_bytes(x, y, bytes, len - start, fg, bg, attrs, max_width, start)
-  return start, y
-end
-
 -- Columns of the bytes `first` up to `last` (exclusive).
 local function measure(first, last)
   local bytes, width, i = out.buf, 0, first
@@ -359,6 +385,38 @@ local function measure(first, last)
     end
   end
   return width
+end
+
+-- Lays a transparent background below the text that write_bytes gets.
+local function lay_text(x, y, left, first, len)
+  for i = first, len do
+    if i == len or out.buf[i] == 10 then
+      lay_background(x, y, x + measure(first, i) - 1, y)
+      first, x, y = i + 1, left, y + 1
+    end
+  end
+end
+
+-- Writes out.buf from `first` up to `len`. Returns the cell after the text.
+local function write_bytes(x, y, left, first, len, fg, max_width)
+  local buffer, bytes, attrs, bg = S.buffer, out.buf, S.attrs, text_bg()
+  if S.bg >= STEP then lay_text(x, y, left, first, len) end
+  local count = len - first
+  if count < 3 and (count < 1 or bytes[first] ~= 10) and (count < 2 or bytes[first + 1] ~= 10) then
+    -- One or two bytes stay out of the loop, which LuaJIT would blacklist: see aa_line_loop
+    -- in raster_canvas.lua.
+    buffer:set_bytes(x, y, bytes, count, fg, bg, attrs, max_width, first)
+    return first, y
+  end
+  local start = first
+  for i = first, len - 1 do
+    if bytes[i] == 10 then
+      buffer:set_bytes(x, y, bytes, i - start, fg, bg, attrs, max_width, start)
+      start, x, y = i + 1, left, y + 1
+    end
+  end
+  buffer:set_bytes(x, y, bytes, len - start, fg, bg, attrs, max_width, start)
+  return start, y
 end
 
 -- Prints the color and the text at `i` of a table. Returns where the next text goes.
@@ -477,6 +535,7 @@ function Graphics.printf(text, x, y, limit, align)
       local column = x
       if align == "center" then column = x + floor((limit - width) / 2)
       elseif align == "right" then column = x + limit - width end
+      lay_background(column, y + rows, column + width - 1, y + rows)
       buffer:set_bytes(column, y + rows, bytes, last - first, fg, bg, attrs, nil, first)
     end
     first, rows = next_first, rows + 1
@@ -520,7 +579,9 @@ end
 
 -- A cell has 2 x 4 braille dots. `band(word, mask)` tells braille glyphs from others.
 local BRAILLE, BRAILLE_MASK = 0x0080A0E2, 0x00C0FCFF
-local DOTS = ffi.new("uint8_t[2][4]", { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } })
+-- By column and row. With two dimensions, DOTS[1] would be an object, which a trace that is
+-- left before it gets to the row has to create.
+local DOTS = ffi.new("uint8_t[8]", { 0x01, 0x02, 0x04, 0x40, 0x08, 0x10, 0x20, 0x80 })
 
 -- Adds dots to a cell. They join those that are already there.
 local function put_dots(buffer, x, y, dots, fg, attrs)
@@ -536,7 +597,7 @@ end
 -- `px`, `py` count dots from 0. The center of cell 1, 1 is at 0.5, 1.5.
 local function put_dot(buffer, px, py, fg, attrs)
   local x, y = rshift(px, 1), rshift(py, 2)
-  put_dots(buffer, x + 1, y + 1, DOTS[band(px, 1)][band(py, 3)], fg, attrs)
+  put_dots(buffer, x + 1, y + 1, DOTS[band(px, 1) * 4 + band(py, 3)], fg, attrs)
 end
 
 local function to_dots(x, y) return (x - 1) * 2 + 0.5, (y - 1) * 4 + 1.5 end
@@ -612,8 +673,16 @@ function Graphics.rectangle(mode, x, y, width, height)
   local buffer = S.buffer
   local right, bottom = x + width - 1, y + height - 1
   if mode == "fill" then
-    buffer:fill(x, y, right, bottom, 0, fill_color(), 0)
+    local color = fill_color()
+    if color >= STEP then return Blend.fill(buffer, x, y, right, bottom, color) end
+    buffer:fill(x, y, right, bottom, 0, color, 0)
     return
+  end
+  if S.bg >= STEP then
+    lay_background(x, y, right, y)
+    if height > 1 then lay_background(x, bottom, right, bottom) end
+    lay_background(x, y + 1, x, bottom - 1)
+    if width > 1 then lay_background(right, y + 1, right, bottom - 1) end
   end
   local words = LINE_STYLES[S.line_style]
   local fg, bg, attrs = S.fg, text_bg(), S.attrs
@@ -642,6 +711,7 @@ local function segment(x1, y1, x2, y2)
     local words = LINE_STYLES[S.line_style]
     if left > right then left, right = right, left end
     if top > bottom then top, bottom = bottom, top end
+    lay_background(left, top, right, bottom)
     S.buffer:fill_word(left, top, right, bottom, fg, text_bg(), attrs,
       words[top == bottom and 5 or 6], 3)
     return
@@ -727,8 +797,8 @@ end
 -- The dots of one row of a cell, from dot `first` to dot `last`, that are in the cell.
 local function row_dots(row, left, first, last)
   local dots = 0
-  if left >= first and left <= last then dots = DOTS[0][row] end
-  if left + 1 >= first and left + 1 <= last then dots = bor(dots, DOTS[1][row]) end
+  if left >= first and left <= last then dots = DOTS[row] end
+  if left + 1 >= first and left + 1 <= last then dots = bor(dots, DOTS[4 + row]) end
   return dots
 end
 
@@ -755,7 +825,9 @@ local function fill_ellipse(cx, cy, rx, ry, fg, attrs)
       local left = x * 2
       local dots = bor(row_dots(0, left, cx - w0, cx + w0), row_dots(1, left, cx - w1, cx + w1),
         row_dots(2, left, cx - w2, cx + w2), row_dots(3, left, cx - w3, cx + w3))
-      if dots == 255 then
+      if dots == 255 and fg >= STEP then
+        Blend.fill(buffer, x + 1, y + 1, x + 1, y + 1, fg)
+      elseif dots == 255 then
         buffer:put_word(x + 1, y + 1, 32, 1, 0, fg, 0)
       elseif dots ~= 0 then
         put_dots(buffer, x + 1, y + 1, dots, fg, attrs)
@@ -893,11 +965,16 @@ end
 ---Erases the screen, or the part inside of the scissor or panel.
 ---
 ---Every frame starts out empty, so this is only needed to start over.
----@param color? Cursed.Color|number[] Default: the background color.
+---@param color? Cursed.Color|number[] Default: the background color, or nothing in a layer.
 function Graphics.clear(color)
   check_live("clear")
   local buffer = S.buffer
-  buffer:fill(1, 1, buffer.width, buffer.height, 0, resolve_color("clear", color), 0)
+  local bg = resolve_color("clear", color)
+  if buffer.see_through and (color == nil or bg >= STEP) then
+    return Blend.clear(buffer, color and bg)
+  end
+  buffer:fill(1, 1, buffer.width, buffer.height, 0, bg < STEP and bg or 0, 0)
+  if bg >= STEP then Blend.fill(buffer, 1, 1, buffer.width, buffer.height, bg) end
 end
 
 -- Layout --------------------------------------------------------------------------
@@ -1089,6 +1166,53 @@ function Graphics.scrollArea(scroll_area, rect, body)
   local outer = gui:begin_container(scroll_area, x, y, width, height)
   local drawn = context.draw_inside(scroll_area, call_body, x, y, width, height, body)
   gui:end_container(outer)
+  return drawn
+end
+
+---Draws on a layer: a see-through sheet on top of what is drawn so far.
+---
+---`body` draws on it with `1, 1` as its top-left cell. Where it draws nothing, the picture
+---below stays visible. With an `opacity` below `1` everything on the layer is see-through.
+---
+---Without `body` the layer shows what was drawn on it last. So something that is costly to
+---draw and seldom changes needs to be drawn only once. Its widgets get no input then.
+---
+---```lua
+---local hud = tui.layer({ x = 2, y = 2, width = 24, height = 4, opacity = 0.8 })
+---function tui.draw()
+---  draw_world()
+---  tui.graphics.layer(hud, function(area)
+---    tui.clear("navy")
+---    tui.printf("Score " .. score, area, "center")
+---  end)
+---end
+---```
+---@param layer Cursed.Layer
+---@param body? fun(area: Cursed.Rect)
+---@return boolean drawn Whether something was drawn.
+function Graphics.layer(layer, body)
+  check_live("layer")
+  if type(layer) ~= "table" or type(layer.covers) ~= "function" then
+    fail("layer", "expected a layer made by tui.layer")
+  end
+  local context, gui = S.context, S.gui
+  local g = context.g
+  local x, y = layer:position()
+  local width, height = layer:size()
+  -- A layer with a z is put on the whole screen at the end, wherever it is drawn.
+  local raised = layer:z() ~= nil
+  if not raised then x, y = floor(clamp(x + S.tx)), floor(clamp(y + S.ty)) end
+  width, height = width or g.width, height or g.height
+  if body == nil then
+    if gui ~= nil then
+      gui:end_container(gui:begin_container(layer, x, y, width, height, layer:z()))
+    end
+    return layer:_show(S.frame, x, y)
+  end
+  if type(body) ~= "function" then fail("layer", "expected a function that draws the content") end
+  local outer = gui and gui:begin_container(layer, x, y, width, height, layer:z())
+  local drawn = context.draw_inside(layer, call_body, x, y, width, height, body)
+  if gui then gui:end_container(outer) end
   return drawn
 end
 

@@ -42,9 +42,11 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **GitHub Actions:** Top-level `permissions: contents: read`, 40-char SHA-pinned actions, and zero `${{ }}` interpolations inside `run:` blocks.
 
 ## 7. Repo Map (Investigate Once)
-- Core: `cursed/core/{buffer,cell,renderer,console}.lua`
+- Core: `cursed/core/{buffer,cell,renderer,console}.lua`; see-through colors in `cursed/core/blend.lua`
+- Inline mode: `enter_inline`, `print_above` and `leave_inline` in `cursed/core/renderer.lua`, set up by `cursed/session.lua`. Gate: `tests/test_inline.lua`.
+- Images: `cursed/kgp/` (Kitty), `cursed/sixel/{manager,encoder,scale}.lua`. `tests/sixel_screen.lua` is a small sixel terminal that `tests/test_sixel.lua` compares pixels with.
 - Input / Layout: `cursed/input/parser.lua`, `cursed/layout/layout.lua`
-- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video}.lua`
+- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video,textbox,layer}.lua`
 - Charts: `cursed/widgets/chart.lua` (API, render order), `cursed/widgets/chart/{raster,braille,ascii}.lua` (renderers), one file per chart type in `cursed/widgets/chart/kinds/`. To add a type, follow the top of `cursed/widgets/chart/kinds.lua`. Gate: `tests/test_chart_kinds.lua`.
 - C Shim: `csrc/media_shim.c`
 - LÖVE-style API: `cursed/{graphics,gui,keyboard,mouse,timer,window,event}.lua`, state in `cursed/core/draw_state.lua`

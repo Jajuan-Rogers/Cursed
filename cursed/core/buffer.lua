@@ -87,6 +87,7 @@ function Buffer.new(width, height)
     width = w,
     height = h,
     count = w * h,
+    see_through = false,
   }, Buffer)
 
   allocate_cells(self)

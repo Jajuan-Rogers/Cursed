@@ -142,6 +142,12 @@ local MAX_US = {
   layer1_terminal_repl = 160,
   love_graphics = 310,
   love_gui = 220,
+  love_layers = 480,
+  love_textbox = 750,
+  love_inline = 60,
+  sixel_still = 90,
+  sixel_graphic = 450,
+  sixel_photo = 30000,
 }
 
 local MAX_GC_KB = 128
@@ -1083,6 +1089,134 @@ local function make_love_graphics_workload()
   }, nil, 120, 36)
 end
 
+-- See-through shapes and text on a full screen, and three layers: one is drawn anew, one
+-- keeps its content, and one is half see-through and in front.
+local function make_love_layers_workload()
+  local ticks = 0
+  local world = tui.layer()
+  local hud = tui.layer({ x = 80, y = 2, width = 36, height = 10, opacity = 0.75 })
+  local toast = tui.layer({ x = 20, y = 15, width = 40, height = 3, z = 5 })
+  local drawn = false
+  local function draw_world()
+    for y = 1, 36 do
+      tui.setColor("sea_green")
+      tui.print("~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~ . ~", 1, y)
+    end
+  end
+  local function draw_hud(area)
+    tui.clear("#000000c0")
+    tui.setColor("white")
+    tui.rectangle("line", area)
+    for i = 1, 8 do tui.print("Score and other numbers", 3, i + 1) end
+  end
+  local function draw_toast(area)
+    tui.setColor("black", "gold")
+    tui.rectangle("fill", area)
+    tui.printf("Saved \228\184\173\230\150\135", area, "center")
+  end
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function() ticks = ticks + 1 end,
+    draw = function()
+      if drawn then tui.graphics.layer(world) else tui.graphics.layer(world, draw_world) end
+      drawn = true
+      tui.setColor(0, 0, 0, 0.4)
+      tui.rectangle("fill", 1 + ticks % 20, 1, 60, 30)
+      tui.setColor(1, 0.5, 0, 0.6)
+      tui.circle("fill", 60, 18, 12 + ticks % 3)
+      tui.print("fading text", 5, 5)
+      toast:set_opacity(0.3 + ticks % 50 / 100)
+      tui.graphics.layer(toast, draw_toast)
+      tui.graphics.layer(hud, draw_hud)
+    end,
+  }, nil, 120, 36)
+end
+
+-- Two text boxes while someone types, selects and scrolls.
+local function make_love_textbox_workload()
+  local ticks = 0
+  local name = tui.textbox({ title = "Name", text = "J\195\169r\195\180me" })
+  local notes = tui.textbox({ multiline = true, title = "Notes",
+    text = ("The quick brown fox jumps over the lazy dog, \228\184\173\230\150\135. "):rep(4000)
+      .. ("\nshort"):rep(200) })
+  notes:set_cursor(1, 200)
+  return make_layer1_workload({
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      notes:handle_wheel(0, ticks % 40 < 20 and -1 or 1)
+    end,
+    draw = function()
+      tui.graphics.draw(name, 1, 1, 40, 3)
+      tui.graphics.draw(notes, 1, 4, 120, 33)
+    end,
+  }, "\27[D\27[1;2D\27[1;2D", 120, 36)
+end
+
+-- A progress display below the prompt, with lines printed above it.
+local function make_love_inline_workload()
+  local ticks, old_print, print_above = 0, print, nil
+  local step = make_layer1_workload({
+    inline = 8,
+    blitter = "halfblock",
+    update = function()
+      ticks = ticks + 1
+      if ticks % 10 == 0 then print_above("compiled another file") end
+    end,
+    draw = function()
+      tui.rectangle("line", 1, 1, 120, 8)
+      for i = 1, 6 do
+        tui.print("task", 3, i + 1)
+        tui.print(ticks * i % 1000, 12, i + 1)
+        tui.setColor("green")
+        tui.rectangle("fill", 20, i + 1, ticks * i % 90, 1)
+        tui.setColor()
+      end
+    end,
+  }, nil, 120, 36)
+  -- The one of the app, while the results of the benchmarks go to the old one.
+  print_above, print = print, old_print
+  return step
+end
+
+-- Sixel images of 320x240 pixels. `kind` is "still" with text that changes next to it,
+-- "graphic" for a few colors with a part that moves, or "photo" for new pixels in each frame.
+local function make_sixel_workload(kind)
+  local SixelManager = require("cursed.sixel.manager")
+  local manager = SixelManager.new({})
+  local renderer = tui.Renderer.new({ width = 80, height = 24, write_fn = discard_write,
+    image_manager = manager, blitter = "sixel", caps = { truecolor = true, blitter = "sixel" } })
+  local width, height, pictures = 320, 240, {}
+  for i = 0, 3 do
+    local data = ffi.new("uint32_t[?]", width * height)
+    for y = 0, height - 1 do
+      for x = 0, width - 1 do
+        local r, g, b = math.floor(x / 40) * 30, math.floor(y / 30) * 30, 90
+        if kind == "photo" then
+          r = math.floor(128 + 100 * math.sin(x / 50 + i))
+          g, b = math.floor(y * 255 / height), (x * 3 + y + i * 9) % 256
+        elseif math.abs(x - 40 - i * 60) < 12 and math.abs(y - 100) < 12 then
+          r, g, b = 255, 255, 0
+        end
+        data[y * width + x] = 0xFF000000 + b * 65536 + g * 256 + r
+      end
+    end
+    pictures[i] = data
+  end
+  local id = manager:upload_rgba(pictures[0], width, height)
+  local size = { cols = 80, rows = 24, xpixel = 640, ypixel = 384 }
+  local ticks, options = 0, {}
+  local function draw(frame)
+    frame.buffer:set_string(50 + ticks % 20, 3, "moving", 0, 0, 0)
+    manager:place(id, 2, 2, 40, 15, options)
+  end
+  return function()
+    ticks = ticks + 1
+    if kind ~= "still" then manager:update_rgba(id, pictures[ticks % 4], width, height) end
+    renderer:draw(size, draw)
+  end
+end
+
 -- Widgets that take input, with the lookups for the focus.
 local function make_love_gui_workload()
   local ticks = 0
@@ -1343,6 +1477,37 @@ workloads[#workloads + 1] = {
   make = make_love_gui_workload,
   max_alloc_kb = 128,
 }
+workloads[#workloads + 1] = {
+  name = "love_layers",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_layers_workload,
+  max_alloc_kb = 128,
+}
+workloads[#workloads + 1] = {
+  name = "love_textbox",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_textbox_workload,
+  max_alloc_kb = 128,
+}
+
+workloads[#workloads + 1] = {
+  name = "love_inline",
+  warmup = 3000,
+  frames = 5000,
+  make = make_love_inline_workload,
+  max_alloc_kb = 1024,
+}
+for _, kind in ipairs({ "still", "graphic", "photo" }) do
+  workloads[#workloads + 1] = {
+    name = "sixel_" .. kind,
+    warmup = kind == "still" and 3000 or 200,
+    frames = kind == "still" and 5000 or 200,
+    make = function() return make_sixel_workload(kind) end,
+    max_alloc_kb = 128,
+  }
+end
 
 -- An app that draws all kinds of things, one after the other, must draw each as fast as an
 -- app that draws nothing else. LuaJIT never forgives code that it has given up on, so this

@@ -1,5 +1,5 @@
 ---@meta _
--- Tree, menu and modal.
+-- Tree, menu, modal and layer.
 
 ---A tree node. A plain string or number is a leaf.
 ---@class (exact) Cursed.TreeNode
@@ -322,3 +322,103 @@ function Modal:finish() end
 ---@alias Cursed.TreeOpts Cursed.TreeOptions
 ---@alias Cursed.MenuOpts Cursed.MenuOptions
 ---@alias Cursed.ModalOpts Cursed.ModalOptions
+
+---@class (exact) Cursed.LayerOptions
+---@field x? number Column of its left edge. Default `1`.
+---@field y? number Row of its top edge. Default `1`.
+---@field width? number Columns. Default: as wide as what it is drawn on.
+---@field height? number Rows. Default: as high as what it is drawn on.
+---@field opacity? number From `0`, invisible, to `1`, the default.
+---
+---Puts the layer on the finished screen, whenever it is drawn. Higher numbers are further in
+---front. `x` and `y` are cells of the screen then. Without it, a layer covers what was drawn
+---before it.
+---@field z? number
+
+---A see-through sheet of cells, like a Canvas in LÖVE. Created by `tui.layer`, drawn by
+---`tui.graphics.layer`.
+---
+---- Where nothing was drawn on it, the picture and the clicks go through.
+---- Images and videos on a layer are made of cells, so that they can be see-through.
+---- A cell has room for one glyph. Where two meet, the one that is easier to see wins.
+---
+---```lua
+---local toast = tui.layer({ x = 5, y = 2, width = 20, height = 1, z = 10 })
+---function tui.update(dt)
+---  toast:set_opacity(math.max(0, toast:opacity() - dt))
+---end
+---```
+---@class Cursed.Layer: Cursed.WidgetBase
+local Layer = {}
+
+---Moves the layer and returns `self`. A `nil` side keeps its value.
+---@param x? number Column of the left edge.
+---@param y? number Row of the top edge.
+---@return Cursed.Layer layer
+function Layer:set_position(x, y) end
+
+---Changes the size and returns `self`. `nil`: as large as what it is drawn on.
+---@param width? number
+---@param height? number
+---@return Cursed.Layer layer
+function Layer:set_size(width, height) end
+
+---Sets how solid the whole layer is and returns `self`.
+---@param opacity? number From `0`, invisible, to `1`, the default.
+---@return Cursed.Layer layer
+function Layer:set_opacity(opacity) end
+
+---Changes what the layer is in front of and returns `self`. See `Cursed.LayerOptions`.
+---@param z? number `nil`: what was drawn before it.
+---@return Cursed.Layer layer
+function Layer:set_z(z) end
+
+---Returns the position.
+---@return integer x
+---@return integer y
+---@nodiscard
+function Layer:position() end
+
+---Returns the size. `nil` stands for the size of what it is drawn on.
+---@return integer? width
+---@return integer? height
+---@nodiscard
+function Layer:size() end
+
+---Returns how solid the layer is, from `0` to `1`.
+---@return number opacity
+---@nodiscard
+function Layer:opacity() end
+
+---Returns the number given to `set_z`, or `nil`.
+---@return number? z
+---@nodiscard
+function Layer:z() end
+
+---Converts a cell of what the layer was last drawn on to a cell of the layer.
+---@param x number
+---@param y number
+---@return number x
+---@return number y
+---@nodiscard
+function Layer:to_content(x, y) end
+
+---Returns whether something visible was drawn on the layer at a cell of what is below it.
+---Mouse input does not get through there.
+---@param x number
+---@param y number
+---@return boolean covers
+---@nodiscard
+function Layer:covers(x, y) end
+
+---For custom widgets: starts drawing on the layer. `tui.graphics.layer` does it for you.
+---
+---Draw into the frame as usual, then call `finish`, also after an error.
+---@param frame Cursed.Raw.Frame
+---@param rect Cursed.RectLike Where the layer goes, and its size unless it has its own.
+---@return Cursed.RectLike? content `nil` if there is no room. Do not call `finish` then.
+function Layer:begin(frame, rect) end
+
+---Ends the drawing and puts the layer on the frame.
+---@return Cursed.Layer layer
+function Layer:finish() end

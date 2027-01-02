@@ -207,6 +207,22 @@ graphics_case("print two colors", function(i) tui.print(two_colors, i, 2) end)
 graphics_case("printf one letter", function(i) tui.printf("a", i, 2, 3, "center") end)
 graphics_case("rectangle 1x1", function(i) tui.rectangle("fill", i, 2, 1, 1) end)
 graphics_case("rectangle 3x3", function(i) tui.rectangle("line", i, 2, 3, 3) end)
+graphics_case("see-through 1x1", function(i)
+  tui.setColor(1, 0, 0, 0.5)
+  tui.rectangle("fill", i, 2, 1, 1)
+  tui.setColor("white", "#00ff0080")
+  tui.print("ab", i, 3)
+  tui.setColor(1, 1, 1, 0.5)
+  tui.circle("fill", i, 8, 2)
+end)
+for size = 1, 3 do
+  local tiny = tui.layer({ width = size, height = size, opacity = 0.5 })
+  local function content() tui.print("x", 1, 1) end
+  graphics_case("layer of " .. size, function(i)
+    tiny:set_position(i, 4)
+    tui.graphics.layer(tiny, content)
+  end)
+end
 graphics_case("line of one cell", function(i) tui.line(i, 2, i + 0.5, 2) end)
 graphics_case("circle fill 1", function(i) tui.circle("fill", i, 5, 1) end)
 graphics_case("circle line 1", function(i) tui.circle("line", i, 5, 1) end)
@@ -232,6 +248,46 @@ for height = 1, 4 do
   widget_case("block 3x" .. height, 3, height, function() return tui.Block.new({ title = "a" }) end)
 end
 widget_case("paragraph one letter", 3, 1, function() return tui.Paragraph.new({ text = "a", wrap = true }) end)
+for width = 1, 3 do
+  for _, text in ipairs({ "", "a", "ab\n\nc", "\228\184\173" }) do
+    widget_case("textbox " .. width .. " " .. #text, width, 3, function()
+      return tui.textbox({ multiline = true, text = text }):set_focused(true):select_all()
+    end)
+  end
+end
+-- Images of one or two cells, and cells of one or two pixels.
+for size = 1, 3 do
+  for _, kind in ipairs({ "plain", "mixed", "holes" }) do
+    case("sixel " .. size .. " " .. kind, function()
+      local manager = require("cursed.sixel.manager").new({})
+      local renderer = tui.Renderer.new({ width = 80, height = 24, blitter = "sixel",
+        caps = { blitter = "sixel" }, image_manager = manager,
+        write_fn = function(_, len) return len end })
+      local screen = { cols = 80, rows = 24, xpixel = 80 * size, ypixel = 24 * size * 2 }
+      local pixels, ids = {}, {}
+      for i = 0, 1 do
+        local data = ffi.new("uint32_t[?]", 64)
+        for at = 0, 63 do
+          data[at] = kind == "plain" and 0xFF0000FF + i * 256 or 0xFF000000 + at * 77777 + i
+          if kind == "holes" and at % 3 == i then data[at] = 0x40FFFFFF * (at % 2) end
+        end
+        pixels[i] = data
+      end
+      for i = 1, 20 do ids[i] = manager:upload_rgba(pixels[0], size, size) end
+      local ticks = 0
+      return function()
+        ticks = ticks + 1
+        for i = 1, 20 do manager:update_rgba(ids[i], pixels[(ticks + i) % 2], size, size) end
+        renderer:draw(screen, function(frame)
+          for i = 1, 20 do
+            frame.buffer:set_string(i * 4, 3, ticks % 3 == 0 and "a" or " ", 0, 0, 0)
+            manager:place(ids[i], i * 4 - (ticks % 5 == 0 and 1 or 0), 3, size, size, { z = -1 })
+          end
+        end)
+      end
+    end)
+  end
+end
 widget_case("gauge 3x1", 3, 1, function() return tui.Gauge.new({ ratio = 0.4, label = "a" }) end)
 widget_case("sparkline 3x1", 3, 1, function() return tui.Sparkline.new({ data = { 1, 2, 3 }, max = 3 }) end)
 widget_case("barchart 3x2", 3, 2, function()

@@ -9,6 +9,7 @@ local Common = require("cursed.widgets.common")
 local Gauge = require("cursed.widgets.gauge")
 local Keys = require("cursed.core.keys")
 local List = require("cursed.widgets.list")
+local Layer = require("cursed.widgets.layer")
 local Menu = require("cursed.widgets.menu")
 local Modal = require("cursed.widgets.modal")
 local Options = require("cursed.core.options")
@@ -25,6 +26,7 @@ local Spinner = require("cursed.widgets.spinner")
 local Table = require("cursed.widgets.table")
 local Tabs = require("cursed.widgets.tabs")
 local Terminal = require("cursed.widgets.terminal")
+local Textbox = require("cursed.widgets.textbox")
 local Tree = require("cursed.widgets.tree")
 local palette = require("cursed.core.palette")
 
@@ -740,6 +742,13 @@ end)
 ---@type fun(opts?: Cursed.CheckboxOpts|string|number): Cursed.Checkbox
 WidgetsApi.checkbox = Checkbox.new
 
+-- tui.textbox("text") or with options.
+---@param opts? Cursed.TextboxOptions|string
+---@return Cursed.Textbox
+function WidgetsApi.textbox(opts)
+  return Textbox.new(opts, WidgetsApi.block)
+end
+
 -- tui.big_text("12:34") or with options.
 ---@type fun(opts?: Cursed.BigTextOpts|string|number): Cursed.BigText
 WidgetsApi.big_text = BigText.new
@@ -748,6 +757,10 @@ WidgetsApi.big_text = BigText.new
 WidgetsApi.scrollbar = Scrollbar.new
 ---@type fun(opts?: Cursed.MenuOpts): Cursed.Menu
 WidgetsApi.menu = Menu.new
+
+-- Drawn by tui.graphics.layer(layer, function(area) ... end).
+---@type fun(opts?: Cursed.LayerOptions): Cursed.Layer
+WidgetsApi.layer = Layer.new
 
 -- Drawn by g.modal(modal, function(g, area) ... end).
 ---@type fun(opts?: Cursed.ModalOpts): Cursed.Modal
