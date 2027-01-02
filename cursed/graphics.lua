@@ -7,6 +7,7 @@ local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 local Buffer = require("cursed.core.buffer")
 local Options = require("cursed.core.options")
 local S = require("cursed.core.draw_state")
+local app_error = require("cursed.core.app_error")
 local Scratch = require("cursed.core.scratch")
 local cell = require("cursed.core.cell")
 local decode = require("cursed.core.sanitize").decode
@@ -34,7 +35,7 @@ local Graphics = {}
 
 -- Arguments -----------------------------------------------------------------------
 
-local function fail(name, message) error("tui.graphics." .. name .. ": " .. message, 3) end
+local function fail(name, message) app_error("tui.graphics." .. name .. ": " .. message) end
 
 local function check_live(name)
   if S.frame == nil then fail(name, "can only be used inside of tui.draw") end

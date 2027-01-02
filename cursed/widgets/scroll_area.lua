@@ -1,5 +1,6 @@
 -- A scrollable viewport. begin redirects drawing to a pooled offscreen buffer,
 -- finish restores the frame and draws the (optional) scrollbars.
+local app_error = require("cursed.core.app_error")
 local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
 local Scratch = require("cursed.core.scratch")
@@ -301,7 +302,7 @@ end
 function ScrollArea:begin(frame, rect)
   local scratch = self._scratch
   if scratch.frame then
-    error(WHERE .. ": begin called twice without finish", 2)
+    app_error(WHERE .. ": begin called twice without finish")
   end
   if not frame or not frame.buffer or type(rect) ~= "table" then
     self:_reset_view()
