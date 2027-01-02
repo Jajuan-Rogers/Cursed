@@ -2,8 +2,8 @@
 -- `tui.chart` and `tui.pie`.
 
 ---`"kgp"` and `"pixel"` are the same backend.
----@alias Cursed.ChartBackend "auto"|"kgp"|"pixel"|"sextant"|"halfblock"|"braille"|"ascii"
----@alias Cursed.ActiveChartBackend "pixel"|"sextant"|"halfblock"|"braille"|"ascii"
+---@alias Cursed.ChartBackend "auto"|"kgp"|"pixel"|"octant"|"sextant"|"halfblock"|"braille"|"ascii"
+---@alias Cursed.ActiveChartBackend "pixel"|"octant"|"sextant"|"halfblock"|"braille"|"ascii"
 ---@alias Cursed.Colormap "viridis"|"magma"|"plasma"|"inferno"|"grayscale"
 ---@alias Cursed.SeriesKind "line"|"step"|"area"|"scatter"|"histogram"|"heatmap"
 ---@alias Cursed.Marker "dot"|"cross"|"x"|"diamond"|"circle"|"square"
@@ -77,7 +77,7 @@
 ---@field close fun(self: Cursed.Chart)
 
 ---`auto` picks from the terminal's capabilities.
----@alias Cursed.PieBackend "auto"|"pixel"|"sextant"|"halfblock"|"braille"|"ascii"
+---@alias Cursed.PieBackend "auto"|"pixel"|"octant"|"sextant"|"halfblock"|"braille"|"ascii"
 
 ---A slice: `{ name =, value =, color = }` or `{ name, value, color }`.
 ---@class (exact) Cursed.PieSlice

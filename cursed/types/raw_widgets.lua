@@ -102,10 +102,11 @@ function List:render_stateful(frame, rect, state) end
 
 ---The selected row and scroll position of a table.
 ---@class Cursed.Raw.TableState: Cursed.SelectState
+---@field column? integer Selected column, for tables with `selection = "cell"` or `"column"`.
 local TableState = {}
 
 ---Makes a state.
----@param options? {selected?: integer, offset?: integer}
+---@param options? {selected?: integer, column?: integer, offset?: integer}
 ---@return Cursed.Raw.TableState
 function TableState.new(options) end
 
@@ -135,13 +136,14 @@ local TableClass = {}
 
 ---Makes a table.
 ---
----Options: `header`, `rows`, `widths`, `column_spacing`, `style`, `header_style`, `highlight_style`, `block`, `state`.
+---Options: `header`, `rows`, `widths`, `column_spacing`, `style`, `header_style`, `highlight_style`, `block`, `state`,
+---`selection` (`"row"`, `"column"` or `"cell"`), `row_highlight_style`, `column_highlight_style`.
 ---@param options? table
 ---@return Cursed.Raw.Table
 function TableClass.new(options) end
 
 ---Same as `TableState.new`.
----@param options? {selected?: integer, offset?: integer}
+---@param options? {selected?: integer, column?: integer, offset?: integer}
 ---@return Cursed.Raw.TableState
 function TableClass.new_state(options) end
 
@@ -151,6 +153,15 @@ function TableClass.new_state(options) end
 ---@param state Cursed.Raw.TableState
 ---@return boolean drawn
 function TableClass:render_stateful(frame, rect, state) end
+
+---Returns the column at a screen column, as drawn last. The space after a column is part of it.
+---
+---```lua
+---function tui.mousepressed(x) sort_by(processes:column_at(x)) end
+---```
+---@param x integer
+---@return integer? column
+function TableClass:column_at(x) end
 
 ---A bar that is filled by a ratio.
 ---@class Cursed.Raw.Gauge: Cursed.Raw.Widget

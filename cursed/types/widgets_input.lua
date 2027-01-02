@@ -108,7 +108,10 @@ function Checkbox:handle_key(key, modifiers) end
 function Checkbox:handle_mouse(col, row, button) end
 
 ---Font used by big text: how font pixels map onto cells.
----@alias Cursed.BigTextMode "halfblock"|"sextant"|"braille"|"block"|"ascii"
+---
+---`"octant"` is as small as `"braille"`, but solid. The terminal or its font needs the octant
+---characters of Unicode 16.
+---@alias Cursed.BigTextMode "halfblock"|"octant"|"sextant"|"braille"|"block"|"ascii"
 
 ---@class (exact) Cursed.BigTextOptions
 ---@field text? string|number Up to 4096 bytes; `"\n"` starts a new line.

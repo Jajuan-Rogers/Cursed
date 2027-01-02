@@ -120,6 +120,41 @@ function tui.draw() tui.graphics.draw(name, 2, 2, 30, 3) end
 function tui.pasted(text) end -- what no widget took
 ```
 
+### Selecting: rows, cells and days
+
+```lua
+local files = tui.list({ items = names, multi_select = true })   -- Space, Shift and Ctrl+A mark rows
+local sheet = tui.table({ rows = rows, selection = "cell" })     -- or "column", or "row"
+local due = tui.calendar({ selected = tui.date.today() })
+
+function files.marked_changed(self, rows) status = #rows .. " files" end
+function sheet.changed(self, row, column) status = row .. ":" .. column end
+function due.changed(self, date) status = tui.date.format(date, "%A, %e %B") end
+```
+
+### Lua helpers
+
+Lua comes with few functions, so Cursed has the ones that are usually missing. They also work
+in scripts without a screen.
+
+| | |
+| --- | --- |
+| `tui.str` | `split`, `trim`, `wrap`, `padEnd`, `truncate`, `replace`, `fuzzyFilter`, `bytes`, `duration` and more |
+| `tui.tbl` | `map`, `filter`, `sortBy`, `groupBy`, `copy`, `deepMerge`, `equals`, `inspect` and more |
+| `tui.math` | `clamp`, `round`, `lerp`, `wrap`, `damp`, `mean` and more |
+| `tui.date` | `today`, `add`, `diff`, `format` and more, on text such as `"2027-01-31"` |
+| `tui.fs` | `read`, `write`, `list`, `walk`, `join`, `configDirectory` and more |
+| `tui.json` | `encode` and `decode` |
+| `tui.process` | `run({ "git", "status" })` without a shell, and `find` |
+| `tui.class` | classes with `init` and inheritance |
+| `tui.timer` | `after(2, fn)`, `every(5, fn)` and `cancel` |
+
+```lua
+local config = tui.json.decode(tui.fs.read(path) or "{}") or {}
+local newest = tui.tbl.sortBy(files, "modified", true)
+tui.timer.after(2, function() status = "" end)
+```
+
 ### Layers and transparency
 
 `setColor` and `setBackgroundColor` take an alpha, as `tui.setColor(1, 0, 0, 0.5)` or
@@ -164,7 +199,8 @@ mouse is off unless you set `mouse = true`, so that the wheel scrolls the termin
 
 Images, videos and charts use real pixels in terminals with the Kitty protocol or with sixel
 (foot, xterm, Windows Terminal, WezTerm, Konsole, mlterm and more), and block characters
-elsewhere. The best way is found out at startup, and `blitter` chooses one. Inside tmux, ask for
+elsewhere. New versions of Kitty, foot, Ghostty and GNOME Terminal get octants, the sharpest block
+characters. The best way is found out at startup, and `blitter` chooses one. Inside tmux, ask for
 `blitter = "sixel"` if both tmux and the terminal around it support it.
 
 ### One table instead of globals
@@ -235,7 +271,7 @@ tui.run({
   video with `play`, `pause`, `toggle`, `seek`, and `position`. Both are closed
   when the app ends. Decoding files needs the media shim. The media blitter is
   chosen at startup with the `blitter` option (`auto`, `kgp`, `sixel`,
-  `sextant`, `halfblock`) and cannot yet be changed while running.
+  `octant`, `sextant`, `halfblock`) and cannot yet be changed while running.
 
 ## Editor support
 
@@ -257,6 +293,8 @@ Run them directly from the repository root; no path setup is needed.
 luajit examples/pong.lua              # shapes and held keys
 luajit examples/todo.lua              # widgets that handle their own input
 luajit examples/notes.lua             # text boxes, pasting, layers and transparency
+luajit examples/planner.lua           # calendar, marked rows, selectable cells, JSON file
+luajit examples/find_file.lua         # fuzzy file finder below the prompt
 luajit examples/inline_build.lua      # inline mode with output above it
 luajit examples/widgets_showcase_demo.lua  # interactive widgets; Ctrl+Q quits
 luajit examples/studio_demo.lua       # media, charts and input tabs
@@ -282,7 +320,7 @@ supported until 1.0.
 ## Features & exports (`cursed`)
 
 - **Charts & plotting:** `Chart` (aliased as `Plot`) with `pixel` (KGP),
-  `sextant`, `halfblock`, `braille`, and `ascii` backends, plus `Canvas`,
+  `octant`, `sextant`, `halfblock`, `braille`, and `ascii` backends, plus `Canvas`,
   `Sparkline`, and `BarChart`.
 - **Media, raster & KGP:** `RasterCanvas`, `ImageManager`, `Blitter`, `Media`,
   `VideoPlayer`, `Decoder`, `Image`, and `Video`.

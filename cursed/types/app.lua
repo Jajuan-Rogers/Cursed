@@ -6,9 +6,12 @@
 ---- `"kgp"`: real pixels, with the graphics protocol of Kitty, Ghostty and WezTerm.
 ---- `"sixel"`: real pixels with up to 255 colors per image, as in foot, xterm, Windows Terminal
 ---  and many others. In tmux it has to be asked for, as tmux claims it for every terminal.
+---- `"octant"`: characters with 2 x 4 blocks per cell, in new versions of Kitty, foot, Ghostty and
+---  the terminals based on VTE. Elsewhere, and in tmux, it has to be asked for: the characters are
+---  from 2024, and few fonts have them.
 ---- `"sextant"`: characters with 2 x 3 blocks per cell.
 ---- `"halfblock"`: characters with 1 x 2 blocks per cell. Works everywhere.
----@alias Cursed.Blitter "auto"|"kgp"|"sixel"|"sextant"|"halfblock"
+---@alias Cursed.Blitter "auto"|"kgp"|"sixel"|"octant"|"sextant"|"halfblock"
 
 ---Why the session ended: `tui.quit`, Ctrl+C, a signal, an error, or closed I/O.
 ---@alias Cursed.QuitReason "quit"|"interrupt"|"signal"|"error"|"closed"

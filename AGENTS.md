@@ -15,7 +15,7 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - **Immediate-mode rendering:** Double-buffered cell grid (`prev` and `curr` buffers) backed by contiguous C structs (`ffi.new("Cell[?]", w * h)`). Emit ANSI escape sequences **only for changed cells**.
 - **Indexing boundary:** Public Lua APIs (widgets, rects, layout) are **1-indexed** (`x=1, y=1` is top-left); internal FFI C arrays (`Cell*`, byte buffers) are **0-indexed** (`(y - 1) * width + (x - 1)`). Never mix conventions inside the same function without an explicit conversion helper.
 - **Notcurses control + LÖVE2D/Ratatui ergonomics:**
-  - *Low-level:* Direct control over cell buffers, z-indexed layers/planes, pixel-accurate cell geometry (`TIOCGWINSZ`), KGP in-place streaming (`a=f` / `t=s` with `t=d` fallback), and pure-LuaJIT blitters (`sextant`, `halfblock`, `braille`, `ascii`).
+  - *Low-level:* Direct control over cell buffers, z-indexed layers/planes, pixel-accurate cell geometry (`TIOCGWINSZ`), KGP in-place streaming (`a=f` / `t=s` with `t=d` fallback), and pure-LuaJIT blitters (`octant`, `sextant`, `halfblock`, `braille`, `ascii`).
   - *High-level:* Zero setup boilerplate, progressive disclosure, plain Lua tables/strings on the public surface (keep all FFI, scratch buffers, and zero-alloc plumbing hidden), immediate-mode `Frame` API, deterministic constraint-based auto-layout (`Layout`, `Constraint`, `Rect`), and built-in widgets (`Block`, `Paragraph`, `List`, `Table`, `Tabs`, `Gauge`, `Sparkline`, `BarChart`, `Canvas`, `Chart`, `Progress`, `Image`, `Video`, `Console`).
 
 ## 4. Performance & LuaJIT 2.1 Discipline (Non-Negotiable)
@@ -46,7 +46,9 @@ Minimize total token cost per verified change **without** compromising LuaJIT 2.
 - Inline mode: `enter_inline`, `print_above` and `leave_inline` in `cursed/core/renderer.lua`, set up by `cursed/session.lua`. Gate: `tests/test_inline.lua`.
 - Images: `cursed/kgp/` (Kitty), `cursed/sixel/{manager,encoder,scale}.lua`. `tests/sixel_screen.lua` is a small sixel terminal that `tests/test_sixel.lua` compares pixels with.
 - Input / Layout: `cursed/input/parser.lua`, `cursed/layout/layout.lua`
-- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video,textbox,layer}.lua`
+- Widgets: `cursed/widgets/{canvas,chart,table,list,paragraph,progress,video,textbox,layer,calendar}.lua`; marked rows of lists in `marks.lua`. Gate: `tests/test_cells_and_calendar.lua`.
+- Lua helpers (`tui.str`, `tbl`, `math`, `date`, `fs`, `json`, `process`, `class`): `cursed/lib/`; timers in `cursed/core/schedule.lua`. Gate: `tests/test_lib.lua`.
+- Characters for pixels: `cursed/media/blitter.lua`. Octants are chosen by terminal version in `cursed/core/capabilities.lua`. Gate: `tests/test_octant.lua`.
 - Charts: `cursed/widgets/chart.lua` (API, render order), `cursed/widgets/chart/{raster,braille,ascii}.lua` (renderers), one file per chart type in `cursed/widgets/chart/kinds/`. To add a type, follow the top of `cursed/widgets/chart/kinds.lua`. Gate: `tests/test_chart_kinds.lua`.
 - C Shim: `csrc/media_shim.c`
 - LÖVE-style API: `cursed/{graphics,gui,keyboard,mouse,timer,window,event}.lua`, state in `cursed/core/draw_state.lua`
