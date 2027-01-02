@@ -1099,3 +1099,37 @@ function Posix.sigprocmask(how, set, old_set) end
 ---@return string? err
 ---@return integer? errno
 function Posix.signalfd(fd, mask, flags) end
+
+---Makes a kernel event queue. macOS only.
+---@return integer fd `-1` after a failure.
+function Posix.kqueue() end
+
+---Registers and waits for events of a queue. macOS only.
+---@param fd integer The queue.
+---@param changes ffi.cdata*? Events to register.
+---@param change_count integer
+---@param events ffi.cdata*? Receives the events that happened.
+---@param event_count integer
+---@param timeout ffi.cdata*? A `struct timespec`. `nil` waits as long as it takes.
+---@return integer count `-1` after a failure.
+function Posix.kevent(fd, changes, change_count, events, event_count, timeout) end
+
+---Makes what `Terminal` waits for input, resizes and signals with. macOS only.
+---@param fd_in integer
+---@param options? table Replaces system calls, for tests.
+---@return table? backend
+---@return string? err
+---@return integer? errno
+function Posix.new_kqueue_backend(fd_in, options) end
+
+---Same as `new_kqueue_backend`.
+---@param fd_in integer
+---@param options? table
+---@return table? backend
+---@return string? err
+---@return integer? errno
+function Posix.create_kqueue_backend(fd_in, options) end
+
+---Replaces the system calls of new kqueue backends, for tests. macOS only.
+---@param ops? table `nil` returns to the real ones.
+function Posix.set_backend_ops(ops) end

@@ -160,6 +160,12 @@ for export, value in pairs(tui.raw) do
   end
 end
 
+-- Only exist on macOS, but are missed anywhere.
+for _, name in ipairs({ "kqueue", "kevent", "new_kqueue_backend", "create_kqueue_backend",
+  "set_backend_ops" }) do
+  check_function("tui.Posix." .. name, classes["Cursed.Raw.Posix"], name)
+end
+
 local WIDGETS = {
   { "List", tui.list({}) }, { "Table", tui.table({}) }, { "Tabs", tui.tabs({}) },
   { "Paragraph", tui.paragraph("") }, { "Gauge", tui.gauge(0) }, { "Chart", tui.chart({}) },
