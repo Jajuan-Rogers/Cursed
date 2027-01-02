@@ -11,6 +11,8 @@ local finite_count = Series.finite_count
 
 local Histogram = { options = "color alpha baseline bar_width", includes_zero = true }
 
+local MAX_VALUE = 1.7976931348623157e308
+
 -- Counts how many values are in each of `bins` equal ranges. Returns the counts, and
 -- where the first range starts and the last one ends.
 function Histogram.bin(values, bins, opts)
@@ -35,19 +37,24 @@ function Histogram.bin(values, bins, opts)
   end
   if min_v == nil then min_v = 0 end
   if max_v == nil then max_v = 1 end
-  if max_v <= min_v then
-    min_v = min_v - 0.5
-    max_v = max_v + 0.5
+  if max_v < min_v then min_v, max_v = max_v, min_v end
+  if max_v == min_v then
+    -- Far from 0, half of 1 is too little to make a difference.
+    local pad = math.max(0.5, math.abs(min_v) * 1e-9)
+    min_v = math.max(min_v - pad, -MAX_VALUE)
+    max_v = math.min(max_v + pad, MAX_VALUE)
   end
   local counts = {}
   for i = 1, bins do counts[i] = 0 end
-  local span = max_v - min_v
+  -- The distance between two numbers can be larger than the largest number. Halves fit.
+  local low, span, unit = min_v, max_v - min_v, 1
+  if span > MAX_VALUE then low, span, unit = min_v / 2, max_v / 2 - min_v / 2, 0.5 end
   for i = 1, n do
     local v
     if type(values) == "cdata" then v = values[i - 1] else v = values[i] end
     v = finite(v)
     if v then
-      local bi = math.floor((v - min_v) / span * bins)
+      local bi = math.floor((v * unit - low) / span * bins)
       if bi < 0 then bi = 0 elseif bi >= bins then bi = bins - 1 end
       counts[bi + 1] = counts[bi + 1] + 1
     end

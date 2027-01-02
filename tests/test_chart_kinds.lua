@@ -19,7 +19,7 @@ local function read(path)
   return text
 end
 
-local BACKENDS = { "pixel", "sextant", "halfblock", "braille", "ascii" }
+local BACKENDS = { "pixel", "octant", "sextant", "halfblock", "braille", "ascii" }
 local WIDTH, HEIGHT = 30, 10
 
 -- Draws `chart` without grid, axes and legend, and returns everything that it put on screen.
@@ -78,5 +78,23 @@ for name in aliases:gmatch('"([^"]+)"') do
   check(Kinds.all[name], "Cursed.SeriesKind has " .. name .. ", which is no chart type")
 end
 check(count >= 6, "chart types are found")
+
+-- Histograms with bins, without x_bounds and y_bounds, used to fail for values far apart.
+do
+  local values = { -1e308, 1e308, 1.7976931348623157e308, -1.7976931348623157e308, 0, 1, -1,
+    1e-320, 1e17, 1e17 + 16, inf, -inf, nan }
+  local function pick() return values[math.random(#values)] end
+  math.randomseed(1)
+  for round = 1, 1500 do
+    local samples = {}
+    for i = 1, math.random(0, 6) do samples[i] = pick() end
+    local options = { bins = ({ 1, 4, 1024, nan, inf, -3, 2.5 })[math.random(7)] }
+    if math.random(3) == 1 then options.min = pick() end
+    if math.random(3) == 1 then options.max = pick() end
+    local chart = tui.Chart.new({ backend = BACKENDS[round % 5 + 2] })
+    chart:histogram(samples, options)
+    draw(chart, chart.backend, WIDTH, HEIGHT)
+  end
+end
 
 print("[PASS] tests/test_chart_kinds.lua")
