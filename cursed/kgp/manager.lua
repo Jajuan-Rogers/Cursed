@@ -225,6 +225,7 @@ function ImageManager.new(opts)
     -- See Renderer:enter_inline. Freed images may still be on the screen until the next commit.
     inline = false,
     freed = {},
+    has_freed = false,
     _shm_ring = {},
     _shm_ring_head = 1,
     _shm_ring_count = 0,
@@ -627,7 +628,10 @@ function ImageManager:free_image(image_id)
   self._tx:append_literal(sequence)
   self:_push_pending("delete", id, start, nil)
   self.images[id] = nil
-  if self.inline then self.freed[id] = true end
+  if self.inline then
+    self.freed[id] = true
+    self.has_freed = true
+  end
 
   remove_placements(self.prev_placements, self.prev_index, id)
   remove_placements(self.curr_placements, self.curr_index, id)
@@ -835,7 +839,10 @@ function ImageManager:commit()
   self._resync = false
   self.invalidated = false
   self:_clear_pending()
-  if next(self.freed) then self.freed = {} end
+  if self.has_freed then
+    self.freed = {}
+    self.has_freed = false
+  end
 
   local cursor = self._auto_claim_cursor
   local old = self.prev_placements
