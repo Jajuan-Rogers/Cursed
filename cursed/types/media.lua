@@ -40,7 +40,7 @@ function ImageConstructor.blank(width, height, options) end
 
 ---An RGBA image owned by the session. Pixel positions are 1-based from the top left;
 ---channels are `0..255`.
----@class Cursed.Image
+---@class Cursed.Image: Cursed.WidgetBase
 ---@field width integer Image width in pixels.
 ---@field height integer Image height in pixels.
 ---
@@ -69,7 +69,7 @@ function ImageConstructor.blank(width, height, options) end
 ---@field close fun(self: Cursed.Image): boolean
 
 ---A video owned by the session. It advances only while it is being drawn.
----@class Cursed.Video
+---@class Cursed.Video: Cursed.WidgetBase
 ---@field width integer Source width in pixels.
 ---@field height integer Source height in pixels.
 ---@field duration number Length in seconds.

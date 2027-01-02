@@ -49,8 +49,67 @@ make check-abi
 
 ## Quickstart
 
-Cursed apps follow the LÖVE2D shape: pass callbacks to `tui.run`. Save this in
-the repository root and run it with `luajit`.
+Cursed works like [LÖVE](https://love2d.org): define callbacks, draw with plain calls,
+then start. Save this in the repository root and run it with `luajit`.
+
+```lua
+local tui = require("cursed")
+
+local x = 1
+local files = tui.list({ "main.lua", "conf.lua", "README.md" })
+
+function files.activated(self, row) tui.window.setTitle(self.items[row]) end
+
+function tui.update(dt)
+  if tui.keyboard.isDown("right") then x = x + 20 * dt end
+end
+
+function tui.draw()
+  tui.setColor("#ff8800")
+  tui.circle("fill", x, 6, 4)
+  tui.setColor("white")
+  tui.print("Hello from Cursed", 2, 1)
+  tui.graphics.draw(files, 2, 12, 30, 5)
+end
+
+function tui.keypressed(key)
+  if key == "escape" then tui.event.quit() end
+end
+
+tui.run()
+```
+
+- **Callbacks:** `load(arg)`, `update(dt)`, `draw()`, `keypressed`, `keyreleased`,
+  `textinput`, `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, `focus`
+  and `quit` (return `true` to stay). Keys have the names of LÖVE. Options go to `tui.run`,
+  as in `tui.run({ target_fps = 30 })`.
+- **Drawing:** `print`, `printf`, `rectangle`, `circle`, `ellipse`, `line`, `polygon`,
+  `points`, `setColor`, `setBackgroundColor`, `setStyle`, `setScissor`, `push`, `pop`,
+  `translate` and more. They are in `tui.graphics`, and all but `draw` also on `tui` itself.
+- **Input:** `tui.keyboard.isDown`, `tui.mouse.getPosition`, `tui.mouse.isDown`.
+- **Also:** `tui.timer`, `tui.window`, `tui.event`, `tui.gui`.
+- **Widgets handle their own input:** draw one with `tui.graphics.draw` and clicks, the
+  wheel, Tab and the arrow keys work. Set `widget.changed` or `widget.activated` to react.
+- **Layout:** `tui.rows(1, "*", 1)`, `tui.columns(rect, "30%", "*")`, `tui.panel(rect, "Title")`.
+
+### What differs from LÖVE
+
+| | LÖVE | Cursed |
+| --- | --- | --- |
+| Unit | pixels, from `0, 0` | character cells, from `1, 1`. Shapes use 2 x 4 dots per cell |
+| Circles | round | round too: the radius counts columns, rows are half as many |
+| Fonts | `setFont` | `tui.setStyle("bold", "underline")` and `tui.big_text` |
+| Colors | `setColor(r, g, b, a)` | the same, also `"red"` and `"#ff8800"`. Alpha is ignored |
+| Colored text | `{ {1,0,0}, "red" }` | the same, also `{ "red", "text" }` |
+| `isDown`, `keyreleased` | exact | exact with the Kitty keyboard protocol. Otherwise `isDown` is a guess from key repeat, and `keyreleased` is never called |
+| Transforms | move, rotate, scale | `translate` only |
+| Images | `love.graphics.newImage` | `tui.image(path)`, drawn with `tui.graphics.draw` |
+
+### One table instead of globals
+
+Apps that pass all callbacks in one table work as before. Their `draw` gets a drawing
+context `g`, keys have the names of the terminal (`"enter"`, `"esc"`), and widgets drawn with
+`g.draw` get no input by themselves.
 
 ```lua
 local tui = require("cursed")
@@ -89,7 +148,7 @@ tui.run({
 })
 ```
 
-- **Callbacks:** `load`, `update(dt)`, `draw(g)`, `keypressed`, `keyreleased`,
+- **Table callbacks:** `load`, `update(dt)`, `draw(g)`, `keypressed`, `keyreleased`,
   `mousepressed`, `mousereleased`, `mousemoved`, `wheelmoved`, `resize`, and
   `quit`. Only `draw` is required. `Ctrl+C` quits unless `ctrl_c_quits = false`.
   The terminal is restored on quit, errors, `SIGINT`, and `SIGTERM`.
@@ -103,8 +162,8 @@ tui.run({
 - **Interactive widgets:** `tui.checkbox`, `tui.big_text`, `tui.scrollbar`,
   `tui.scroll_area` (drawn with `g.scroll_area`), `tui.tree`, `tui.menu`,
   `tui.modal` (drawn with `g.modal`), `tui.pie` (pie/donut), `tui.terminal`
-  (a program on a PTY; call `poll()` in `update`), and `tui.repl` (sandboxed
-  Lua prompt). Forward input to their `handle_*` methods. See
+  (a program on a PTY), and `tui.repl` (sandboxed Lua prompt). With `g.draw`, forward input
+  to their `handle_*` methods and call `poll()` of a terminal in `update`. See
   `docs/index.html` for options and methods.
 - **Charts:** `tui.chart` supports `set`, `set_backend` (`auto`, `pixel`,
   `sextant`, `halfblock`, `braille`, `ascii`), `active_backend`, and
@@ -116,11 +175,25 @@ tui.run({
   chosen at startup with the `blitter` option (`auto`, `kgp`, `sextant`,
   `halfblock`) and cannot yet be changed while running.
 
+## Editor support
+
+Every public function has hover docs and types for
+[lua-language-server](https://luals.github.io). In your project's `.luarc.json`:
+
+```json
+{ "runtime.version": "LuaJIT", "workspace.library": ["/path/to/the/folder/with/cursed"] }
+```
+
+Create widgets at the top of a file, as in `local files = tui.list()`, so that the editor
+knows their type everywhere. The parameters of callbacks need no annotations.
+
 ## Examples
 
 Run them directly from the repository root; no path setup is needed.
 
 ```sh
+luajit examples/pong.lua              # shapes and held keys
+luajit examples/todo.lua              # widgets that handle their own input
 luajit examples/widgets_showcase_demo.lua  # interactive widgets; Ctrl+Q quits
 luajit examples/studio_demo.lua       # media, charts and input tabs
 luajit examples/dashboard_demo.lua    # widget dashboard

@@ -2,7 +2,10 @@
 local ffi = require("ffi")
 
 local DrawContext = require("cursed.core.draw_context")
+local DrawState = require("cursed.core.draw_state")
+local Gui = require("cursed.gui")
 local ImageManager = require("cursed.kgp.manager")
+local Keys = require("cursed.core.keys")
 local Parser = require("cursed.input.parser")
 local Renderer = require("cursed.core.renderer")
 local RunSupport = require("cursed.core.run_support")
@@ -21,6 +24,10 @@ local MAX_DT = 0.25
 local ESC_TIMEOUT_MS = 25
 local SLEEP_SLICE_MS = 50
 local SIGINT_EXIT = 130
+-- Terminals that do not report key releases repeat a held key instead. It counts as down
+-- until this long after the last report.
+local HOLD_FIRST, HOLD_REPEAT = 0.5, 0.12
+local FPS_WINDOW = 1
 
 local function set_of(names)
   local set = {}
@@ -28,8 +35,8 @@ local function set_of(names)
   return set
 end
 
-local CALLBACKS = set_of([[load update draw keypressed keyreleased mousepressed
-  mousereleased mousemoved wheelmoved resize quit]])
+local CALLBACKS = set_of([[load update draw keypressed keyreleased textinput mousepressed
+  mousereleased mousemoved wheelmoved resize focus quit]])
 
 local RAW_KEYS = set_of([[setup on_start on_event handle_event on_tick tick render
   cleanup on_cleanup next_timeout_ms animations video player]])
@@ -104,7 +111,9 @@ local function validate(app)
   end
 end
 
-function Session.new(app)
+-- `love` marks an app made of tui.load, tui.draw and so on. Its callbacks get the key and
+-- button names of LÖVE, and its widgets handle input by themselves.
+function Session.new(app, love)
   validate(app)
   local fps = app.target_fps or 60
   if fps < 1 then fps = 1 elseif fps > 240 then fps = 240 end
@@ -135,12 +144,27 @@ function Session.new(app)
     last_update = nil,
     mouse_x = nil,
     mouse_y = nil,
+    love = love == true,
+    gui = Gui.new(),
+    -- When each key that is down stops counting as such. Only for tui.keyboard.isDown.
+    keys_down = {},
+    buttons_down = {},
+    has_releases = false,
+    -- A change of the mouse mode that waits for the next frame.
+    wants_motion = false,
+    dt = 0,
+    fps = 0,
+    fps_frames = 0,
+    fps_since = nil,
   }, Session)
 
   self.draw_frame = function(frame)
     local g = self.context.begin_frame(frame)
+    DrawState.gui = self.gui
+    self.gui:begin_frame()
     self.app.draw(g)
     self.context.end_frame()
+    if self.gui:end_frame() then self.focus_changed = true end
   end
   return self
 end
@@ -261,7 +285,7 @@ function Session:start()
   self.renderer = renderer
   if app.blitter and app.blitter ~= "auto" then renderer:set_blitter(app.blitter) end
 
-  if app.load then app.load() end
+  if app.load then app.load(rawget(_G, "arg")) end
   self.loaded = true
   if not self.running then return end
 
@@ -270,11 +294,70 @@ function Session:start()
     and not renderer.kitty_keyboard_enabled then
     renderer:enable_kitty_keyboard(3)
   end
-  if app.mouse ~= false then renderer:enable_mouse(app.mousemoved ~= nil) end
+  self.has_releases = renderer.kitty_keyboard_enabled == true
+  if app.mouse ~= false then
+    renderer:enable_mouse(self.wants_motion or app.mousemoved ~= nil)
+  end
+  if self.love or app.focus then renderer:enable_focus() end
   renderer:hide_cursor()
 end
 
 -- Input -----------------------------------------------------------------------
+
+-- What tui.keyboard.isDown looks up. Letters count without Shift, like in LÖVE.
+function Session:_track_key(key, event_type, shift, now)
+  local down = self.keys_down
+  key = Keys.to_love(key)
+  if event_type == "release" then
+    down[key] = nil
+    -- With Shift, the release of "!" is reported as that of "1", so that it is not clear
+    -- which one ended.
+    if shift then
+      for name in pairs(down) do
+        if #name == 1 and not name:find("%w") then down[name] = nil end
+      end
+    end
+  elseif self.has_releases then
+    down[key] = math.huge
+  else
+    down[key] = now + (down[key] and down[key] > now and HOLD_REPEAT or HOLD_FIRST)
+  end
+end
+
+function Session:is_key_down(key)
+  local mods = self.mods
+  if key == "ctrl" or key == "shift" or key == "alt" or key == "super" then
+    return mods[key] == true
+  end
+  local till = self.keys_down[key]
+  return till ~= nil and till > self.now
+end
+
+-- Reports every movement of the mouse from now on, not only that while a button is down.
+function Session:want_motion()
+  if self.wants_motion then return end
+  self.wants_motion = true
+  local renderer = self.renderer
+  if self.loaded and self.app.mouse ~= false and renderer and not renderer.mouse_motion then
+    self.motion_pending = true
+  end
+end
+
+function Session:_dispatch_focus(focused)
+  -- Releases are not reported while another window has the focus.
+  if not focused then
+    for key in pairs(self.keys_down) do self.keys_down[key] = nil end
+    for button in pairs(self.buttons_down) do self.buttons_down[button] = nil end
+  end
+  self.has_focus = focused
+  if self.app.focus then self.app.focus(focused) end
+end
+
+local function is_text(key, event)
+  if event.ctrl or event.alt or event.super then return false end
+  local byte = key:byte(1)
+  return event.char ~= nil or #key == 1 or byte >= 0xC2
+end
 
 function Session:_dispatch_key(event)
   local app, mods = self.app, self.mods
@@ -299,10 +382,17 @@ function Session:_dispatch_key(event)
 
   mods.ctrl, mods.alt, mods.shift, mods.super = ctrl, alt, shift, super
   mods.is_repeat = event.event_type == "repeat"
+  self:_track_key(key, event.event_type, shift, self.now)
+  local name = key
+  if self.love then name = Keys.to_love(key) end
   if event.event_type == "release" then
-    if app.keyreleased then app.keyreleased(key, mods) end
-  elseif app.keypressed then
-    app.keypressed(key, mods)
+    if app.keyreleased then app.keyreleased(name, mods) end
+    return
+  end
+  if self.gui:key(key, mods) then return end
+  if app.keypressed then app.keypressed(name, mods) end
+  if app.textinput and self.running and is_text(key, event) then
+    app.textinput(event.char or key)
   end
 end
 
@@ -313,19 +403,26 @@ function Session:_dispatch_mouse(event)
   self.mouse_x, self.mouse_y = x, y
   mods.ctrl, mods.alt, mods.shift, mods.super = event.ctrl, event.alt, event.shift, false
   mods.is_repeat = false
+  local gui, button = self.gui, event.button
+  if self.love and button then button = Keys.button_number(button) end
 
   if kind == "down" then
-    if app.mousepressed then app.mousepressed(x, y, event.button, mods) end
+    self.buttons_down[event.button] = true
+    if gui:pressed(x, y, event.button) then return end
+    if app.mousepressed then app.mousepressed(x, y, button, mods) end
   elseif kind == "up" then
-    if app.mousereleased then app.mousereleased(x, y, event.button, mods) end
+    self.buttons_down[event.button] = nil
+    gui:released()
+    if app.mousereleased then app.mousereleased(x, y, button, mods) end
   elseif kind == "move" or kind == "drag" then
+    gui:moved(x, y)
     if app.mousemoved then app.mousemoved(x, y, dx, dy, mods) end
-  elseif app.wheelmoved then
+  else
     -- As in LÖVE, up and right are positive.
-    if kind == "scroll_up" then app.wheelmoved(0, 1, mods)
-    elseif kind == "scroll_down" then app.wheelmoved(0, -1, mods)
-    elseif kind == "scroll_left" then app.wheelmoved(-1, 0, mods)
-    elseif kind == "scroll_right" then app.wheelmoved(1, 0, mods) end
+    local wheel_x = kind == "scroll_left" and -1 or kind == "scroll_right" and 1 or 0
+    local wheel_y = kind == "scroll_up" and 1 or kind == "scroll_down" and -1 or 0
+    if wheel_x == 0 and wheel_y == 0 or gui:wheel(x, y, wheel_x, wheel_y) then return end
+    if app.wheelmoved then app.wheelmoved(wheel_x, wheel_y, mods) end
   end
 end
 
@@ -339,6 +436,8 @@ function Session:_dispatch_events()
     local event = events[i]
     if event.type == "key" then
       self:_dispatch_key(event)
+    elseif event.type == "focus" then
+      self:_dispatch_focus(event.focused)
     else
       self:_dispatch_mouse(event)
     end
@@ -348,6 +447,19 @@ end
 
 -- Frames ----------------------------------------------------------------------
 
+function Session:_count_frame(now)
+  local since = self.fps_since
+  if since == nil then
+    self.fps_since = now
+    return
+  end
+  self.fps_frames = self.fps_frames + 1
+  if now - since >= FPS_WINDOW then
+    self.fps = math.floor(self.fps_frames / (now - since) + 0.5)
+    self.fps_frames, self.fps_since = 0, now
+  end
+end
+
 function Session:_frame(now)
   local app, size = self.app, self.size
   local dt = 0
@@ -356,6 +468,8 @@ function Session:_frame(now)
     if dt < 0 then dt = 0 elseif dt > MAX_DT then dt = MAX_DT end
   end
   self.last_update = now
+  self.dt = dt
+  self:_count_frame(now)
   self.next_frame = self.next_frame + self.interval
   if self.next_frame <= now then self.next_frame = now + self.interval end
 
@@ -368,7 +482,11 @@ function Session:_frame(now)
   if self.running and app.update then app.update(dt) end
   if not self.running or not (self.auto_redraw or self.dirty) then return end
 
-  self.dirty = false
+  self.dirty, self.focus_changed = false, false
+  if self.motion_pending then
+    self.motion_pending = false
+    self.renderer:enable_mouse(true)
+  end
   local drawn, err, errno = self.renderer:draw(size, self.draw_frame)
   if not drawn and err ~= nil then
     if RunSupport.is_output_closed(err, errno) then
@@ -376,6 +494,8 @@ function Session:_frame(now)
     end
     self.dirty = true
   end
+  if self.focus_changed then self.dirty = true end
+  if self.gui.hovers then self:want_motion() end
 end
 
 -- Milliseconds until something is due, or -1 to wait for input.
@@ -397,6 +517,7 @@ end
 function Session:step(now)
   if self.next_frame == nil then
     now = now or clock()
+    self.now = now
     self.next_frame = now
     self:_frame(now)
     return self.running
@@ -404,6 +525,7 @@ function Session:step(now)
 
   local event, data = self.term:poll_events(self:_timeout_ms(now or clock()))
   now = now or clock()
+  self.now = now
   if event == "input" then
     self.parser:feed(data, nil, self.events)
     self.esc_since = self.parser:has_pending_esc() and now or nil
@@ -448,7 +570,7 @@ function Session:close()
   self.context.end_frame()
 
   local app = self.app
-  if self.loaded and app.quit then
+  if self.loaded and app.quit and not self.quit_asked then
     local ok, err = xpcall(app.quit, traceback, self.reason)
     if not ok then self:_stop("error", 1, err) end
   end
@@ -482,9 +604,22 @@ function Session:close()
   end
 end
 
+-- Like love.quit, tui.quit can return true to go on. Not after a signal or an error.
+function Session:_keeps_running()
+  if not (self.love and self.loaded and self.app.quit) then return false end
+  if self.reason ~= "quit" and self.reason ~= "interrupt" then return false end
+  self.quit_asked = true
+  if self.app.quit(self.reason) ~= true then return false end
+  self.quit_asked = false
+  self.running, self.reason, self.code = true, "quit", 0
+  return true
+end
+
 function Session:_main()
   self:start()
-  while self.running do self:step() end
+  repeat
+    while self.running do self:step() end
+  until not self:_keeps_running()
 end
 
 -- Returns the exit code and a sanitized error message.
@@ -512,6 +647,36 @@ local function run_raw(...)
   return unpack(results, 2, results.n)
 end
 
+-- The table that holds tui.load, tui.draw and so on.
+local library = nil
+function Session.set_library(tui) library = tui end
+
+local function only_options(opts)
+  for name in pairs(opts) do
+    if CALLBACKS[name] or OPTIONS[name] == nil or RAW_KEYS[name] then return false end
+  end
+  return true
+end
+
+-- Callbacks are looked up each time, so that an app can replace tui.draw while it runs.
+local function find_callback(_, name)
+  if not CALLBACKS[name] then return nil end
+  local callback = library[name]
+  -- tui.quit() is also a function of the library.
+  if name == "quit" and callback == Session.quit then return nil end
+  return callback
+end
+
+local function love_app(opts)
+  local app = {}
+  for name, value in pairs(opts) do app[name] = value end
+  setmetatable(app, { __index = find_callback })
+  if app.draw == nil then
+    error("tui.run: define tui.draw first, or pass a table with a draw function", 3)
+  end
+  return app
+end
+
 -- tui.run(opts, app) and a single table with cursed.raw callbacks go to
 -- cursed.raw.run. Any other single table is a Layer 1 app.
 --- Runs an app until it quits, then restores the terminal.
@@ -522,6 +687,10 @@ end
 function Session.dispatch(opts, app)
   if active then error("tui.run: a session is already running", 2) end
   if app ~= nil then return run_raw(opts, app) end
+  local love = false
+  if opts == nil or (type(opts) == "table" and only_options(opts)) then
+    opts, love = love_app(opts or {}), true
+  end
   if type(opts) ~= "table" then error("tui.run expects a table", 2) end
 
   local raw_key, layer1_key = nil, nil
@@ -534,7 +703,7 @@ function Session.dispatch(opts, app)
   end
   if raw_key then return run_raw(opts) end
 
-  local ok, session = pcall(Session.new, opts)
+  local ok, session = pcall(Session.new, opts, love)
   if not ok then error(session, 2) end
   local code, err = session:run()
   if opts.exit == false then return code, err end

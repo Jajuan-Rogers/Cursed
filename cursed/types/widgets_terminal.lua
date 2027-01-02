@@ -15,7 +15,7 @@
 ---A program in a pseudoterminal. Created by `tui.terminal`.
 ---
 ---Call `poll` in `update`, draw with `draw_ctx.draw`, and forward keys.
----@class Cursed.Terminal
+---@class Cursed.Terminal: Cursed.WidgetBase
 local Terminal = {}
 
 ---Starts the command, or restarts it after it exited.
@@ -80,6 +80,7 @@ function Terminal:handle_mouse(col, row, button) end
 ---@return Cursed.Terminal terminal
 function Terminal:set_focused(focused) end
 
+---Returns whether it has the keyboard focus.
 ---@return boolean focused
 ---@nodiscard
 function Terminal:is_focused() end
@@ -96,6 +97,7 @@ function Terminal:feed(data, length) end
 ---@return Cursed.Terminal terminal
 function Terminal:resize(width, height) end
 
+---Returns the size of the screen that the program sees.
 ---@return integer width Screen columns.
 ---@return integer height Screen rows.
 ---@nodiscard
@@ -156,10 +158,12 @@ function VtScreen:resize(width, height) end
 ---Drops the history.
 function VtScreen:clear_scrollback() end
 
+---Returns how many lines are kept above the screen.
 ---@return integer count History lines (`0` on the alternate screen).
 ---@nodiscard
 function VtScreen:scrollback_count() end
 
+---Returns how many lines it is scrolled up.
 ---@return integer offset Lines scrolled up from the newest.
 ---@nodiscard
 function VtScreen:scroll_offset() end
@@ -169,6 +173,7 @@ function VtScreen:scroll_offset() end
 ---@return boolean moved
 function VtScreen:scroll(delta) end
 
+---Returns to the newest output.
 ---@return boolean moved
 function VtScreen:scroll_to_bottom() end
 
@@ -178,11 +183,13 @@ function VtScreen:scroll_to_bottom() end
 ---@param options? Cursed.VtRenderOptions Default: terminal colors, no cursor.
 function VtScreen:render(buffer, rect, options) end
 
+---Returns the text of a row without its colors.
 ---@param row integer Screen row (1-based).
 ---@return string text Row text without trailing spaces; `""` if out of range.
 ---@nodiscard
 function VtScreen:line_text(row) end
 
+---Returns how many bytes wait to be sent to the program.
 ---@return integer byte_count Pending bytes to send back to the program.
 ---@nodiscard
 function VtScreen:reply_length() end
@@ -190,6 +197,7 @@ function VtScreen:reply_length() end
 ---Discards the pending reply bytes.
 function VtScreen:clear_reply() end
 
+---Returns whether a row changed since `clear_dirty`.
 ---@param row integer Screen row (1-based).
 ---@return boolean dirty The row changed since `clear_dirty`.
 ---@nodiscard
@@ -218,7 +226,7 @@ function VtScreen:clear_dirty() end
 ---@field error_style? Cursed.Style Error lines. Default `"red"`.
 
 ---An interactive prompt. Created by `tui.repl`, drawn by `draw_ctx.draw`.
----@class Cursed.Repl
+---@class Cursed.Repl: Cursed.WidgetBase
 local Repl = {}
 
 ---Evaluates `line` as if it had been entered.
@@ -233,6 +241,7 @@ function Repl:submit(line) end
 ---@return boolean consumed
 function Repl:handle_key(key, modifiers) end
 
+---Scrolls with the mouse wheel. `tui.graphics.draw` calls this for you.
 ---@param delta_col number Ignored.
 ---@param delta_row number Positive scrolls up.
 ---@return boolean moved
@@ -262,14 +271,17 @@ function Repl:clear() end
 ---@return Cursed.Repl repl
 function Repl:set_prompt(prompt) end
 
+---Returns the lines entered so far, oldest first.
 ---@return string[] history A copy of the entered lines, oldest first.
 ---@nodiscard
 function Repl:history() end
 
+---Returns how many lines of output there are.
 ---@return integer count Output lines held.
 ---@nodiscard
 function Repl:lines_count() end
 
+---Returns the line that is being typed.
 ---@return string text The unsubmitted input.
 ---@nodiscard
 function Repl:input() end
@@ -279,10 +291,12 @@ function Repl:input() end
 ---@return Cursed.Repl repl
 function Repl:set_input(text) end
 
+---Gives or takes the keyboard focus. `tui.graphics.draw` does this for you.
 ---@param focused boolean Show the input cursor.
 ---@return Cursed.Repl repl
 function Repl:set_focused(focused) end
 
+---Returns whether it has the keyboard focus.
 ---@return boolean focused
 ---@nodiscard
 function Repl:is_focused() end

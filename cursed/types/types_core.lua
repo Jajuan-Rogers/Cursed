@@ -4,8 +4,8 @@
 ---A color name or a packed color integer.
 ---
 ---- Names ignore case, and `-` equals `_`. `"default"` is the terminal's own color.
----- Build RGB colors with `tui.Color.rgb(red, green, blue)`; hex strings like
----  `"#ff0000"` are not accepted.
+---- Hex strings: `"#ff8800"` or `"#f80"`.
+---- Integers come from `tui.Color.rgb(red, green, blue)` and `tui.getColor()`.
 ---@alias Cursed.Color Cursed.ColorName|string|integer
 
 ---Text attribute. `"faint"` = `"dim"`, `"inverse"` = `"reverse"`,
@@ -66,9 +66,9 @@
 ---@field horizontal? integer Columns removed on both left and right.
 ---@field vertical? integer Rows removed on both top and bottom.
 
----A rect returned by `draw_ctx`.
+---A rect, as returned by `tui.rows`, `tui.panel` and `draw_ctx`.
 ---
----Rects from splits, `inset` and `box` are pooled: only valid until the next frame.
+---Those are only valid until the next frame. `tui.Rect.new` makes one that stays.
 ---@class Cursed.Rect: Cursed.RectLike
 ---@field x integer Left column (1-based).
 ---@field y integer Top row (1-based).
@@ -120,7 +120,12 @@ function Rect:inner(margin) end
 ---@nodiscard
 function Rect:intersection(other) end
 
----Key name passed to `keypressed`: a typed character (`"a"`, `"A"`, `" "`) or one
+---A key for `tui.keyboard.isDown`, and what `tui.keypressed` gets: the names of LÖVE.
+---
+---Letters are lower case, also with Shift.
+---@alias Cursed.KeyConstant "up"|"down"|"left"|"right"|"return"|"escape"|"space"|"tab"|"backspace"|"delete"|"insert"|"home"|"end"|"pageup"|"pagedown"|"shift"|"ctrl"|"alt"|"lshift"|"rshift"|"lctrl"|"rctrl"|"lalt"|"ralt"|"f1"|"f2"|"f3"|"f4"|"f5"|"f6"|"f7"|"f8"|"f9"|"f10"|"f11"|"f12"|string
+
+---Key name passed to `keypressed` of `tui.run({ ... })`: a typed character (`"a"`, `"A"`, `" "`) or one
 ---of the named keys.
 ---@alias Cursed.Key "up"|"down"|"left"|"right"|"enter"|"esc"|"tab"|"backtab"|"backspace"|"delete"|"insert"|"home"|"end"|"pageup"|"pagedown"|"f1"|"f2"|"f3"|"f4"|"f5"|"f6"|"f7"|"f8"|"f9"|"f10"|"f11"|"f12"|string
 

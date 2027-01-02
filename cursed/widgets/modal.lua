@@ -9,6 +9,10 @@ local Common = require("cursed.widgets.common")
 local Block = require("cursed.widgets.block")
 local Scratch = require("cursed.core.scratch")
 local cell = require("cursed.core.cell")
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 local WHERE = "tui.modal"
 local CELL_WORDS = cell.CELL_SIZE / 4
@@ -160,6 +164,7 @@ function Modal:outer_rect()
 end
 
 function Modal:handle_key(key)
+  key = from_love(key)
   if not self._open then return false end
   if key == "esc" and self._close_on_esc then self:close() end
   return true
@@ -170,6 +175,7 @@ local function inside(rect, x, y)
 end
 
 function Modal:handle_mouse(x, y, button)
+  button = button_name(button)
   if not self._open then return false, false end
   if type(x) ~= "number" or type(y) ~= "number" or not Options.is_finite(x)
     or not Options.is_finite(y) then

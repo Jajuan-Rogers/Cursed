@@ -14,7 +14,14 @@
 ---@field indeterminate_glyph? string Default `"[-]"`.
 
 ---A one-row checkbox. Created by `tui.checkbox`, drawn by `draw_ctx.draw`.
----@class Cursed.Checkbox
+---@class Cursed.Checkbox: Cursed.WidgetBase
+---
+---Set this to be told when the user checks or unchecks it.
+---
+---```lua
+---function accept.changed(self, checked) status = checked end
+---```
+---@field changed? fun(self: any, checked: boolean|"mixed")
 ---@field checked boolean Raw checked flag; see also `is_checked`.
 ---@field indeterminate boolean Mixed state is shown.
 ---@field disabled boolean Input is ignored.
@@ -113,7 +120,7 @@ function Checkbox:handle_mouse(col, row, button) end
 ---@field wrap? boolean Wrap to the rect width. Default `false`.
 
 ---Large block-font text. Created by `tui.big_text`, drawn by `draw_ctx.draw`.
----@class Cursed.BigText
+---@class Cursed.BigText: Cursed.WidgetBase
 ---@field text string Current text (read only; use `set_text`).
 ---@field mode Cursed.BigTextMode Current font (use `set_mode`).
 ---@field align Cursed.Align Current alignment (use `set_align`).

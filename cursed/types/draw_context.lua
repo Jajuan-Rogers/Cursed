@@ -2,8 +2,18 @@
 -- `draw_ctx`, the table passed to `draw`. Methods are declared as fields so that
 -- hover shows these docs; the code is in cursed/core/draw_context.lua.
 
----Anything `draw_ctx.draw` accepts.
+---Anything that `tui.graphics.draw` and `draw_ctx.draw` accept.
 ---@alias Cursed.Widget Cursed.List|Cursed.Table|Cursed.Tabs|Cursed.Paragraph|Cursed.Gauge|Cursed.Sparkline|Cursed.BarChart|Cursed.Canvas|Cursed.Progress|Cursed.LogPane|Cursed.Checkbox|Cursed.BigText|Cursed.Scrollbar|Cursed.ScrollArea|Cursed.Tree|Cursed.Menu|Cursed.Modal|Cursed.Pie|Cursed.Terminal|Cursed.Repl|Cursed.Chart|Cursed.Image|Cursed.Video|Cursed.RawWidget|fun(frame: Cursed.Raw.Frame, rect: Cursed.Rect)
+
+---What every widget has.
+---@class Cursed.WidgetBase
+---
+---`false` keeps the keyboard and mouse away from a widget drawn by `tui.graphics.draw`.
+---Default `true`.
+---@field interactive? boolean
+---
+---Draws into a frame of `tui.raw.run`. Elsewhere, use `tui.graphics.draw`.
+---@field render fun(self: Cursed.WidgetBase, frame: Cursed.Raw.Frame, rect: Cursed.RectLike): boolean?
 
 ---A widget built from a `cursed.raw` class.
 ---@class Cursed.RawWidget

@@ -15,7 +15,14 @@
 ---A one-cell-thick scrollbar. Created by `tui.scrollbar`.
 ---
 ---Drawn in the first column (vertical) or first row (horizontal) of its rect.
----@class Cursed.Scrollbar
+---@class Cursed.Scrollbar: Cursed.WidgetBase
+---
+---Set this to be told when the user scrolls.
+---
+---```lua
+---function bar.changed(self, offset) status = offset end
+---```
+---@field changed? fun(self: any, offset: integer)
 local Scrollbar = {}
 
 ---Returns the scroll position (0-based).
@@ -100,7 +107,7 @@ function Scrollbar:handle_release() end
 ---A scrollable viewport. Created by `tui.scroll_area`.
 ---
 ---Draw it with `draw_ctx.scroll_area(scroll_area, rect, render_fn)`.
----@class Cursed.ScrollArea
+---@class Cursed.ScrollArea: Cursed.WidgetBase
 local ScrollArea = {}
 
 ---Returns the content size set by options or `set_content_size`.
@@ -209,6 +216,18 @@ function ScrollArea:handle_drag(col, row) end
 ---
 ---@return boolean was_dragging
 function ScrollArea:handle_release() end
+
+---Starts to draw the content. `tui.graphics.scrollArea` does this for you.
+---
+---Draw into the frame as usual, then call `finish`, also after an error.
+---@param frame Cursed.Raw.Frame
+---@param rect Cursed.RectLike
+---@return Cursed.Rect? content `nil` if there is no room. Do not call `finish` then.
+function ScrollArea:begin(frame, rect) end
+
+---Ends the content and draws the scrollbars.
+---@return Cursed.ScrollArea scroll_area
+function ScrollArea:finish() end
 
 ---@alias Cursed.ScrollbarOpts Cursed.ScrollbarOptions
 ---@alias Cursed.ScrollAreaOpts Cursed.ScrollAreaOptions

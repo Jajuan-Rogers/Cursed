@@ -95,6 +95,16 @@ local function push_mouse(self, target, kind, button, x, y, shift, alt, ctrl)
   return index
 end
 
+-- CSI I and CSI O, which the terminal sends after renderer:enable_focus().
+local function push_focus(self, target, focused)
+  local ev = alloc_event(self)
+  ev.type = "focus"
+  ev.focused = focused
+  ev.key, ev.char, ev.codepoint, ev.event_type = nil, nil, nil, nil
+  ev.kind, ev.button, ev.x, ev.y = nil, nil, nil, nil
+  target[#target + 1] = ev
+end
+
 local function encode_utf8(cp)
   if cp < 0x80 then
     return string.char(cp)
@@ -589,6 +599,11 @@ function Parser:_handle_csi(target)
 
   if final == 117 then
     self:_handle_csi_u(target)
+    return
+  end
+
+  if self.acc_len == 0 and (final == 73 or final == 79) then
+    push_focus(self, target, final == 73)
     return
   end
 

@@ -142,66 +142,66 @@ function Context:set_video(player) end
 
 ---Layer 2 classes and modules, also available directly on `require("cursed")`.
 ---@class Cursed.RawExports
----@field Layout table Constraint-based layout solver.
----@field Constraint table Layout constraint constructors.
----@field Rect table `Rect.new(col, row, width, height)`.
----@field Color table Packed colors, e.g. `Color.rgb(red, green, blue)`.
----@field Ease table Easing functions.
----@field Tween table Value tweening.
----@field Spring table Spring animation.
----@field AnimGroup table Steps several animations together.
----@field Style table Attribute bit flags.
----@field Cell table Packed cell layout.
----@field Frame table Frame class.
----@field Block table Border and title widget.
----@field Paragraph table Text widget class.
----@field List table List widget class.
----@field ListState table `ListState.new()`: a `Cursed.SelectState` with methods.
----@field Table table Table widget class.
----@field TableState table `TableState.new()`: a `Cursed.SelectState` with methods.
----@field Gauge table Gauge widget class.
----@field Tabs table Tabs widget class.
----@field Sparkline table Sparkline widget class.
----@field BarChart table Bar chart widget class.
----@field Canvas table Canvas widget class.
----@field Image table Image widget class.
----@field Video table Video widget class.
----@field Palette table Named colors.
----@field Markup table `[bold red]text[/]` parser.
----@field OutBuf table Reusable byte buffer.
----@field Console table Console class.
+---@field Layout Cursed.Raw.Layout Splits a rect into parts.
+---@field Constraint Cursed.Raw.Constraint Makes sizes for `Layout.split`.
+---@field Rect Cursed.Raw.Rect Makes rects.
+---@field Color Cursed.Raw.Color Packed colors. Every function that takes a color also takes one of these integers.
+---@field Ease Cursed.Raw.Ease Easing curves. They take and return a number from `0` to `1`.
+---@field Tween Cursed.Raw.Tween Moves a number to another one in a fixed time.
+---@field Spring Cursed.Raw.Spring Pulls a number to a target like a spring. The target can change at any time.
+---@field AnimGroup Cursed.Raw.AnimGroup Steps several tweens and springs at once.
+---@field Style Cursed.Raw.Style Attributes of text, as bits: `Style.BOLD`, `Style.ITALIC` and so on.
+---@field Cell Cursed.Raw.Cell How characters are measured and decoded.
+---@field Frame Cursed.Raw.FrameClass Makes frames for drawing outside of a loop, such as in tests.
+---@field Block Cursed.Raw.Block A border with a title. Other widgets take one as `block`.
+---@field Paragraph Cursed.Raw.Paragraph Text with wrapping, alignment and scrolling.
+---@field List Cursed.Raw.List A list with a selected row.
+---@field ListState Cursed.Raw.ListState The selected row and scroll position of a list.
+---@field Table Cursed.Raw.Table Rows and columns with a header and a selected row.
+---@field TableState Cursed.Raw.TableState The selected row and scroll position of a table.
+---@field Gauge Cursed.Raw.Gauge A bar that is filled by a ratio.
+---@field Tabs Cursed.Raw.Tabs A row of titles, one of them selected.
+---@field Sparkline Cursed.Raw.Sparkline A tiny chart of one series.
+---@field BarChart Cursed.Raw.BarChart Bars with labels.
+---@field Canvas Cursed.Raw.Canvas Free drawing with lines and points between cells.
+---@field Image Cursed.Raw.Image RGBA pixels on the screen. `tui.image` is easier.
+---@field Video Cursed.Raw.Video Shows the frame of a `VideoPlayer`. `tui.video` is easier.
+---@field Palette Cursed.Raw.Palette Color names.
+---@field Markup Cursed.Raw.Markup Parses `[bold red]text[/]`.
+---@field OutBuf Cursed.Raw.OutBuf A byte buffer that grows and is used again. Every `append` returns the new length.
+---@field Console Cursed.Raw.Console Prints with colors and markup, without an app. `tui.console` is one for stdout.
 ---@field console Cursed.StdoutConsole Prints to stdout; call it for a log pane.
----@field Spinner table Spinner class.
----@field ProgressTask table Progress bookkeeping.
----@field ProgressBar table Progress bar widget class.
----@field IndeterminateBar table Progress bar without a total.
----@field MultiProgress table Several progress bars at once.
----@field Progress table The progress module.
----@field RasterCanvas table RGBA pixel canvas.
----@field Chart table Low-level chart class.
----@field Plot table Same as `Chart`.
----@field Checkbox table `new(options)`, as `tui.checkbox`.
----@field BigText table `new(options)`, as `tui.big_text`.
----@field Scrollbar table `new(options)`, as `tui.scrollbar`.
----@field ScrollArea table `new(options, block?)`.
----@field Tree table `new(options, block?)`.
----@field Menu table `new(options)`, as `tui.menu`.
----@field Modal table `new(options)`, as `tui.modal`.
----@field Pie table `new(options, block?)`; call `close` yourself.
----@field VtScreen table `new(options?)` with `Cursed.VtScreenOptions`.
----@field PtyTerminal table `new(options, block?)`; call `close` yourself.
----@field Repl table `new(options, block?)`.
----@field Terminal table The host terminal (not `PtyTerminal`).
----@field Renderer table Double-buffered cell renderer.
----@field Buffer table Cell buffer class.
----@field ImageManager table KGP image manager.
----@field Capabilities table Terminal capability detection.
----@field Blitter table Sextant, half block, braille and ASCII blitters.
----@field Media table Image and video helpers.
----@field VideoPlayer table Video playback.
----@field Decoder table FFmpeg-based media decoder.
----@field Parser table Input escape sequence parser.
----@field Posix table libc bindings.
+---@field Spinner Cursed.Raw.Spinner A small animation that says that something is going on.
+---@field ProgressTask Cursed.Raw.ProgressTask How far something is, and how fast it goes.
+---@field ProgressBar Cursed.Raw.ProgressBar One line that shows a `ProgressTask`.
+---@field IndeterminateBar Cursed.Raw.IndeterminateBar A `ProgressBar` for work without a known end.
+---@field MultiProgress Cursed.Raw.MultiProgress Several progress bars below each other, in an app or right in the shell.
+---@field Progress Cursed.Raw.ProgressModule Holds the classes for progress bars, which are also on `tui` itself.
+---@field RasterCanvas Cursed.Raw.RasterCanvas RGBA pixels to draw on. `0, 0` is the top-left one, channels go from `0` to `255`.
+---@field Chart Cursed.Raw.Chart The chart behind `tui.chart`, which is easier.
+---@field Plot Cursed.Raw.Chart The chart behind `tui.chart`, which is easier.
+---@field Checkbox Cursed.Raw.Checkbox The class of `tui.checkbox`.
+---@field BigText Cursed.Raw.BigText The class of `tui.big_text`.
+---@field Scrollbar Cursed.Raw.Scrollbar The class of `tui.scrollbar`.
+---@field ScrollArea Cursed.Raw.ScrollArea The class of `tui.scroll_area`.
+---@field Tree Cursed.Raw.Tree The class of `tui.tree`.
+---@field Menu Cursed.Raw.Menu The class of `tui.menu`.
+---@field Modal Cursed.Raw.Modal The class of `tui.modal`.
+---@field Pie Cursed.Raw.Pie The class of `tui.pie`.
+---@field VtScreen Cursed.Raw.VtScreenClass Makes VT100 screens without a program.
+---@field PtyTerminal Cursed.Raw.PtyTerminal The class of `tui.terminal`.
+---@field Repl Cursed.Raw.Repl The class of `tui.repl`.
+---@field Terminal Cursed.Raw.Terminal The terminal that the app runs in.
+---@field Renderer Cursed.Raw.Renderer Draws into one buffer, compares it to the last one and writes what changed. Functions that write return the number of bytes, or `nil, err`.
+---@field Buffer Cursed.Raw.Buffer A grid of cells, `1, 1` at the top left. Colors are packed integers, `0` is the default.
+---@field ImageManager Cursed.Raw.ImageManager Sends images with the Kitty graphics protocol, and only what changed.
+---@field Capabilities Cursed.Raw.Capabilities Finds out what the terminal can do.
+---@field Blitter Cursed.Raw.Blitter Draws RGBA pixels with characters.
+---@field Media Cursed.Raw.Media Shortcuts to load files. `tui.image` and `tui.video` are easier.
+---@field VideoPlayer Cursed.Raw.VideoPlayer Plays a video in step with the clock. `tui.video` is easier.
+---@field Decoder Cursed.Raw.Decoder Decodes images and videos with FFmpeg.
+---@field Parser Cursed.Raw.Parser Turns terminal input into events.
+---@field Posix Cursed.Raw.Posix libc functions. They return `nil, err, errno` after a failure.
 
 ---`require("cursed").raw`.
 ---@class Cursed.Raw: Cursed.RawExports

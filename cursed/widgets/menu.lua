@@ -4,6 +4,10 @@ local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
 local Block = require("cursed.widgets.block")
 local Scratch = require("cursed.core.scratch")
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 local WHERE = "tui.menu"
 local KEYS = Options.set_of(
@@ -770,6 +774,7 @@ function MENU:depth()
 end
 
 function MENU:handle_key(key, mods)
+  key = from_love(key)
   local bar_only = self._depth < 1 and self._mode == "menubar" and self._bar_nav
   if self._depth < 1 and not bar_only then return false end
   if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then
@@ -842,6 +847,7 @@ function MENU:handle_key(key, mods)
 end
 
 function MENU:handle_mouse(x, y, button)
+  button = button_name(button)
   if not finite_point(x, y) then return self._depth > 0 end
   x = math.floor(x)
   y = math.floor(y)
@@ -899,6 +905,8 @@ function MENU:handle_mouse(x, y, button)
   self._bar_nav = false
   return false
 end
+
+MENU.is_menu = true
 
 function MENU:handle_hover(x, y)
   if not finite_point(x, y) then return false end

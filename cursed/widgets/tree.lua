@@ -2,6 +2,10 @@
 -- change, so render allocates nothing.
 local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 local WHERE = "tui.tree"
 local KEYS = Options.set_of(
@@ -476,6 +480,7 @@ function TREE:row_count()
 end
 
 function TREE:handle_key(key, mods)
+  key = from_love(key)
   if modified(mods) then return false end
   if key == "up" then
     move_selection(self, self._selected - 1)
@@ -518,13 +523,15 @@ function TREE:handle_key(key, mods)
     end
     return true
   elseif key == "enter" or key == "space" or key == " " then
+    local node = self._selected_node
     self:toggle()
-    return true
+    return true, node ~= nil and not node.has_children
   end
   return false
 end
 
 function TREE:handle_mouse(x, y, button)
+  button = button_name(button)
   if self._hit_w < 1 or self._hit_h < 1 then return false end
   if button == "right" or button == "middle" then return false end
   if not Options.is_finite(x) or not Options.is_finite(y) then return false end
@@ -549,8 +556,10 @@ function TREE:handle_mouse(x, y, button)
       place(self, node)
     end
   end
-  return true
+  return true, was == index and not node.has_children
 end
+
+function TREE:_value() return self._selected_node end
 
 function TREE:handle_wheel(dx, dy)
   if not Options.is_finite(dy) or dy == 0 or self._row_count < 1 then

@@ -416,7 +416,11 @@ TERMINAL_REPL_APP = r"""
 local shell = tui.terminal({ cmd = "/bin/sh", args = { "-c", "echo pid=$$; exec cat" } })
 local repl = tui.repl()
 local screen, checked = shell:screen(), false
-local function alive(pid) return os.execute("kill -0 " .. pid .. " 2>/dev/null") == 0 end
+-- LuaJIT returns true instead of 0 when it is built with the Lua 5.2 extensions.
+local function alive(pid)
+  local status = os.execute("kill -0 " .. pid .. " 2>/dev/null")
+  return status == 0 or status == true
+end
 tui.run({
   exit = false,
   update = function()
@@ -528,8 +532,9 @@ def run_example(
             before_quit(proc)
         os.write(master_fd, quit_key)
         wait_for(lambda: proc.poll() is not None, "exit")
-        for _ in range(3):
-            pump(0.05)
+        # One read returns at most 4 KB of a PTY, less than a frame.
+        while select.select([master_fd], [], [], 0.15)[0]:
+            pump(0)
 
         if proc.returncode != expected:
             raise AssertionError(
@@ -602,6 +607,18 @@ def run_showcase_test():
 
 def run_example_tests():
     run_example("bouncing_box", "╔".encode())
+    run_example("pong", b"\x1b[?1049h", keys=((b"w", None), (b"\x1b[B", None)))
+    todo = (
+        (b"\r", None),
+        (b"n", b"New:"),
+        (b"Milk", b"Milk"),
+        (b"\r", None),
+        (b"d", b"Delete"),
+        (b"y", None),
+        (b"\t", None),
+        (b" ", None),
+    )
+    run_example("todo", b"Hide what is done", keys=todo)
     run_example(
         "raw_echo",
         b"Inspector",

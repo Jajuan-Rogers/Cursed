@@ -53,7 +53,7 @@
 ---@field now? number Current time in seconds, as from `tui.time()`.
 
 ---A horizontal fill bar. Created by `tui.gauge`.
----@class Cursed.Gauge
+---@class Cursed.Gauge: Cursed.WidgetBase
 ---@field ratio number Filled part; clamped to `0..1` when drawn.
 ---@field label? string Centered text.
 local Gauge = {}
@@ -69,7 +69,7 @@ local Gauge = {}
 function Gauge:set_ratio(ratio) end
 
 ---A one-row-per-level mini chart. Created by `tui.sparkline`.
----@class Cursed.Sparkline
+---@class Cursed.Sparkline: Cursed.WidgetBase
 ---@field data number[] The values being drawn (your table, not a copy).
 ---@field max? number Full-height value; `nil` scales to the largest value.
 local Sparkline = {}
@@ -87,7 +87,7 @@ function Sparkline:set_data(data) end
 function Sparkline:set_max(max_value) end
 
 ---A bar chart. Created by `tui.barchart`.
----@class Cursed.BarChart
+---@class Cursed.BarChart: Cursed.WidgetBase
 ---@field bars Cursed.Bar[] The copied bars. `bars[index].value` may be assigned.
 ---
 ---Replaces all bars (copied) and returns `self`. Numbers become `{ value = ... }`.
@@ -100,7 +100,7 @@ function Sparkline:set_max(max_value) end
 ---A progress bar with spinner, speed and ETA. Created by `tui.progress`.
 ---
 ---`now_seconds` arguments default to the monotonic clock (`tui.time()`).
----@class Cursed.Progress
+---@class Cursed.Progress: Cursed.WidgetBase, Cursed.Raw.ProgressBar
 local Progress = {}
 
 ---Adds `amount` to the completed work and returns `self`.

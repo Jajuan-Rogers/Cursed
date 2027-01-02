@@ -4,6 +4,10 @@ local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
 local Scratch = require("cursed.core.scratch")
 local Scrollbar = require("cursed.widgets.scrollbar")
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 local WHERE = "tui.scroll_area"
 local MAX_SIZE = 2147483648
@@ -204,6 +208,7 @@ function ScrollArea:to_content(x, y)
 end
 
 function ScrollArea:handle_key(key, mods)
+  key = from_love(key)
   if type(mods) == "table" then
     if mods.ctrl or mods.alt or mods.super or mods.meta then return false end
   end
@@ -246,6 +251,7 @@ local function sync_bars(self)
 end
 
 function ScrollArea:handle_mouse(x, y, button)
+  button = button_name(button)
   sync_bars(self)
   if self._v_shown then
     if self._v_bar:handle_mouse(x, y, button) then

@@ -37,7 +37,7 @@
 ---@field colormap? Cursed.Colormap Default `"viridis"`.
 
 ---A chart of named series. Created by `tui.chart`, drawn by `draw_ctx.draw`.
----@class Cursed.Chart
+---@class Cursed.Chart: Cursed.WidgetBase
 ---Replaces the samples of a series and returns `self`.
 ---
 ---- `set(name, y_values)`: `x` is the sample index (1, 2, ...).
@@ -57,6 +57,9 @@
 ---Puts the crosshair at screen cell `col`, `row` (1-based); returns `self`.
 ---It is hidden with no arguments or outside the plot.
 ---@field hover fun(self: Cursed.Chart, col?: number, row?: number): Cursed.Chart
+---
+---The same as `hover`. `tui.graphics.draw` calls this for you.
+---@field handle_hover fun(self: Cursed.Chart, col?: number, row?: number)
 ---
 ---Switches the renderer and returns `self`.
 ---@field set_backend fun(self: Cursed.Chart, backend: Cursed.ChartBackend): Cursed.Chart
@@ -95,7 +98,7 @@
 ---@field style? Cursed.Style Background and text style.
 
 ---A pie or donut chart. Created by `tui.pie`, drawn by `draw_ctx.draw`.
----@class Cursed.Pie
+---@class Cursed.Pie: Cursed.WidgetBase
 local Pie = {}
 
 ---Replaces all slices and returns `self`.
@@ -124,6 +127,7 @@ function Pie:set_inner_radius(inner_radius) end
 ---@return Cursed.Pie pie
 function Pie:set_backend(backend) end
 
+---Returns how it is drawn now, which `"auto"` decides.
 ---@return Cursed.ActiveChartBackend? backend Used by the last draw, else `nil`.
 ---@nodiscard
 function Pie:active_backend() end
@@ -140,6 +144,12 @@ function Pie:active_backend() end
 ---@return integer? index Slice number, from `1`.
 function Pie:hover(col, row) end
 
+---Highlights the slice at a screen cell. `tui.graphics.draw` calls this for you.
+---@param col? number Screen column (1-based).
+---@param row? number Screen row (1-based).
+function Pie:handle_hover(col, row) end
+
+---Returns the highlighted slice, or `nil`.
 ---@return integer? index Highlighted slice, from `1`.
 ---@nodiscard
 function Pie:hovered() end

@@ -152,6 +152,12 @@ end
 function TABS:render(frame, rect)
   if not frame or not frame.buffer or type(rect) ~= "table" then return false end
   local buffer = frame.buffer
+  local drawn = self._drawn
+  if drawn == nil then
+    drawn = { x = 0, y = 0, width = 0, height = 0 }
+    self._drawn = drawn
+  end
+  drawn.x, drawn.y, drawn.width, drawn.height = rect.x, rect.y, rect.width, rect.height
   local inner = rect
   if self.block then
     self.block:render(frame, rect)

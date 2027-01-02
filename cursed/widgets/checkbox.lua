@@ -1,5 +1,9 @@
 local Options = require("cursed.core.options")
 local Common = require("cursed.widgets.common")
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 local Checkbox = {}
 Checkbox.__index = Checkbox
@@ -108,6 +112,7 @@ function Checkbox:toggle()
 end
 
 function Checkbox:handle_key(key, mods)
+  key = from_love(key)
   if self.disabled then return false end
   if key ~= "space" and key ~= " " and key ~= "enter" then return false end
   if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then return false end
@@ -116,6 +121,7 @@ function Checkbox:handle_key(key, mods)
 end
 
 function Checkbox:handle_mouse(x, y, button)
+  button = button_name(button)
   if self.disabled then return false end
   if button ~= nil and button ~= "left" then return false end
   if not Options.is_finite(x) or not Options.is_finite(y) then return false end
@@ -127,6 +133,8 @@ function Checkbox:handle_mouse(x, y, button)
   self:toggle()
   return true
 end
+
+function Checkbox:_value() return self.indeterminate and "mixed" or self.checked end
 
 function Checkbox:render(frame, rect)
   local buffer = frame and frame.buffer

@@ -71,8 +71,8 @@ function SelectState:select_prev() end
 ---@return integer? selected Clicked row index (1-based), or `nil` on a miss.
 function SelectState:select_at_click(rect, row) end
 
----A selectable list. Created by `tui.list`, drawn by `draw_ctx.draw`.
----@class Cursed.List
+---A list with a selected row. Created by `tui.list`, drawn by `tui.graphics.draw`.
+---@class Cursed.List: Cursed.WidgetBase, Cursed.Raw.List
 ---@field items Cursed.Text[] The copied rows. Replace them with `set_items`.
 ---
 ---Replaces all rows (copied) and returns `self`. `nil` empties the list.
@@ -81,9 +81,40 @@ function SelectState:select_at_click(rect, row) end
 ---file_list:set_items({ "one", { text = "two", style = "red" } })
 ---```
 ---@field set_items fun(self: Cursed.List, items?: Cursed.Text[]): Cursed.List
+---
+---Returns the selected row and its item, or `nil`.
+---@field selected fun(self: Cursed.List): (integer?, Cursed.Text?)
+---
+---Selects a row, `nil` for none, and returns `self`. Does not call `changed`.
+---@field select fun(self: Cursed.List, row?: integer): Cursed.List
+---
+---Moves the selection with the arrow keys, Page Up, Page Down, Home and End. Returns
+---whether it used the key, and the row for Enter. `tui.graphics.draw` calls this for you.
+---@field handle_key fun(self: Cursed.List, key: string, modifiers?: Cursed.KeyMods): (boolean, integer?)
+---
+---Selects the row at a screen cell. Returns whether there is one, and the row if it was
+---selected already. `tui.graphics.draw` calls this for you.
+---@field handle_mouse fun(self: Cursed.List, x: integer, y: integer, button?: Cursed.MouseButton|integer): (boolean, integer?)
+---
+---Moves the selection with the mouse wheel. `tui.graphics.draw` calls this for you.
+---@field handle_wheel fun(self: Cursed.List, dx: number, dy: number): boolean
+---
+---Set this to be told when the user changes the selected row.
+---
+---```lua
+---function files.changed(self, row) status = row end
+---```
+---@field changed? fun(self: Cursed.List, row: integer?)
+---
+---Set this to be told when the user presses Enter on a row, or clicks it again.
+---
+---```lua
+---function files.activated(self, row) open(row) end
+---```
+---@field activated? fun(self: Cursed.List, row: integer)
 
----A table of cells. Created by `tui.table`, drawn by `draw_ctx.draw`.
----@class Cursed.Table
+---A table of cells. Created by `tui.table`, drawn by `tui.graphics.draw`.
+---@class Cursed.Table: Cursed.WidgetBase, Cursed.Raw.Table
 ---@field rows Cursed.Text[][] The copied rows. Replace them with `set_rows`.
 ---
 ---Replaces all body rows (copied) and returns `self`. `nil` removes them.
@@ -92,9 +123,40 @@ function SelectState:select_at_click(rect, row) end
 ---process_table:set_rows({ { "1", "init" }, { "42", "nvim" } })
 ---```
 ---@field set_rows fun(self: Cursed.Table, rows?: Cursed.Text[][]): Cursed.Table
+---
+---Returns the selected row and its cells, or `nil`.
+---@field selected fun(self: Cursed.Table): (integer?, Cursed.Text[]?)
+---
+---Selects a row, `nil` for none, and returns `self`. Does not call `changed`.
+---@field select fun(self: Cursed.Table, row?: integer): Cursed.Table
+---
+---Moves the selection with the arrow keys, Page Up, Page Down, Home and End. Returns
+---whether it used the key, and the row for Enter. `tui.graphics.draw` calls this for you.
+---@field handle_key fun(self: Cursed.Table, key: string, modifiers?: Cursed.KeyMods): (boolean, integer?)
+---
+---Selects the row at a screen cell. Returns whether there is one, and the row if it was
+---selected already. `tui.graphics.draw` calls this for you.
+---@field handle_mouse fun(self: Cursed.Table, x: integer, y: integer, button?: Cursed.MouseButton|integer): (boolean, integer?)
+---
+---Moves the selection with the mouse wheel. `tui.graphics.draw` calls this for you.
+---@field handle_wheel fun(self: Cursed.Table, dx: number, dy: number): boolean
+---
+---Set this to be told when the user changes the selected row.
+---
+---```lua
+---function processes.changed(self, row) status = row end
+---```
+---@field changed? fun(self: Cursed.Table, row: integer?)
+---
+---Set this to be told when the user presses Enter on a row, or clicks it again.
+---
+---```lua
+---function processes.activated(self, row) open(row) end
+---```
+---@field activated? fun(self: Cursed.Table, row: integer)
 
 ---A one-row tab bar. Created by `tui.tabs`.
----@class Cursed.Tabs
+---@class Cursed.Tabs: Cursed.WidgetBase
 ---@field titles string[] The copied titles. Replace them with `set_titles`.
 ---@field selected integer Active tab (1-based). Assign to switch tabs.
 ---
@@ -107,9 +169,22 @@ function SelectState:select_at_click(rect, row) end
 ---- `col`: screen column of the click (1-based).
 ---- Returns the clicked tab index (also stored in `selected`), or `nil`.
 ---@field tab_at_click fun(self: Cursed.Tabs, rect: Cursed.RectLike, col: integer): integer?
+---
+---Changes the tab with the left and right arrow keys. `tui.graphics.draw` calls this for you.
+---@field handle_key fun(self: Cursed.Tabs, key: string, modifiers?: Cursed.KeyMods): boolean
+---
+---Selects the tab at a screen cell. `tui.graphics.draw` calls this for you.
+---@field handle_mouse fun(self: Cursed.Tabs, x: integer, y: integer, button?: Cursed.MouseButton|integer): boolean
+---
+---Set this to be told when the user changes the tab.
+---
+---```lua
+---function pages.changed(self, index) status = index end
+---```
+---@field changed? fun(self: Cursed.Tabs, index: integer)
 
 ---A block of styled text. Created by `tui.paragraph`.
----@class Cursed.Paragraph
+---@class Cursed.Paragraph: Cursed.WidgetBase
 ---@field scroll_y integer Lines scrolled down (0-based). Assign to scroll.
 ---
 ---Replaces the text (same forms as the `text` option) and returns `self`.

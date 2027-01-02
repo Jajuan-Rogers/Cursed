@@ -14,7 +14,7 @@
 ---@field style? Cursed.Style Background and default paint color.
 
 ---A free-form drawing widget. Created by `tui.canvas`, drawn by `draw_ctx.draw`.
----@class Cursed.Canvas
+---@class Cursed.Canvas: Cursed.WidgetBase, Cursed.Raw.Canvas
 
 ---The `painter` passed to a canvas `draw` function.
 ---

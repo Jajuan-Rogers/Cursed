@@ -5,29 +5,106 @@
 
 ---Cursed, a terminal UI library.
 ---
----Widget constructors take an options table. Unknown keys raise an error.
----Create widgets once, then draw them each frame with `draw_ctx.draw`.
+---Define callbacks such as `tui.draw`, then call `tui.run()`:
+---
+---```lua
+---local tui = require("cursed")
+---
+---function tui.draw()
+---  tui.print("Hello", 2, 2)
+---end
+---
+---function tui.keypressed(key)
+---  if key == "escape" then tui.event.quit() end
+---end
+---
+---tui.run()
+---```
+---
+---Create widgets once, outside of `tui.draw`, and draw them with `tui.graphics.draw`.
 ---@class Cursed: Cursed.RawExports
 ---@field raw Cursed.Raw Layer 2: low-level loop, buffers and classes.
 ---@field version string Library version.
 
+-- Callbacks. Apps define them, so they are optional.
 ---@class Cursed
----Runs an app until it quits, then restores the terminal.
+---Called once, before the first frame. Load images and create things here.
 ---
----- By default it ends the process. With `exit = false` it returns `code, err`.
+---`arg` holds the command line arguments.
+---@field load? fun(arg: string[])
+---
+---Called before every frame. `dt` is the time since the last one in seconds, at most `0.25`.
+---
+---```lua
+---function tui.update(dt) x = x + 10 * dt end
+---```
+---@field update? fun(dt: number)
+---
+---Draws a frame. The screen is empty at the start. Required.
+---
+---```lua
+---function tui.draw()
+---  tui.setColor("yellow")
+---  tui.print("Hello", 2, 2)
+---end
+---```
+---@field draw? fun()
+---
+---A key was pressed, or repeats because it is held (`mods.is_repeat`).
+---
+---Keys have the names of LÖVE: `"a"`, `"return"`, `"escape"`, `"space"`, `"up"`. Letters are
+---lower case. For text, use `tui.textinput`.
+---@field keypressed? fun(key: Cursed.KeyConstant, mods: Cursed.KeyMods)
+---
+---A key was released. Only in terminals with the Kitty keyboard protocol.
+---@field keyreleased? fun(key: Cursed.KeyConstant, mods: Cursed.KeyMods)
+---
+---Text was typed: one character, with Shift and the keyboard layout applied.
+---@field textinput? fun(text: string)
+---
+---A mouse button was pressed on a cell. `1` is left, `2` right, `3` middle.
+---@field mousepressed? fun(x: integer, y: integer, button: integer, mods: Cursed.KeyMods)
+---
+---A mouse button was released.
+---@field mousereleased? fun(x: integer, y: integer, button: integer, mods: Cursed.KeyMods)
+---
+---The mouse moved to another cell. `dx`, `dy` is how far.
+---@field mousemoved? fun(x: integer, y: integer, dx: integer, dy: integer, mods: Cursed.KeyMods)
+---
+---The mouse wheel turned. `y` is `1` for up and `-1` for down, `x` is `1` for right.
+---@field wheelmoved? fun(x: integer, y: integer, mods: Cursed.KeyMods)
+---
+---The size of the terminal changed.
+---@field resize? fun(width: integer, height: integer)
+---
+---The terminal window got or lost the keyboard focus.
+---@field focus? fun(focused: boolean)
+
+---@class Cursed
+---Runs the app until it quits, then restores the terminal.
+---
+---- Without arguments, or with options only, it calls `tui.draw` and the other callbacks.
+---- With a table that has `draw`, it calls the functions in that table instead.
+---- It ends the process. With `exit = false` it returns `code, err`.
 ---- Passing `(options, raw_app)` runs `cursed.raw.run` instead.
 ---
 ---```lua
----tui.run({
----  draw = function(draw_ctx) draw_ctx.print(1, 1, "hello") end,
----})
+---function tui.draw() tui.print("Hello", 2, 2) end
+---tui.run({ target_fps = 30 })
 ---```
+---@field run fun(options?: Cursed.RunOptions): (integer?, string?)
 ---@field run fun(app: Cursed.App): (integer?, string?)
 ---@field run fun(options: Cursed.Raw.RunOptions, raw_app: Cursed.Raw.App): boolean?, any, integer?
 ---
----Ends the app after the current callback. `code` is the exit code `0..255`
----(default `0`). Only valid while `tui.run` is running.
----@field quit fun(code?: integer)
+---Ends the app, the same as `tui.event.quit`. `code` is the exit code, `0` to `255`.
+---
+---You can also define it, as in LÖVE. It is then called before the app ends, and returning
+---`true` keeps the app running.
+---
+---```lua
+---function tui.quit() return unsaved and not asked_twice end
+---```
+---@field quit fun(code?: integer|Cursed.QuitReason): boolean?
 ---
 ---Requests a draw when `auto_redraw = false`. Only valid while running.
 ---@field redraw fun()

@@ -7,6 +7,7 @@ local Canvas = require("cursed.widgets.canvas")
 local Checkbox = require("cursed.widgets.checkbox")
 local Common = require("cursed.widgets.common")
 local Gauge = require("cursed.widgets.gauge")
+local Keys = require("cursed.core.keys")
 local List = require("cursed.widgets.list")
 local Menu = require("cursed.widgets.menu")
 local Modal = require("cursed.widgets.modal")
@@ -104,6 +105,76 @@ local function styled_texts(where, name, values)
   return out
 end
 
+-- Selection, shared by lists and tables ------------------------------------------------
+
+-- The methods work on the widget's own state, which g.draw(widget, rect) and
+-- tui.graphics.draw use.
+local Selectable = {}
+
+function Selectable:selected()
+  local index = self._state.selected
+  return index, index and self[self._rows_name][index]
+end
+
+function Selectable:select(index)
+  if index ~= nil and (not Options.is_finite(index) or index < 1) then
+    error("select expects a row number from 1, or nil", 2)
+  end
+  local count = #self[self._rows_name]
+  index = index and math.floor(index)
+  if index and index > count then index = count end
+  self._state.selected = index ~= 0 and index or nil
+  return self
+end
+
+function Selectable:_value() return self._state.selected end
+
+function Selectable:handle_key(key, mods)
+  key = Keys.from_love(key)
+  if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then return false end
+  local state = self._state
+  local count = #self[self._rows_name]
+  local index = state.selected
+  if key == "enter" then return index ~= nil, index end
+  if key == "up" then index = (index or count + 1) - 1
+  elseif key == "down" then index = (index or 0) + 1
+  elseif key == "home" then index = 1
+  elseif key == "end" then index = count
+  elseif key == "pageup" then index = (index or 1) - math.max(1, state._visible_rows or 1)
+  elseif key == "pagedown" then index = (index or 1) + math.max(1, state._visible_rows or 1)
+  else return false end
+  if count < 1 then return true end
+  state.selected = index < 1 and 1 or index > count and count or index
+  return true
+end
+
+function Selectable:handle_mouse(x, y, button)
+  button = Keys.button_name(button)
+  local state = self._state
+  if button ~= nil and button ~= "left" then return false end
+  if not Options.is_finite(x) or not state._inner_x then return false end
+  if x < state._inner_x or x >= state._inner_x + state._inner_width then return false end
+  local before = state.selected
+  state._hit.y = state._outer_y
+  local index = state:select_at_click(state._hit, y)
+  if index == nil then return false end
+  return true, index == before and index
+end
+
+function Selectable:handle_wheel(_, dy)
+  if not Options.is_finite(dy) or dy == 0 then return false end
+  return self:handle_key(dy > 0 and "up" or "down")
+end
+
+local function make_selectable(self, rows_name)
+  self._rows_name = rows_name
+  self._state._hit = { x = 1, y = 1, width = 0, height = 0 }
+  self.selected, self.select, self._value = Selectable.selected, Selectable.select, Selectable._value
+  self.handle_key, self.handle_mouse = Selectable.handle_key, Selectable.handle_mouse
+  self.handle_wheel = Selectable.handle_wheel
+  return self
+end
+
 -- List --------------------------------------------------------------------------
 
 local LIST_KEYS = Options.set_of(
@@ -138,7 +209,7 @@ WidgetsApi.list = Options.guard(function(opts)
     state = { selected = integer(where, "selected", opts.selected, 1) },
   })
   self.set_items = set_items
-  return self
+  return make_selectable(self, "items")
 end)
 
 -- Table -------------------------------------------------------------------------
@@ -201,7 +272,7 @@ WidgetsApi.table = Options.guard(function(opts)
     state = { selected = integer(where, "selected", opts.selected, 1) },
   })
   self.set_rows = set_rows
-  return self
+  return make_selectable(self, "rows")
 end)
 
 -- Tabs --------------------------------------------------------------------------
@@ -223,6 +294,27 @@ local set_titles = Options.guard(function(self, titles)
   return Tabs.set_titles(self, tab_titles("tabs", array("tabs", "titles", titles)))
 end)
 
+local function tabs_value(self) return self.selected end
+
+local function tabs_key(self, key, mods)
+  if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then return false end
+  local step = key == "left" and -1 or key == "right" and 1 or 0
+  if step == 0 or #self.titles == 0 then return false end
+  local index = (self.selected or 1) + step
+  self.selected = index < 1 and 1 or index > #self.titles and #self.titles or index
+  return true
+end
+
+local function tabs_mouse(self, x, y, button)
+  button = Keys.button_name(button)
+  local rect = self._drawn
+  if rect == nil or (button ~= nil and button ~= "left") then return false end
+  if not Options.is_finite(x) or not Options.is_finite(y) then return false end
+  local inner = self.block and self.block:inner(rect, self._inner_rect) or rect
+  if math.floor(y) ~= inner.y then return false end
+  return self:tab_at_click(rect, x) ~= nil
+end
+
 -- tui.tabs({ "One", "Two" }) or with options. Assign tabs.selected to switch.
 ---@param opts? Cursed.TabsOpts|(string|number)[]
 ---@return Cursed.Tabs
@@ -241,6 +333,7 @@ WidgetsApi.tabs = Options.guard(function(opts)
     block = WidgetsApi.block(where, opts),
   })
   self.set_titles = set_titles
+  self._value, self.handle_key, self.handle_mouse = tabs_value, tabs_key, tabs_mouse
   return self
 end)
 
@@ -564,14 +657,30 @@ function LogPane:print(...)
     self.last = self.last % self.max_lines + 1
     self.lines[self.last] = line
     if self.count < self.max_lines then self.count = self.count + 1 end
+    if self._scroll > 0 then self._scroll = self._scroll + 1 end
   end
   return self
 end
 
 ---@return Cursed.LogPane self
 function LogPane:clear()
-  self.lines, self.last, self.count = {}, 0, 0
+  self.lines, self.last, self.count, self._scroll = {}, 0, 0, 0
   return self
+end
+
+-- Scrolls through older lines. New ones do not move what is shown.
+function LogPane:handle_wheel(_, dy)
+  if not Options.is_finite(dy) or dy == 0 then return false end
+  return self:scroll(dy > 0 and 3 or -3)
+end
+
+function LogPane:scroll(lines)
+  local hidden = self.count - self._visible
+  if hidden < 0 then hidden = 0 end
+  local before = self._scroll
+  local now = before + math.floor(Options.is_finite(lines) and lines or 0)
+  self._scroll = now < 0 and 0 or now > hidden and hidden or now
+  return self._scroll ~= before
 end
 
 -- g.draw(console, rect, { scroll = n }) shows the lines from n lines further up.
@@ -587,7 +696,9 @@ function LogPane:render(frame, rect, state)
   local fg, bg, attrs = Common.style_parts(self.style)
 
   local rows = height < self.count and height or self.count
-  local scroll = type(state) == "table" and Common.non_negative(state.scroll) or 0
+  self._visible = height
+  local scroll = self._scroll
+  if type(state) == "table" then scroll = Common.non_negative(state.scroll) end
   if scroll > self.count - rows then scroll = self.count - rows end
   local max_lines = self.max_lines
   for row = 0, rows - 1 do
@@ -611,6 +722,8 @@ WidgetsApi.console = Options.guard(function(opts)
     lines = {},
     last = 0,
     count = 0,
+    _scroll = 0,
+    _visible = 0,
     max_lines = max_lines,
     style = Options.style(where, "style", opts.style),
     block = WidgetsApi.block(where, opts),
@@ -658,6 +771,8 @@ end
 -- A pie that the running session closes. Like a chart it is adopted when it is drawn.
 local SessionPie = setmetatable({}, { __index = Pie })
 SessionPie.__index = SessionPie
+
+function SessionPie:handle_hover(x, y) self:hover(x, y) end
 
 function SessionPie:render(frame, rect)
   local session = Session.current()
