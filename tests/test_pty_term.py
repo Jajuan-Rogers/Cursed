@@ -532,8 +532,9 @@ def run_example(
             before_quit(proc)
         os.write(master_fd, quit_key)
         wait_for(lambda: proc.poll() is not None, "exit")
-        for _ in range(3):
-            pump(0.05)
+        # One read returns at most 4 KB of a PTY, less than a frame.
+        while select.select([master_fd], [], [], 0.15)[0]:
+            pump(0)
 
         if proc.returncode != expected:
             raise AssertionError(

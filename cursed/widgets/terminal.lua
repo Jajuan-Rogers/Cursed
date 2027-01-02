@@ -9,6 +9,10 @@ local Scrollbar = require("cursed.widgets.scrollbar")
 local VtScreen = require("cursed.widgets.vt_screen")
 local cell = require("cursed.core.cell")
 local posix = require("cursed.ffi.posix")
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 local pty = posix.pty
 local monotonic_sec = posix.monotonic_sec
@@ -331,6 +335,7 @@ end
 -- Like send_key, but Shift+PageUp and Shift+PageDown scroll, and any other key returns
 -- to the newest output.
 function Terminal:handle_key(key, mods)
+  key = from_love(key)
   if type(mods) == "table" and mods.shift and not (mods.ctrl or mods.alt or mods.super) then
     local page = self._screen.rows - 1
     if page < 1 then page = 1 end
@@ -358,6 +363,7 @@ function Terminal:handle_wheel(_, dy)
 end
 
 function Terminal:handle_mouse(x, y, button)
+  button = button_name(button)
   local screen, bar = self._screen, self._bar
   if self._bar_rect.height <= 0 or not bar:handle_mouse(x, y, button) then return false end
   screen:scroll(bar:max_offset() - bar:offset() - screen:scroll_offset())

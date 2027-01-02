@@ -9,6 +9,10 @@ local Sanitize = require("cursed.core.sanitize")
 local Scrollbar = require("cursed.widgets.scrollbar")
 local cell = require("cursed.core.cell")
 local monotonic_sec = require("cursed.ffi.posix").monotonic_sec
+local Keys = require("cursed.core.keys")
+
+local from_love = Keys.from_love
+local button_name = Keys.button_name
 
 -- Everything that runs near untrusted code is bound here.
 local bxor = bit.bxor
@@ -821,6 +825,7 @@ local PLAIN_KEYS = {
 
 -- Takes the arguments of keypressed. Returns false for keys that aren't used.
 function Repl:handle_key(key, mods)
+  key = from_love(key)
   if type(key) ~= "string" or key == "" then return false end
   if type(mods) == "table" and (mods.ctrl or mods.alt or mods.super) then
     local action = CTRL_KEYS[key]
@@ -842,6 +847,7 @@ function Repl:handle_wheel(_, dy)
 end
 
 function Repl:handle_mouse(x, y, button)
+  button = button_name(button)
   local bar = self._bar
   if not self._bar_shown or not bar:handle_mouse(x, y, button) then return false end
   self._scroll = bar:max_offset() - bar:offset()

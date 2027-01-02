@@ -142,6 +142,7 @@ function LIST:render_stateful(frame, rect, state)
   state.item_count = count
   state._outer_y = Common.to_int(rect.y, 1)
   state._inner_y = iy
+  state._inner_x, state._inner_width = ix, iw
   state._visible_rows = ih
 
   local selected = state.selected

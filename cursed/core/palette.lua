@@ -259,13 +259,38 @@ end
 
 local MAX_PACKED = 0x03FFFFFF
 
--- Resolves a palette name, "default" or a packed color. Returns nil for anything else.
+local function hex_digit(b)
+  if b == nil then return nil end
+  if b >= 48 and b <= 57 then return b - 48 end
+  if b >= 65 and b <= 70 then return b - 55 end
+  if b >= 97 and b <= 102 then return b - 87 end
+  return nil
+end
+
+-- "#rgb" or "#rrggbb" as a packed color, else nil.
+local function parse_hex(text)
+  local size = #text
+  if size ~= 7 and size ~= 4 then return nil end
+  local value = 0
+  for i = 2, size do
+    local digit = hex_digit(text:byte(i))
+    if digit == nil then return nil end
+    value = value * 16 + digit
+    if size == 4 then value = value * 16 + digit end
+  end
+  return FLAG_RGB + value
+end
+
+-- Resolves a palette name, "default", "#rrggbb", "#rgb" or a packed color. Returns nil for anything else.
 local function resolve(color)
   if type(color) == "number" then
     if color >= 0 and color <= MAX_PACKED and color == math.floor(color) then return color end
   elseif type(color) == "string" then
     if color == "default" then return 0 end
-    return M.colors[color] or lookup_name(color)
+    local named = M.colors[color]
+    if named then return named end
+    if color:byte(1) == 35 then return parse_hex(color) end
+    return lookup_name(color)
   end
   return nil
 end

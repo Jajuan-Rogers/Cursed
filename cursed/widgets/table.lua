@@ -279,6 +279,7 @@ function TABLE:render_stateful(frame, rect, state)
   state._header_height = header_height
   state._outer_y = Common.to_int(rect.y, 1)
   state._inner_y = iy
+  state._inner_x, state._inner_width = ix, iw
 
   if has_header and iy >= 1 and iy <= buffer.height then
     local header = self.header

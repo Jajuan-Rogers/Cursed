@@ -356,7 +356,8 @@ tests["dispatch"] = function()
   tui.raw.run = real_run
   if not ok then error(err, 0) end
 
-  check_error("expects a table", tui.run)
+  check_error("expects a table", tui.run, 1)
+  check_error("define tui.draw first", tui.run)
   check_error("draw is required", tui.run, { update = print })
   check_error("unknown key: colour", tui.run, { draw = print, colour = 1 })
   check_error("unknown key: 1", tui.run, { draw = print, "x" })

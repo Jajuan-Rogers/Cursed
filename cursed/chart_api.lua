@@ -273,6 +273,8 @@ function ChartApi:set_cells(name, rows)
   return self
 end
 
+function ChartApi:handle_hover(x, y) self:hover(x, y) end
+
 -- Points the crosshair at screen cell x, y, as passed to mousemoved. It is hidden
 -- without arguments and outside of the plot area.
 ---@param x? number

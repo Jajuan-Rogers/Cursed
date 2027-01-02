@@ -22,6 +22,11 @@ local MOUSE_ENABLE = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 local MOUSE_DISABLE = "\x1b[?1000l\x1b[?1002l\x1b[?1006l"
 local MOUSE_MOTION_ENABLE = "\x1b[?1003h"
 local MOUSE_MOTION_DISABLE = "\x1b[?1003l"
+local FOCUS_ENABLE = "\x1b[?1004h"
+local FOCUS_DISABLE = "\x1b[?1004l"
+-- Saving and restoring the title needs a terminal with a title stack. Others ignore it.
+local TITLE_SAVE = "\x1b[22;2t"
+local TITLE_RESTORE = "\x1b[23;2t"
 local KITTY_KEYBOARD_ENABLE_PREFIX = "\x1b[>"
 local KITTY_KEYBOARD_ENABLE_SUFFIX = "u"
 local KITTY_KEYBOARD_DISABLE = "\x1b[<u"
@@ -578,7 +583,9 @@ end
 
 -- `motion` also reports movement while no button is held.
 function Renderer:enable_mouse(motion)
-  local pos, err = emit_now(self, motion and MOUSE_ENABLE .. MOUSE_MOTION_ENABLE or MOUSE_ENABLE)
+  local sequence = motion and MOUSE_ENABLE .. MOUSE_MOTION_ENABLE or MOUSE_ENABLE
+  if motion and self.mouse_enabled then sequence = MOUSE_MOTION_ENABLE end
+  local pos, err = emit_now(self, sequence)
   if not pos then return nil, err end
   self.mouse_motion = motion == true
   self.mouse_enabled = true
@@ -592,6 +599,31 @@ function Renderer:disable_mouse()
   self.mouse_motion = false
   if not pos then return nil, err end
   return pos
+end
+
+-- Reports when the terminal gets or loses the keyboard focus.
+function Renderer:enable_focus()
+  local pos, err = emit_now(self, FOCUS_ENABLE)
+  if not pos then return nil, err end
+  self.focus_enabled = true
+  return pos
+end
+
+function Renderer:disable_focus()
+  self.focus_enabled = false
+  return emit_now(self, FOCUS_DISABLE)
+end
+
+-- `title` must not contain control characters. nil brings back the original title.
+function Renderer:set_title(title)
+  if title == nil then
+    if not self.title_saved then return 0 end
+    self.title_saved = false
+    return emit_now(self, TITLE_RESTORE)
+  end
+  local save = self.title_saved and "" or TITLE_SAVE
+  self.title_saved = true
+  return emit_now(self, save .. "\x1b]2;" .. title .. STRING_TERMINATOR)
 end
 
 function Renderer:enable_kitty_keyboard(flags)
@@ -776,6 +808,14 @@ function Renderer:teardown()
     elseif not pos then
       last_err = err
     end
+  end
+  if self.focus_enabled then
+    local ok, pos, err = pcall(self.disable_focus, self)
+    if not ok then last_err = pos elseif not pos then last_err = err end
+  end
+  if self.title_saved then
+    local ok, pos, err = pcall(self.set_title, self, nil)
+    if not ok then last_err = pos elseif not pos then last_err = err end
   end
   local ok0, pos0, err0 = pcall(self.reset_style, self)
   if not ok0 then
