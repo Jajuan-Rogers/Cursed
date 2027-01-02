@@ -12,6 +12,7 @@ local cell = require("cursed.core.cell")
 
 local Blend = {}
 
+local SPACE = 32
 local CELL_WORDS = cell.CELL_SIZE / 4
 local FLAG_256, FLAG_RGB = cell.Color.FLAG_256, cell.Color.FLAG_RGB
 local REVERSE = cell.Style.REVERSE
@@ -172,8 +173,9 @@ function Blend.clear(buffer, bg)
   end
 end
 
--- Gives the cells of an inclusive range that have the background `from` the one `to`.
-function Blend.replace_bg(buffer, x1, y1, x2, y2, from, to)
+-- Gives the cells of an inclusive range that have the background `from` the one `to`,
+-- or `text_to` if there is text in them.
+function Blend.replace_bg(buffer, x1, y1, x2, y2, from, to, text_to)
   local u32, width = buffer._u32, buffer.width
   if x1 < 1 then x1 = 1 end
   if y1 < 1 then y1 = 1 end
@@ -186,7 +188,7 @@ function Blend.replace_bg(buffer, x1, y1, x2, y2, from, to)
   for i = 0, columns * (y2 - y1 + 1) - 1 do
     local column = i % columns
     local at = first + ((i - column) / columns * width + column) * CELL_WORDS
-    if u32[at] == from then u32[at] = to end
+    if u32[at] == from then u32[at] = u32[at - 4] == SPACE and to or text_to or to end
   end
 end
 

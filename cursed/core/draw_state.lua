@@ -99,14 +99,14 @@ end
 local UNDER_CELLS = -1073741824
 
 -- Gives the cells with the background `from` in front of lowered images the one `to`.
-local function swap_lowered(from, to)
+local function swap_lowered(from, to, text_to)
   local manager, buffer = S.frame.image_manager, S.buffer
   local list = manager and manager.curr_placements
   if list == nil then return end
   for i = 1, #list do
     local p = list[i]
     if p.z ~= nil and p.z < UNDER_CELLS then
-      Blend.replace_bg(buffer, p.x, p.y, p.x + p.cols - 1, p.y + p.rows - 1, from, to)
+      Blend.replace_bg(buffer, p.x, p.y, p.x + p.cols - 1, p.y + p.rows - 1, from, to, text_to)
     end
   end
 end
@@ -135,7 +135,11 @@ function S.finish()
     -- Images below the cells only show through cells without a background.
     if S.lowered then swap_lowered(0, Blend.CLEAR) end
     S.buffer:set_default_bg(S.background)
-    if S.lowered then swap_lowered(Blend.CLEAR, 0) end
+    if S.lowered then
+      -- Sixel images can't be seen behind text, so there it is the background that fits.
+      local manager = S.frame.image_manager
+      swap_lowered(Blend.CLEAR, 0, manager and manager.is_sixel and S.background or nil)
+    end
   end
   S.frame, S.buffer, S.context = nil, nil, nil
 end

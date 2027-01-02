@@ -9,7 +9,7 @@ local bit = require("bit")
 local OutBuf = require("cursed.core.outbuf")
 
 local band, bor, bxor, rshift, lshift = bit.band, bit.bor, bit.bxor, bit.rshift, bit.lshift
-local floor, min, max = math.floor, math.min, math.max
+local floor, min, max, abs = math.floor, math.min, math.max, math.abs
 
 local Encoder = {}
 
@@ -18,6 +18,8 @@ local CLEAR = 255
 -- Colors are counted with 5 bits for each channel.
 local BINS = 32768
 local NO_COLOR = 0xFFFF
+-- A difference that nobody sees, summed over the channels.
+local CLOSE = 6
 -- Larger images are only sampled to choose the colors.
 local SAMPLES = 262144
 
@@ -270,16 +272,21 @@ local function index_dithered(pixels, stride, x0, y0, width, height, count)
     local color = pixels[source]
     local index = CLEAR
     if color >= 0x80000000 then
-      -- Other patterns for the other channels, so that the hue averages out, too.
-      local at = band(y, 7) * 8 + band(x, 7)
-      local offset = BAYER[at] * strength
-      local other = BAYER[bxor(at, 27)] * strength
-      local r = min(255, max(0, band(color, 0xFF) + other))
-      local g = min(255, max(0, band(rshift(color, 8), 0xFF) + offset))
-      local b = min(255, max(0, band(rshift(color, 16), 0xFF) - offset))
+      local r, g, b = band(color, 0xFF), band(rshift(color, 8), 0xFF), band(rshift(color, 16), 0xFF)
       local bin = bor(rshift(r, 3), lshift(rshift(g, 3), 5), lshift(rshift(b, 3), 10))
       index = lookup[bin]
       if index == NO_COLOR then index = nearest(bin, count) end
+      -- Plain areas stay plain, as the palette has their color.
+      if abs(pal_r[index] - r) + abs(pal_g[index] - g) + abs(pal_b[index] - b) > CLOSE then
+        -- Other patterns for the other channels, so that the hue averages out, too.
+        local at = band(y, 7) * 8 + band(x, 7)
+        local offset = BAYER[at] * strength
+        r = min(255, max(0, r + BAYER[bxor(at, 27)] * strength))
+        g, b = min(255, max(0, g + offset)), min(255, max(0, b - offset))
+        bin = bor(rshift(r, 3), lshift(rshift(g, 3), 5), lshift(rshift(b, 3), 10))
+        index = lookup[bin]
+        if index == NO_COLOR then index = nearest(bin, count) end
+      end
     end
     indexes[dest] = index
     x, source = x + 1, source + 1

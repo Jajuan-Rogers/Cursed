@@ -303,7 +303,8 @@ function Raster.render(self, frame, backend, xmin, xmax, ymin, ymax, pw, ph)
   pr.x, pr.y, pr.width, pr.height = self._plot_x, self._plot_y, pw, ph
   local bopts = self._blit_opts
   bopts.blitter = backend == "pixel" and "kgp" or backend
-  bopts.z = self.z
+  -- Below the text, or else the image would hide the names of the legend.
+  bopts.z = self.z or -1
   return raster:blit_to_frame(frame, pr, bopts)
 end
 
