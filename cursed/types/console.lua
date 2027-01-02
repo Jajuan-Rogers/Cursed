@@ -10,7 +10,7 @@
 ---@field scroll? integer Lines scrolled up from the newest. Default `0`.
 
 ---A scrolling log that shows its newest lines. Created by `tui.console()`.
----@class Cursed.LogPane
+---@class Cursed.LogPane: Cursed.WidgetBase
 ---Appends a line made of the arguments joined with spaces; returns `self`.
 ---
 ---`"\n"` starts a new line; tabs become single spaces.
@@ -22,6 +22,13 @@
 ---
 ---Removes all lines and returns `self`.
 ---@field clear fun(self: Cursed.LogPane): Cursed.LogPane
+---
+---Scrolls up to older lines, or down for a negative number. New lines do not move what is
+---shown then. Returns whether anything moved.
+---@field scroll fun(self: Cursed.LogPane, lines: integer): boolean
+---
+---Scrolls with the mouse wheel. `tui.graphics.draw` calls this for you.
+---@field handle_wheel fun(self: Cursed.LogPane, dx: number, dy: number): boolean
 
 ---A line for an inline region: text, a number, or `{ text = ... }`.
 ---@alias Cursed.RegionLine string|number|{ text: string }
@@ -106,6 +113,11 @@ local StdoutConsole = {}
 ---@return boolean? ok
 ---@return string? err
 function StdoutConsole:write(text) end
+
+---Makes another console, for example for a file. See `tui.Console.new`.
+---@param options? table
+---@return Cursed.Raw.Console
+function StdoutConsole.new(options) end
 
 ---Returns the terminal size, rows first. Falls back to `24, 80`.
 ---

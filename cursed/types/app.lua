@@ -1,0 +1,98 @@
+---@meta _
+-- The table passed to `tui.run`.
+
+---How pixels are drawn. `"auto"` picks from the terminal's capabilities.
+---@alias Cursed.Blitter "auto"|"kgp"|"sextant"|"halfblock"
+
+---Why the session ended: `tui.quit`, Ctrl+C, a signal, an error, or closed I/O.
+---@alias Cursed.QuitReason "quit"|"interrupt"|"signal"|"error"|"closed"
+
+---Options of `tui.run`.
+---@class (exact) Cursed.RunOptions
+---@field target_fps? number Frames per second. Default `60`, clamped to `1..240`.
+---
+---Default `true`. If `false`, draws only after input, resize or `tui.redraw()`.
+---@field auto_redraw? boolean
+---@field mouse? boolean Capture mouse input. Default `true`.
+---@field alt_screen? boolean Use the alternate screen. Default `true`.
+---@field kitty_keyboard? boolean Use the Kitty protocol if supported. Default `true`.
+---@field blitter? Cursed.Blitter Pixel backend. Default `"auto"`.
+---@field ctrl_c_quits? boolean Ctrl+C ends the app. Default `true`.
+---
+---Default `true`: `tui.run` ends the process. If `false`, it returns `code, err`.
+---@field exit? boolean
+---@field esc_timeout_ms? number Wait that separates Esc from escape codes. Default `25`.
+---@field close_terminal? boolean Close a supplied `terminal` on exit. Default `true`.
+---@field fd_in? integer Input file descriptor. Default `0`.
+---@field fd_out? integer Output file descriptor. Default `1`.
+---@field rows? integer Initial height if the terminal reports none (set with `cols`).
+---@field cols? integer Initial width if the terminal reports none (set with `rows`).
+---@field colorterm? string Overrides `$COLORTERM` for capability detection.
+---@field term? string Overrides `$TERM` for capability detection.
+---@field tmux? boolean Overrides tmux detection.
+---@field terminal? table Test hook: replaces the terminal object.
+---@field write_fn? function Test hook: replaces terminal output.
+---@field renderer? table Test hook: replaces the renderer.
+---@field caps? table Test hook: capabilities to use instead of detecting them.
+---@field image_manager? table Test hook: replaces the KGP image manager.
+---@field image_manager_opts? table Options for the default KGP image manager.
+---@field detect_capabilities? boolean `false` skips the terminal probe.
+---@field capabilities_opts? table Extra options for the terminal probe.
+---@field capability_timeout_ms? number Probe timeout in milliseconds. Default `120`.
+---@field capability_write_fn? function Test hook: probe output.
+---@field capability_poll_fn? function Test hook: probe input.
+---@field poll_fn? function Test hook: fallback probe input.
+
+---The app table for `tui.run`, instead of `tui.draw` and the other callbacks. Only `draw` is required; unknown keys are an error.
+---
+---Mouse `col` / `row` values are 1-based screen cells.
+---
+---```lua
+---tui.run({
+---  draw = function(draw_ctx)
+---    draw_ctx.print(1, 1, "Press q to quit")
+---  end,
+---  keypressed = function(key)
+---    if key == "q" then tui.quit() end
+---  end,
+---})
+---```
+---@class (exact) Cursed.App: Cursed.RunOptions
+---Required. Draws one frame. `draw_ctx` is only usable inside this call.
+---@field draw fun(draw_ctx: Cursed.DrawContext)
+---
+---Called once before the alternate screen is entered.
+---@field load? fun()
+---
+---Called every frame. `delta_seconds` is the time since the last call, at most `0.25`.
+---@field update? fun(delta_seconds: number)
+---
+---A key was pressed or is auto-repeating (see `modifiers.is_repeat`).
+---@field keypressed? fun(key: Cursed.Key, modifiers: Cursed.KeyMods)
+---
+---A key was released. Needs the Kitty keyboard protocol.
+---@field keyreleased? fun(key: Cursed.Key, modifiers: Cursed.KeyMods)
+---
+---A mouse button went down at cell `col`, `row`.
+---@field mousepressed? fun(col: integer, row: integer, button: Cursed.MouseButton, modifiers: Cursed.KeyMods)
+---
+---A mouse button was released at cell `col`, `row`.
+---@field mousereleased? fun(col: integer, row: integer, button: Cursed.MouseButton, modifiers: Cursed.KeyMods)
+---
+---The mouse moved or dragged. `delta_col` / `delta_row` are cells since the last event.
+---@field mousemoved? fun(col: integer, row: integer, delta_col: integer, delta_row: integer, modifiers: Cursed.KeyMods)
+---
+---The wheel turned. `delta_row = 1` is up, `delta_col = 1` is right; `-1` is opposite.
+---@field wheelmoved? fun(delta_col: integer, delta_row: integer, modifiers: Cursed.KeyMods)
+---
+---The terminal size changed, in cells.
+---@field resize? fun(width: integer, height: integer)
+---
+---Called once while the session closes. Not called if `load` did not finish.
+---@field quit? fun(reason: Cursed.QuitReason)
+---
+---The terminal window got or lost the keyboard focus.
+---@field focus? fun(focused: boolean)
+---
+---Text was typed: one character.
+---@field textinput? fun(text: string)

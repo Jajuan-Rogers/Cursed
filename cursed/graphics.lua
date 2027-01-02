@@ -112,6 +112,7 @@ end
 ---```
 ---@param color? Cursed.Color|number[]
 ---@param background? Cursed.Color|number[]
+---@param blue? number Only after two numbers.
 ---@overload fun(red: number, green: number, blue: number, alpha?: number)
 function Graphics.setColor(color, background, blue)
   check_live("setColor")
@@ -143,6 +144,8 @@ end
 ---function tui.load() tui.setBackgroundColor("#1e1e2e") end
 ---```
 ---@param color? Cursed.Color|number[]
+---@param green? number Only after a number.
+---@param blue? number
 ---@overload fun(red: number, green: number, blue: number)
 function Graphics.setBackgroundColor(color, green, blue)
   if blue ~= nil then

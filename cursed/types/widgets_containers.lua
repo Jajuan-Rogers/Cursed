@@ -20,7 +20,22 @@
 ---A collapsible tree. Created by `tui.tree`, drawn by `draw_ctx.draw`.
 ---
 ---Rows are numbered from `1` among the currently visible nodes.
----@class Cursed.Tree
+---@class Cursed.Tree: Cursed.WidgetBase
+---
+---Set this to be told when the user selects another node.
+---
+---```lua
+---function files.changed(self, node) status = node end
+---```
+---@field changed? fun(self: any, node: Cursed.TreeNode?)
+---
+---Set this to be told when the user presses Enter on a node without children, or clicks it
+---again.
+---
+---```lua
+---function files.activated(self) open(self:selected().path) end
+---```
+---@field activated? fun(self: Cursed.Tree)
 ---Replaces all nodes, resets selection and scroll, and returns `self`.
 ---@field set_nodes fun(self: Cursed.Tree, nodes?: (string|number|Cursed.TreeNode)[]): Cursed.Tree
 ---
@@ -99,7 +114,16 @@
 ---@field shortcut_style? Cursed.Style Default dim.
 
 ---A menu bar or popup menu. Created by `tui.menu`; draw it last.
----@class Cursed.Menu
+---@class Cursed.Menu: Cursed.WidgetBase
+---
+---Set this to be told when the user picks an item. Runs after the `action` of the item.
+---
+---```lua
+---function main_menu.activated(self, item)
+---  if item == "Quit" then tui.event.quit() end
+---end
+---```
+---@field activated? fun(self: Cursed.Menu, item: string|number|Cursed.MenuItem)
 local Menu = {}
 
 ---Replaces all entries, closes popups and returns `self`.
@@ -217,7 +241,7 @@ function Menu:handle_hover(col, row) end
 ---@field on_close? fun(modal: Cursed.Modal) Called when the modal closes.
 
 ---A centered dialog. Created by `tui.modal`, drawn by `draw_ctx.modal`.
----@class Cursed.Modal
+---@class Cursed.Modal: Cursed.WidgetBase
 local Modal = {}
 
 ---Shows the modal and returns `self`.
@@ -272,6 +296,18 @@ function Modal:handle_key(key) end
 ---@return boolean consumed
 ---@return boolean inside_content The click was inside the box interior.
 function Modal:handle_mouse(col, row, button) end
+
+---Draws the dialog and starts its content. `tui.graphics.modal` does this for you.
+---
+---Draw into the frame as usual, then call `finish`, also after an error.
+---@param frame Cursed.Raw.Frame
+---@param viewport Cursed.RectLike Where to center the dialog.
+---@return Cursed.Rect? content `nil` while it is closed. Do not call `finish` then.
+function Modal:begin(frame, viewport) end
+
+---Ends the content.
+---@return Cursed.Modal modal
+function Modal:finish() end
 
 ---@alias Cursed.TreeOpts Cursed.TreeOptions
 ---@alias Cursed.MenuOpts Cursed.MenuOptions
